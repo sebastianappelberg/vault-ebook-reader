@@ -1,0 +1,35 @@
+# Runs the views in a plain page, in Chromium and in WebKit, the iPhone's engine family.
+name: Test in browser engines
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-engines-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Chromium and WebKit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run test:engines
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: engines
+          path: test-results/engines
+          if-no-files-found: ignore
