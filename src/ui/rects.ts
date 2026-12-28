@@ -87,13 +87,19 @@ export function mergeLines(boxes: readonly Box[], { gap = 0.25, vertical = false
   return separate(merged);
 }
 
-/** Tight lines overlap a little. Each pair meets in the middle of its overlap instead. */
+/**
+ * Tight lines overlap a little. Each pair meets in the middle of its overlap instead. Boxes only ever
+ * shrink here, so a pair that has been separated stays so.
+ */
 function separate(boxes: Box[]): Box[] {
   boxes.sort((a, b) => a.top - b.top || a.left - b.left);
-  boxes.forEach((upper, i) => {
-    for (let k = i + 1; k < boxes.length; k++) {
-      const lower = boxes[k]!;
-      if (lower.top >= upper.bottom) break;
+  const tops = boxes.map(box => box.top); // still in order when the boxes' own no longer are
+  boxes.forEach((box, i) => {
+    for (let k = i + 1; k < boxes.length && tops[k]! < box.bottom; k++) {
+      const other = boxes[k]!;
+      if (!width(box) || !width(other)) continue; // nothing is left of it
+      const [upper, lower] = other.top < box.top ? [other, box] : [box, other];
+      if (lower.top >= upper.bottom) continue;
       if (lower.left >= upper.right || upper.left >= lower.right) continue;
       if (lower.bottom <= upper.bottom) {
         // Within the other's height. Keep only what sticks out at a side.

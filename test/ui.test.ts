@@ -2,6 +2,7 @@
 // What needs no real layout. test/engines/ui.engine.ts has the rest.
 import { describe, expect, it, vi } from "vitest";
 import { createHighlightLayer, isolateTouch, mergeLines, type Box } from "../src/ui";
+import { random } from "./fixtures/text.ts";
 
 const box = (left: number, top: number, right: number, bottom: number): Box => ({ left, top, right, bottom });
 
@@ -22,6 +23,29 @@ describe("mergeLines", () => {
   it("leaves no overlap between tight lines", () => {
     const lines = mergeLines([box(0, 0, 100, 24), box(0, 20, 100, 44), box(0, 40, 60, 64)]);
     expect(lines).toEqual([box(0, 0, 100, 22), box(0, 22, 100, 42), box(0, 42, 60, 64)]);
+  });
+
+  it("leaves no overlap between tight lines in columns that aren't level", () => {
+    const pieces = [box(0, 0, 100, 24), box(0, 20, 100, 44), box(150, 1, 250, 22), box(150, 21, 250, 42)];
+    for (const gap of [0.25, 1]) {
+      expect(mergeLines(pieces, { gap }))
+        .toEqual([box(0, 0, 100, 22), box(150, 1, 250, 21.5), box(0, 22, 100, 44), box(150, 21.5, 250, 42)]);
+    }
+  });
+
+  it("never leaves an overlap, whatever the boxes", () => {
+    const next = random(3);
+    const between = (from: number, to: number) => from + Math.floor(next() * (to - from));
+    for (let i = 0; i < 3000; i++) {
+      const pieces = Array.from({ length: between(2, 12) }, () => {
+        const left = between(0, 200), top = between(0, 100);
+        return box(left, top, left + between(1, 120), top + between(5, 40));
+      });
+      const lines = mergeLines(pieces, { gap: i % 2, vertical: i % 3 === 0 });
+      const overlaps = lines.flatMap((a, k) => lines.slice(k + 1).filter(b =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom).map(b => [a, b]));
+      expect(overlaps, JSON.stringify(pieces)).toEqual([]);
+    }
   });
 
   it("doesn't fill the space between columns, but fills words if asked", () => {
