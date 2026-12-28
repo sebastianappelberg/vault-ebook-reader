@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -44,8 +44,11 @@ function publish(uploadStatus: string): { ok: boolean; calls: string; output: st
   }
 }
 
-/** Runs the version check in a clone whose manifest says 1.2.3, with main at `latest`. `drafts` is what GitHub lists for 1.2.3. */
-function check(event: string, drafts: string, latest = "1.2.3"): { ok: boolean; result: string; output: string } {
+/**
+ * Runs the version check in a clone whose manifest says 1.2.3, with main at `latest`. `drafts` is what GitHub lists for 1.2.3.
+ * With `placeholder`, the commit has src/placeholder.ts, and main has deleted it since.
+ */
+function check(event: string, drafts: string, latest = "1.2.3", placeholder = false): { ok: boolean; result: string; output: string; calls: string } {
   const dir = mkdtempSync(join(tmpdir(), "release-check-"));
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, stdio: "pipe" });
@@ -58,12 +61,18 @@ function check(event: string, drafts: string, latest = "1.2.3"): { ok: boolean; 
       git(origin, "commit", "--allow-empty", "-m", version);
     };
     execFileSync("git", ["init", "-q", "-b", "main", origin]);
+    if (placeholder) {
+      mkdirSync(join(origin, "src"));
+      writeFileSync(join(origin, "src/placeholder.ts"), "");
+    }
     commit("1.2.3");
     git(dir, "clone", "-q", origin, clone);
+    rmSync(join(origin, "src"), { recursive: true, force: true });
     commit(latest);
     writeFileSync(join(dir, "step.sh"), stepScript("Check the version can be released from this commit"));
-    writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '${drafts}'\n`);
+    writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "gh $*" >> "${dir}/calls"\nprintf '${drafts}'\n`);
     chmodSync(join(dir, "gh"), 0o755);
+    writeFileSync(join(dir, "calls"), "");
     writeFileSync(join(dir, "out"), "");
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: join(dir, "out") };
     let ok = true;
@@ -74,7 +83,7 @@ function check(event: string, drafts: string, latest = "1.2.3"): { ok: boolean; 
       ok = false;
       output = String((error as { stdout?: string }).stdout ?? "");
     }
-    return { ok, result: readFileSync(join(dir, "out"), "utf8"), output };
+    return { ok, result: readFileSync(join(dir, "out"), "utf8"), output, calls: readFileSync(join(dir, "calls"), "utf8") };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -120,6 +129,15 @@ describe.skipIf(process.platform === "win32")("release workflow version check", 
     expect(run.output).toContain("main is at 1.2.4 now");
   });
 
+  it("releases nothing while the book views are placeholders, and refuses it by hand", () => {
+    const automatic = check("workflow_run", "", "1.2.3", true);
+    expect(automatic).toMatchObject({ ok: true, result: "release=false\n", calls: "" });
+    expect(automatic.output).toMatch(/^::notice::.*placeholder/);
+    const manual = check("workflow_dispatch", "", "1.2.3", true);
+    expect(manual).toMatchObject({ ok: false, result: "", calls: "" });
+    expect(manual.output).toMatch(/^::error::.*src\/placeholder\.ts/);
+  });
+
   it("refuses a version with a leftover draft", () => {
     expect(check("workflow_run", "true\\n")).toMatchObject({ ok: false, result: "" });
   });
@@ -133,6 +151,14 @@ describe("release workflow trigger", () => {
     expect(yaml).toContain("github.event.workflow_run.conclusion == 'success' &&");
     expect(yaml).toContain("github.event.workflow_run.head_repository.full_name == github.repository &&");
     expect(yaml).toContain("github.event.workflow_run.event == 'push')");
+  });
+
+  it("checks right after checkout, and runs every later step only if there is something to release", () => {
+    const [checkout, check, ...later] = yaml.slice(yaml.indexOf("    steps:\n")).split(/^      - /m).slice(1);
+    expect(checkout).toContain("uses: actions/checkout");
+    expect(check).toContain("id: version\n");
+    expect(later.length).toBeGreaterThan(0);
+    for (const step of later) expect(step).toContain("        if: steps.version.outputs.release == 'true'\n");
   });
 
   it("uses the tested commit, never the latest one on main", () => {
