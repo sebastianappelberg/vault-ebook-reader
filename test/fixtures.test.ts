@@ -74,6 +74,19 @@ describe("the real books", () => {
     expect(joinIndir(section.cfi, fromRange(range))).toMatch(/^epubcfi\(\/6\/\d+.*!\/4/);
   });
 
+  it("EPUB opens without what iOS 16.4 lacks", async () => {
+    const lacking = [Object, Map] as { groupBy?: unknown }[];
+    const kept = lacking.map(({ groupBy }) => groupBy);
+    for (const type of lacking) delete type.groupBy;
+    try {
+      for (const file of [EPUB.file, REAL_EPUB.file]) {
+        expect((await openEpub(buffer(file))).metadata.title).toBeTruthy();
+      }
+    } finally {
+      lacking.forEach((type, i) => { type.groupBy = kept[i]; });
+    }
+  });
+
   it("PDF opens", async () => {
     const { document, texts } = await pdfTexts(REAL_PDF.file);
     expect(document.numPages).toBe(REAL_PDF.pages);

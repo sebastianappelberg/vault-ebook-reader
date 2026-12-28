@@ -69,6 +69,36 @@ describe("findQuote", () => {
     expect(findQuote(text, "He left.", { hint: null })!.start).toBe(0);
   });
 
+  it("takes the hint as a place in the original text, however uneven its whitespace", () => {
+    const text = "word ".repeat(400) + "Same." + "x".repeat(90) + "Same." + "x".repeat(300);
+    for (const start of [2000, 2095]) expect(findQuote(text, "Same.", { hint: start / text.length })!.start).toBe(start);
+  });
+
+  it("never finds a part of a character that composing changes", () => {
+    const qa = "\u0958"; // composed form: \u0915\u093c
+    expect(findQuote(`${qa}\u0932\u092e \u0915`, "\u0915", { hint: 0 })).toEqual({ start: 4, end: 5 });
+    expect(findQuote(qa, "\u0915")).toBeNull();
+    expect(findQuote(qa, "\u093c")).toBeNull();
+    expect(findQuote(`a${qa}b`, "\u0915\u093c")).toEqual({ start: 1, end: 2 });
+    expect(findQuote("\u0307\u0323 x", "\u0323\u0307")).toEqual({ start: 0, end: 2 });
+  });
+
+  it("only finds text that sameText accepts", () => {
+    const next = random(5);
+    const letters = ["a", "e", "\u0301", "\u0323", "\u0307", "\u0958", "\u0915", "\u093c", "\u212b", "\u1100", "\u1161", "\u11a8", "\uac00", "\ud834\udd5e", " ", "\u00ad"];
+    const make = (length: number) => Array.from({ length }, () => letters[Math.floor(next() * letters.length)]).join("");
+    let matches = 0;
+    for (let i = 0; i < 5000; i++) {
+      const text = make(12);
+      const quote = make(2);
+      const match = findQuote(text, quote, { hint: next() });
+      if (!match) continue;
+      matches++;
+      expect(sameText(text.slice(match.start, match.end), quote), JSON.stringify([text, quote, match])).toBe(true);
+    }
+    expect(matches).toBeGreaterThan(500);
+  });
+
   it("finds overlapping repeats", () => {
     expect(findQuote("aaaa", "aaa", { hint: 1 })).toEqual({ start: 1, end: 4 });
   });

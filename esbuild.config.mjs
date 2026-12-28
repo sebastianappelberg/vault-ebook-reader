@@ -1,7 +1,8 @@
 // Builds main.js and styles.css. With "production" once and small, otherwise again after every change.
 import esbuild from "esbuild";
-import { globSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { styleFiles, styles } from "./styles.ts";
 
 const production = process.argv[2] === "production";
 
@@ -12,18 +13,13 @@ const notices = [
   ["@noble/hashes", "node_modules/@noble/hashes/LICENSE"],
 ].map(([name, file]) => `${name}\n\n${readFileSync(file, "utf8").trim()}`).join("\n\n---\n\n");
 
-/** styles.css is every CSS file in src, so that each part of the plugin has its own. */
-const styles = {
+const stylesheet = {
   name: "styles",
   setup(build) {
-    const list = () => globSync("src/**/*.css").map(file => file.replaceAll("\\", "/")).sort();
     // Only so that a change of a CSS file also starts a build.
     build.onLoad({ filter: /[\\/]src[\\/]main\.ts$/ }, ({ path }) => (
-      { contents: readFileSync(path, "utf8"), loader: "ts", watchFiles: list().map(file => resolve(file)) }));
-    build.onEnd(() => {
-      const files = list();
-      writeFileSync("styles.css", files.map(file => `/* ${file} */\n${readFileSync(file, "utf8").trim()}\n`).join("\n"));
-    });
+      { contents: readFileSync(path, "utf8"), loader: "ts", watchFiles: styleFiles().map(file => resolve(file)) }));
+    build.onEnd(() => writeFileSync("styles.css", styles()));
   },
 };
 
@@ -31,7 +27,7 @@ const context = await esbuild.context({
   entryPoints: ["src/main.ts"],
   bundle: true,
   external: ["obsidian"],
-  plugins: [styles],
+  plugins: [stylesheet],
   platform: "browser", // an import of a Node or Electron module fails the build
   format: "cjs",
   // The Android web view updates itself. 16.4 is the oldest iOS that can unpack an EPUB with DecompressionStream.

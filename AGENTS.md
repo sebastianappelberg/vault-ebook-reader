@@ -14,9 +14,9 @@ This repository is public. Commit only generated or public-domain books, and no 
 | PDF | `src/pdf/` | `test/pdf*.test.ts`, `test/engines/pdf.engine.ts`, `test/obsidian/pdf.e2e.ts` |
 | Shared | `src/anchor/`, `src/ui/`, `src/contract.ts` | `test/anchor.test.ts`, `test/ui.test.ts`, `test/engines/ui.engine.ts` |
 
-- `src/notes/store.ts`, `src/epub/index.ts` and `src/pdf/index.ts` are placeholders. Replace what is in them and keep what they export. Once neither view imports `src/placeholder.ts`, delete it.
+- `src/notes/store.ts`, `src/epub/index.ts` and `src/pdf/index.ts` are placeholders. Replace what is in them and keep what they export. When the store really saves, take "Highlights are not saved yet" out of `README.md`, `manifest.json` and `package.json`; a test checks that they agree. When a view shows real pages, correct "as plain text" in `README.md`. Once neither view imports `src/placeholder.ts`, delete it.
 - `test/engines/contract.engine.ts` and `test/obsidian/shell.e2e.ts` don't depend on how a view or the store is built. They must keep passing when a placeholder is replaced.
-- Put CSS in a file of your own anywhere in `src/`: `styles.css` is built from all of them. CSS for inside the EPUB's frame has to be a string in TypeScript.
+- Put CSS in a file of your own anywhere in `src/`: `styles.css` is built from all of them (`styles.ts`), and the harness page of the engine tests loads the same. CSS for inside the EPUB's frame has to be a string in TypeScript.
 - All packages are there already. `vendor/foliate-js/` holds foliate-js with type declarations of ours; add to those what you use.
 
 ## What the shell does for a view
@@ -24,15 +24,15 @@ This repository is public. Commit only generated or public-domain books, and no 
 - Gives it an empty element that fills the space between toolbar and bar (`position: relative`, `overflow: hidden`, text selectable, inside `isolateTouch`). The view brings its own scrolling element.
 - Calls `onSelection` before `open`, then `open` once, with data the view may keep or transfer.
 - Uses the file's name if `title` is empty. So `BookRef.title` is never empty.
-- Shows Highlight while there is a capture and for 600 ms after, and keeps it as long as the finger is on it. It calls `clearSelection` once the highlight is saved, and then `setHighlights` with all of them.
-- Runs the store's calls one after another, and loads again after every `onChange`, also after its own changes.
+- Shows Highlight while there is a capture and for 600 ms after, and keeps it as long as the finger is on it. It calls `clearSelection` once the highlight is saved, then loads the store again and calls `setHighlights` with all of them.
+- Runs the store's calls one after another, and loads again after every `onChange`, `add` and `remove`. What it shows always comes from `load`, so `load` must see what `add` and `remove` have just written.
 - Counts a highlight that is missing from the result of `setHighlights` as not placed.
 - Finds the book of a link among open tabs, then through the `book` and `book-sha256` properties of notes, then by hashing the books in the vault.
 
 ## Helpers
 
 `src/anchor`:
-- `findQuote(text, quote, { before, after, hint })` returns `{ start, end }` in the original text, or null. `hint` runs from 0 to 1 over the given text. For many quotes in one text, make `indexText(text)` once and pass that.
+- `findQuote(text, quote, { before, after, hint })` returns `{ start, end }` in the original text, or null. `hint` runs from 0 to 1 over the given text, whitespace included. For many quotes in one text, make `indexText(text)` once and pass that.
 - `describeQuote(text, start, end)` gives `quote`, `before` and `after` for a Capture. `collapse` applies the whitespace rule, and `sameText` compares by the search's rules, for checking a stored position.
 
 `src/ui`:

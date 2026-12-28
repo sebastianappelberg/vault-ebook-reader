@@ -85,6 +85,25 @@ describe("opening", () => {
     expect(s.notify).toHaveBeenCalledWith(s.message());
   });
 
+  it("knows the new path of a book that was renamed meanwhile", async () => {
+    const s = setup();
+    let finish = (_: { title: string }) => {};
+    s.view.open.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const opening = s.reader.open();
+    s.reader.moved("Books/b.epub");
+    await vi.waitFor(() => expect(s.view.open).toHaveBeenCalled());
+    s.reader.moved("Books/c.epub");
+    finish({ title: "" });
+    await opening;
+    s.select(CAPTURE);
+    s.button.click();
+    await settle();
+    expect(s.store.load.mock.calls.map(([book]) => book.path)).not.toContain("Books/a.epub");
+    expect(s.store.load.mock.calls[0]![0].path).toBe("Books/c.epub");
+    expect(s.store.onChange.mock.calls[0]![0].path).toBe("Books/c.epub");
+    expect(s.store.add.mock.calls[0]![0].path).toBe("Books/c.epub");
+  });
+
   it("frees a view that couldn't open the book", async () => {
     const s = setup();
     s.view.open.mockRejectedValue(new Error("damaged"));
@@ -160,7 +179,11 @@ describe("Highlight", () => {
     const s = setup();
     await s.reader.open();
     let finish = () => {};
-    s.store.add.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const save = s.store.add.getMockImplementation()!;
+    s.store.add.mockImplementation(async (...args) => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      await save(...args);
+    });
     s.select(CAPTURE);
     s.button.click();
     s.button.click();
@@ -247,6 +270,40 @@ describe("the highlights", () => {
     await settle();
     expect(s.message()).toBe("The highlights couldn't be loaded: locked");
     expect(s.view.setHighlights).toHaveBeenCalledOnce();
+  });
+
+  it("are those in the note, also if it changes while one is being added or removed", async () => {
+    const s = setup();
+    await s.reader.open();
+    const { add, remove } = s.store;
+    const save = add.getMockImplementation()!;
+    add.mockImplementationOnce(async (...args) => {
+      await save(...args);
+      await Promise.resolve();
+      s.changeOutside([]); // deleted by a sync before add is done
+      await new Promise(resolve => setTimeout(resolve, 100));
+    });
+    s.select(CAPTURE);
+    s.button.click();
+    await settle();
+    expect(add).toHaveBeenCalledOnce();
+    expect(s.shown()).toEqual([]);
+
+    s.select(CAPTURE);
+    s.button.click();
+    await settle();
+    const highlight = add.mock.calls[1]![1];
+    expect(s.shown()).toEqual([highlight.id]);
+    remove.mockImplementationOnce(async () => {
+      s.changeOutside([]);
+      await Promise.resolve();
+      s.changeOutside([highlight]); // a sync brought it back
+      await new Promise(resolve => setTimeout(resolve, 100));
+    });
+    const removing = s.reader.removeLast();
+    await settle();
+    await removing;
+    expect(s.shown()).toEqual([highlight.id]);
   });
 
   it("can be removed, last one first", async () => {

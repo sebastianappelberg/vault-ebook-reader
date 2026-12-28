@@ -1,8 +1,10 @@
 # Vault Ebook Reader
 
-An Obsidian plugin for reading and annotating EPUBs and PDFs, with highlights saved as Markdown notes in your vault.
+An Obsidian plugin for reading and annotating EPUBs and PDFs.
 
-**This is an early test build.** It exists to find out whether highlighting by touch works well enough on Windows, Android and iPhone. It opens a book, highlights the text you select, and little else. Try it in a vault you can afford to lose, or keep a backup.
+**Highlights are not saved yet.** This build keeps them in memory only: they are gone when Obsidian closes or restarts, or the plugin is turned off. Later builds will save them as Markdown notes in your vault.
+
+**This is an early test build.** It exists to find out whether highlighting by touch works well enough on Windows, Android and iPhone. It opens a book as plain text, highlights the text you select, and little else. Try it in a vault you can afford to lose, or keep a backup.
 
 - EPUBs open in the reader. For a PDF, choose **Open in reader** in the file's menu or in the command palette.
 - Select text, then tap **Highlight** at the bottom.

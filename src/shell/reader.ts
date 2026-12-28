@@ -100,7 +100,7 @@ export class Reader {
   }
 
   private async load(): Promise<void> {
-    const { store, path, name } = this.options;
+    const { store, name } = this.options;
     this.say("Opening…");
     try {
       const data = await this.options.read();
@@ -112,7 +112,8 @@ export class Reader {
       this.undo.push(this.view.onSelection(capture => this.onSelection(capture)));
       const { title } = await this.view.open(data);
       if (this.destroyed) return;
-      this.book = { path, sha256, title: title.trim() || name };
+      // The path as it is now: the file may have been renamed since.
+      this.book = { path: this.options.path, sha256, title: title.trim() || name };
     } catch (error) {
       if (this.destroyed) return;
       this.view?.destroy();
@@ -149,6 +150,10 @@ export class Reader {
     return result;
   }
 
+  /**
+   * What is shown always comes from the store, also after our own changes: the note may have been
+   * changed by a sync or by hand at the same time.
+   */
   private reload(): Promise<void> {
     if (this.reloadWaiting) return this.jobs.then(() => {});
     this.reloadWaiting = true;
@@ -235,12 +240,7 @@ export class Reader {
     }
     this.showButton();
     this.error = "";
-    await this.inTurn(async () => {
-      // The store may have reported its own change already.
-      if (this.highlights.some(({ id }) => id === highlight.id)) return this.render();
-      this.highlights = [...this.highlights, highlight];
-      await this.show();
-    });
+    await this.reload();
   }
 
   /** The id that removeLast would remove. */
@@ -266,10 +266,7 @@ export class Reader {
     const added = this.options.added(book.sha256);
     if (added.includes(id)) added.splice(added.indexOf(id), 1);
     this.error = "";
-    await this.inTurn(async () => {
-      this.highlights = this.highlights.filter(highlight => highlight.id !== id);
-      await this.show();
-    });
+    await this.reload();
   }
 
   /** Scrolls to a highlight, once the book is open. */

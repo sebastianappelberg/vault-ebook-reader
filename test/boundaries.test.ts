@@ -44,6 +44,13 @@ it("src/contract.ts is the one in docs/design.md", () => {
   expect(readFileSync("src/contract.ts", "utf8").endsWith(design!)).toBe(true);
 });
 
+it("the owner is told that highlights aren't saved, for as long as that is so", () => {
+  const placeholder = readFileSync("src/notes/store.ts", "utf8").startsWith("// PLACEHOLDER");
+  for (const text of [readFileSync("README.md", "utf8"), json("manifest.json").description, json("package.json").description]) {
+    expect(/highlights are not saved yet/i.test(text)).toBe(placeholder);
+  }
+});
+
 it("the versions agree, and the plugin runs on mobile", () => {
   const manifest = json("manifest.json");
   expect(manifest).toMatchObject({ id: "vault-ebook-reader", name: "Vault Ebook Reader", isDesktopOnly: false });

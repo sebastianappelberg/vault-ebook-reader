@@ -16,7 +16,7 @@ export interface TextIndex {
   readonly text: string;
   /** The text as it is compared. */
   readonly plain: string;
-  /** For each unit of `plain`, where it comes from in `text`. */
+  /** For each unit of `plain`, where it comes from in `text`. Units of a character that composing changed share one. */
   readonly offsets: Uint32Array;
 }
 
@@ -81,8 +81,8 @@ export function indexText(text: string): TextIndex {
 /** The end in the original text of the character that `plain[last]` belongs to. */
 function endOf({ text, plain, offsets }: TextIndex, last: number): number {
   const start = offsets[last]!;
-  if (text[start] === plain[last]) return start + 1;
-  CLUSTER_HERE.lastIndex = start; // the character was composed from several
+  if (text[start] === plain[last] && offsets[last - 1] !== start) return start + 1;
+  CLUSTER_HERE.lastIndex = start; // composing changed this character
   return start + (CLUSTER_HERE.exec(text)?.[0].length ?? 1);
 }
 
@@ -106,7 +106,7 @@ export function findQuote(text: string | TextIndex, quote: string, { before = ""
   const wanted = plainText(quote);
   if (!wanted) return null;
   const index = typeof text === "string" ? indexText(text) : text;
-  const { plain } = index;
+  const { plain, offsets } = index;
   const left = plainText(before);
   const right = plainText(after);
   const context = left.length + right.length;
@@ -115,17 +115,19 @@ export function findQuote(text: string | TextIndex, quote: string, { before = ""
   let bestScore = -Infinity;
   for (let at = plain.indexOf(wanted); at !== -1; at = plain.indexOf(wanted, at + 1)) {
     const end = at + wanted.length;
+    // Only a part of a character that composing changed: there is no such place in the original text.
+    if (offsets[at] === offsets[at - 1] || offsets[end] === offsets[end - 1]) continue;
     const same = commonEnd(left, plain.slice(Math.max(0, at - left.length), at))
       + commonStart(right, plain.slice(end, end + right.length));
     let score = context ? same / context : 0;
     if (context && same === context) score += 1;
-    if (hint != null) score -= Math.abs(at / plain.length - hint) / 4;
+    if (hint != null) score -= Math.abs(offsets[at]! / index.text.length - hint) / 4;
     if (score > bestScore) {
       best = at;
       bestScore = score;
     }
   }
-  return best === -1 ? null : { start: index.offsets[best]!, end: endOf(index, best + wanted.length - 1) };
+  return best === -1 ? null : { start: offsets[best]!, end: endOf(index, best + wanted.length - 1) };
 }
 
 /** Whether two texts are the same quote. For checking the text at a stored position. */

@@ -8,6 +8,7 @@ import { extname, join, normalize } from "node:path";
 import { chromium, webkit, type Browser, type BrowserContextOptions, type Page } from "playwright";
 import { afterAll, onTestFailed, onTestFinished } from "vitest";
 import type { Capture, Highlight, Placement } from "../../src/contract.ts";
+import { styles } from "../../styles.ts";
 import { FIXTURES } from "../fixtures/books.ts";
 import { largePdf } from "../fixtures/generate.ts";
 import type { Found, Rect } from "../support/page.ts";
@@ -18,14 +19,15 @@ export type Engine = (typeof ENGINES)[number];
 
 const root = join(import.meta.dirname, "../..");
 const RESULTS = join(root, "test-results/engines");
-const TYPES: Record<string, string> = { ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm" };
+const TYPES: Record<string, string> = { ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm" };
 
 // As in Obsidian: nothing can be selected unless the view allows it, and the page doesn't scroll.
 const HTML = `<!doctype html><meta charset="utf-8"><title>Harness</title>
+<link rel="stylesheet" href="styles.css">
 <style>html, body { margin: 0; height: 100%; overflow: hidden; user-select: none; -webkit-user-select: none; font: 16px sans-serif }
 #book { position: absolute; inset: 0 0 64px; overflow: hidden; user-select: text; -webkit-user-select: text }
 #bar { position: absolute; inset: auto 0 0; height: 64px; background: #eee }</style>
-<div id="book" class="ver-book"></div><div id="bar"></div><script type="module" src="harness.js"></script>`;
+<body class="ver-reader"><div id="book" class="ver-book"></div><div id="bar"></div><script type="module" src="harness.js"></script>`;
 
 let started: Promise<{ server: Server; origin: string }> | undefined;
 const browsers = new Map<Engine, Promise<Browser>>();
@@ -39,8 +41,10 @@ async function serve() {
       setup(build) { build.onResolve({ filter: /^pdfjs-dist$/ }, () => ({ path: "/lib/pdfjs/build/pdf.mjs", external: true })); },
     }],
   });
+  const css = styles();
   const read = (path: string): string | Uint8Array => {
     if (path === "/") return HTML;
+    if (path === "/styles.css") return css;
     if (path === "/harness.js") return outputFiles[0]!.contents;
     // The folders of PDF.js are where Obsidian has them, so that the same addresses work in both.
     if (path.startsWith("/lib/pdfjs/")) return readFileSync(join(root, "node_modules/pdfjs-dist", normalize(path.slice(11))));

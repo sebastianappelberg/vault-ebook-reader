@@ -13,6 +13,17 @@ const SAMPLE = `<style>#text { position: relative; width: 300px; padding: 20px; 
 </div>`;
 
 describe.each(ENGINES)("%s", engine => {
+  it("has the plugin's styles in the harness page", async () => {
+    const { page, errors } = await openPage(engine);
+    // From src/shell/shell.css.
+    const height = await page.evaluate(() => {
+      document.querySelector("#bar")!.innerHTML = '<div class="ver-toolbar"><button class="ver-scale">A</button></div>';
+      return getComputedStyle(document.querySelector(".ver-scale")!).height;
+    });
+    expect(height).toBe("44px");
+    expect(errors).toEqual([]);
+  });
+
   /** Line rectangles for the text of an element, next to the measures of the text itself. */
   async function measure(selector: string) {
     const { page } = await openPage(engine);

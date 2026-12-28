@@ -1,7 +1,7 @@
 {
   "name": "vault-ebook-reader",
   "version": "0.0.1",
-  "description": "Read and annotate EPUBs and PDFs, with highlights saved as Markdown notes.",
+  "description": "Early test of highlighting in EPUBs and PDFs. Highlights are not saved yet: they are gone when Obsidian closes.",
   "private": true,
   "type": "module",
   "main": "main.js",
