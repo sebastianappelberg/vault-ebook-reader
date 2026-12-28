@@ -1,0 +1,5 @@
+# The same bytes on every system: tests compare fixtures and hashes.
+* text=auto eol=lf
+*.epub binary
+*.pdf binary
+*.png binary

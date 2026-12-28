@@ -1,0 +1,75 @@
+.workspace-leaf-content .view-content.ver-reader {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.ver-toolbar {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  gap: var(--size-4-2);
+  padding: var(--size-2-2) var(--size-4-3);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ver-toolbar .ver-scale {
+  min-width: 44px;
+  height: 44px;
+}
+
+/* The view's own space. Obsidian turns selecting off for everything but notes. */
+.ver-book {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Always there and always at least this tall, so that the book doesn't move when Highlight appears. */
+.ver-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-3);
+  min-height: 64px;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+/* Obsidian's status bar covers the bottom right corner of the window. */
+body:not(.is-mobile) .ver-bar {
+  flex-direction: row-reverse;
+}
+
+/* Above the phone's own navigation. */
+.is-mobile .ver-bar {
+  padding-bottom: calc(var(--size-4-2) + max(var(--view-bottom-spacing, 0px), var(--safe-area-inset-bottom, 0px)));
+}
+
+.ver-message {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.ver-message.is-error {
+  color: var(--text-error);
+}
+
+.ver-bar .ver-highlight {
+  flex: none;
+  min-width: 128px;
+  height: 48px;
+  font-size: var(--font-ui-medium);
+}
+
+.ver-bar .ver-highlight.is-hidden {
+  visibility: hidden;
+}

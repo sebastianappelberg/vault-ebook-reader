@@ -1,0 +1,329 @@
+// One open book: the view, its toolbar and its highlights. Knows nothing of Obsidian, for tests.
+
+import type { Anchor, BookRef, BookView, Capture, CreateView, Highlight, HighlightStore, Placement } from "../contract";
+import { isolateTouch } from "../ui";
+import { sha256Hex } from "./hash";
+import { newHighlight } from "./highlight";
+
+export interface ReaderOptions {
+  root: HTMLElement;
+  path: string;
+  /** Used as the title if the book has none. */
+  name: string;
+  store: HighlightStore;
+  read(): Promise<ArrayBuffer>;
+  createView(): CreateView | Promise<CreateView>;
+  /** Tells the owner something that needs attention, over whatever is on screen. */
+  notify(message: string): void;
+  /** The ids added since the plugin started, for the command that removes the last one. */
+  added(sha256: string): string[];
+}
+
+const SCALES = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3];
+/** How long Highlight stays after the selection is gone. A tap on it can be what cleared the selection. */
+const GRACE = 600;
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error)) || "unknown error";
+const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+
+export class Reader {
+  /** Known once the file has been read. */
+  book: BookRef | null = null;
+
+  private readonly options: ReaderOptions;
+  private readonly container: HTMLElement;
+  private readonly message: HTMLElement;
+  private readonly button: HTMLButtonElement;
+  private readonly undo: (() => void)[] = [];
+  private view: BookView | null = null;
+  private opened: Promise<void> | null = null;
+  private destroyed = false;
+
+  private highlights: Highlight[] = [];
+  private placements = new Map<string, Placement>();
+  private problems: string[] = [];
+  private error = "";
+
+  private capture: Capture | null = null;
+  private pressing = false;
+  private saving = false;
+  /** Saving `capture` failed. It is kept until something else is selected, to try again. */
+  private unsaved = false;
+  private hiding: ReturnType<typeof setTimeout> | undefined;
+  private scale = SCALES.indexOf(1);
+  private jobs: Promise<unknown> = Promise.resolve();
+  private reloadWaiting = false;
+
+  constructor(options: ReaderOptions) {
+    this.options = options;
+    const doc = options.root.ownerDocument;
+    const element = (parent: HTMLElement, tag: string, className: string) => {
+      const child = doc.createElement(tag);
+      child.className = className;
+      parent.append(child);
+      return child;
+    };
+
+    const { root } = options;
+    root.classList.add("ver-reader");
+    const toolbar = element(root, "div", "ver-toolbar");
+    for (const [text, label, step] of [["A−", "Smaller", -1], ["A+", "Larger", 1]] as const) {
+      const button = element(toolbar, "button", "ver-scale");
+      button.textContent = text;
+      button.setAttribute("aria-label", label);
+      button.addEventListener("click", () => void this.changeScale(step));
+    }
+    this.container = element(root, "div", "ver-book");
+    this.undo.push(isolateTouch(this.container));
+
+    const bar = element(root, "div", "ver-bar");
+    this.message = element(bar, "div", "ver-message");
+    this.message.setAttribute("role", "status");
+    this.button = element(bar, "button", "ver-highlight mod-cta") as HTMLButtonElement;
+    this.button.textContent = "Highlight";
+    // Keeps the focus, and with it the selection, where the tap allows it.
+    this.button.addEventListener("mousedown", event => event.preventDefault());
+    this.button.addEventListener("pointerdown", () => { this.pressing = true; });
+    for (const type of ["pointerup", "pointercancel"]) {
+      this.button.addEventListener(type, () => {
+        this.pressing = false;
+        if (this.hiding !== undefined) this.hideSoon(); // the click is still to come
+      });
+    }
+    this.button.addEventListener("click", () => void this.highlight());
+    this.showButton();
+  }
+
+  /** Opens the book and shows its highlights. Failures are shown, not thrown. */
+  open(): Promise<void> {
+    return this.opened ??= this.load();
+  }
+
+  private async load(): Promise<void> {
+    const { store, path, name } = this.options;
+    this.say("Opening…");
+    try {
+      const data = await this.options.read();
+      // Before opening: a view may hand the data over to a worker, which leaves nothing here.
+      const sha256 = await sha256Hex(data);
+      const create = await this.options.createView();
+      if (this.destroyed) return;
+      this.view = create(this.container);
+      this.undo.push(this.view.onSelection(capture => this.onSelection(capture)));
+      const { title } = await this.view.open(data);
+      if (this.destroyed) return;
+      this.book = { path, sha256, title: title.trim() || name };
+    } catch (error) {
+      if (this.destroyed) return;
+      this.view?.destroy();
+      this.view = null;
+      this.container.replaceChildren();
+      this.fail(`This book couldn't be opened: ${reason(error)}`);
+      return;
+    }
+    this.say("");
+    this.undo.push(store.onChange(this.book, () => void this.reload()));
+    await this.reload();
+  }
+
+  /** The book's file was renamed or moved. */
+  moved(path: string) {
+    this.options.path = path;
+    if (this.book) this.book = { ...this.book, path };
+  }
+
+  destroy() {
+    this.destroyed = true;
+    clearTimeout(this.hiding);
+    for (const undo of this.undo.splice(0)) undo();
+    this.view?.destroy();
+    this.view = null;
+    this.options.root.replaceChildren();
+    this.options.root.classList.remove("ver-reader");
+  }
+
+  /** One at a time, so that a slow reload can't bring back an older state. */
+  private inTurn<T>(job: () => Promise<T>): Promise<T> {
+    const result = this.jobs.then(job);
+    this.jobs = result.catch(() => {});
+    return result;
+  }
+
+  private reload(): Promise<void> {
+    if (this.reloadWaiting) return this.jobs.then(() => {});
+    this.reloadWaiting = true;
+    return this.inTurn(async () => {
+      this.reloadWaiting = false;
+      if (!this.book || this.destroyed) return;
+      try {
+        const { highlights, problems } = await this.options.store.load(this.book);
+        this.highlights = highlights;
+        this.problems = problems;
+      } catch (error) {
+        this.fail(`The highlights couldn't be loaded: ${reason(error)}`);
+        return;
+      }
+      await this.show();
+    });
+  }
+
+  private async show() {
+    if (!this.view) return;
+    try {
+      const placements = await this.view.setHighlights(this.highlights);
+      this.placements = new Map(placements.map(placement => [placement.id, placement]));
+    } catch (error) {
+      if (!this.destroyed) this.fail(`The highlights couldn't be shown: ${reason(error)}`);
+      return;
+    }
+    this.render();
+  }
+
+  private onSelection(capture: Capture | null) {
+    if (capture) {
+      clearTimeout(this.hiding);
+      this.hiding = undefined;
+      this.capture = capture;
+      this.unsaved = false;
+      this.showButton();
+    } else if (this.capture) this.hideSoon();
+  }
+
+  private hideSoon() {
+    clearTimeout(this.hiding);
+    this.hiding = setTimeout(() => {
+      // While the finger is down or the highlight isn't saved yet, it is still needed.
+      if (this.pressing || this.saving || this.unsaved) return;
+      this.hiding = undefined;
+      this.capture = null;
+      this.showButton();
+    }, GRACE);
+  }
+
+  private showButton() {
+    // The bar keeps its place without the button: the book mustn't move while text is being selected.
+    this.button.classList.toggle("is-hidden", !this.capture);
+    this.button.disabled = !this.capture || this.saving;
+  }
+
+  /** Saves the selected text as a highlight. It is shown only once it is saved. */
+  async highlight(): Promise<void> {
+    const { capture, book } = this;
+    if (!capture || !book || this.saving) return;
+    this.saving = true;
+    this.showButton();
+    const highlight = newHighlight(capture);
+    try {
+      await this.inTurn(() => this.options.store.add(this.book ?? book, highlight));
+    } catch (error) {
+      this.saving = false;
+      this.unsaved = this.capture === capture;
+      this.showButton();
+      if (!this.destroyed) this.fail(`The highlight was NOT saved: ${reason(error)}`);
+      else this.options.notify(`The highlight was NOT saved: ${reason(error)}`);
+      return;
+    }
+    this.options.added(book.sha256).push(highlight.id);
+    this.saving = false;
+    if (this.destroyed) return;
+    if (this.capture === capture) { // not if something else was selected meanwhile
+      clearTimeout(this.hiding);
+      this.hiding = undefined;
+      this.capture = null;
+      this.unsaved = false;
+      this.view?.clearSelection();
+    }
+    this.showButton();
+    this.error = "";
+    await this.inTurn(async () => {
+      // The store may have reported its own change already.
+      if (this.highlights.some(({ id }) => id === highlight.id)) return this.render();
+      this.highlights = [...this.highlights, highlight];
+      await this.show();
+    });
+  }
+
+  /** The id that removeLast would remove. */
+  private lastAdded(): string | undefined {
+    return this.book ? this.options.added(this.book.sha256).at(-1) : undefined;
+  }
+
+  canRemoveLast(): boolean {
+    return this.lastAdded() !== undefined;
+  }
+
+  /** Removes the highlight added last since the plugin started. For testing. */
+  async removeLast(): Promise<void> {
+    const { book } = this;
+    const id = this.lastAdded();
+    if (!book || id === undefined) return;
+    try {
+      await this.inTurn(() => this.options.store.remove(this.book ?? book, id));
+    } catch (error) {
+      this.fail(`The highlight couldn't be removed: ${reason(error)}`);
+      return;
+    }
+    const added = this.options.added(book.sha256);
+    if (added.includes(id)) added.splice(added.indexOf(id), 1);
+    this.error = "";
+    await this.inTurn(async () => {
+      this.highlights = this.highlights.filter(highlight => highlight.id !== id);
+      await this.show();
+    });
+  }
+
+  /** Scrolls to a highlight, once the book is open. */
+  async goToHighlight(id: string): Promise<void> {
+    await this.open();
+    await this.jobs;
+    if (!this.view || this.destroyed) return; // the reason is on screen
+    const highlight = this.highlights.find(highlight => highlight.id === id);
+    if (!highlight) return this.options.notify("This highlight isn't in the book's note any more.");
+    const placement = this.placements.get(id);
+    let at: Anchor | null = null;
+    if (placement?.state === "exact") at = highlight.at;
+    else if (placement?.state === "moved") at = placement.at;
+    if (!at) return this.options.notify("This highlight couldn't be placed in the book.");
+    try {
+      await this.view.goTo(at);
+    } catch (error) {
+      this.fail(`The highlight couldn't be opened: ${reason(error)}`);
+    }
+  }
+
+  private async changeScale(step: number) {
+    const next = Math.min(Math.max(this.scale + step, 0), SCALES.length - 1);
+    if (!this.view || next === this.scale) return;
+    this.scale = next;
+    try {
+      await this.view.setScale(SCALES[next]!);
+    } catch (error) {
+      if (!this.destroyed) this.fail(`The size couldn't be changed: ${reason(error)}`);
+    }
+  }
+
+  private fail(message: string) {
+    this.error = message;
+    this.render();
+    this.options.notify(message);
+  }
+
+  /** Shows the error, or else what the owner should know about the highlights. */
+  private render() {
+    if (this.destroyed) return;
+    const words: string[] = [];
+    if (this.error) words.push(this.error);
+    const unplaced = this.highlights.filter(({ id }) => (this.placements.get(id)?.state ?? "unplaced") === "unplaced").length;
+    if (unplaced) words.push(count(unplaced, "highlight", "highlights") + " couldn't be placed in the book.");
+    if (this.problems.length) {
+      words.push(count(this.problems.length, "highlight", "highlights") + " in the book's notes couldn't be read.");
+    }
+    this.say(words.join(" "));
+    this.message.classList.toggle("is-error", !!this.error);
+    this.message.title = this.problems.join("\n");
+  }
+
+  private say(text: string) {
+    this.message.textContent = text;
+  }
+}

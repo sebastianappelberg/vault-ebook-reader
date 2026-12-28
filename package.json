@@ -1,0 +1,38 @@
+{
+  "name": "vault-ebook-reader",
+  "version": "0.0.1",
+  "description": "Read and annotate EPUBs and PDFs, with highlights saved as Markdown notes.",
+  "private": true,
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test": "npm run typecheck && vitest run",
+    "test:obsidian": "npm run build && vitest run --config vitest.obsidian.config.ts",
+    "test:engines": "vitest run --config vitest.engines.config.ts",
+    "fixtures": "node test/fixtures/generate.ts",
+    "version": "node version-bump.mjs && git add manifest.json versions.json"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.15"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.1"
+  },
+  "devDependencies": {
+    "@types/jsdom": "30.0.0",
+    "@types/node": "24.19.5",
+    "esbuild": "0.28.2",
+    "fflate": "0.8.4",
+    "jsdom": "31.3.0",
+    "obsidian": "1.16.0",
+    "obsidian-launcher": "3.5.0",
+    "pdfjs-dist": "5.3.31",
+    "playwright": "1.66.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}
