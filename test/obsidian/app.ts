@@ -266,8 +266,8 @@ export class App {
 
   /** Selects a text in the open book with the mouse, then clicks Highlight. Returns the new highlight's id. */
   async highlight(quote: string, nth = 0): Promise<string> {
-    const before = Object.keys(await this.highlights());
     await this.select(quote, nth);
+    const before = Object.keys(await this.highlights()); // now, as scrolling there can have loaded others
     await this.click(await this.button());
     return this.until("the highlight to appear",
       `return Object.keys(testing.highlights()).find(id => !${JSON.stringify(before)}.includes(id))`);
@@ -289,17 +289,9 @@ export class App {
 
   // Mouse and touch, as real input that goes through the browser
 
-  /** Scrolls a text of the book to the middle and says where its first and last character are. */
-  async locate(quote: string, nth = 0): Promise<Found> {
-    const args = `${JSON.stringify(quote)}, ${nth}`;
-    await this.until(`"${quote}"`, `return testing.reveal(${args})`);
-    let last = "";
-    for (const end = Date.now() + 10000; Date.now() < end; await sleep(100)) {
-      const found = await this.run<Found | null>(`return testing.locate(${args})`);
-      if (found && JSON.stringify(found) === last) return found; // no longer moving
-      last = JSON.stringify(found);
-    }
-    throw new Error(`"${quote}" doesn't stay in place`);
+  /** Scrolls to a text, wherever it is in the open book, and says where its first and last character are. */
+  locate(quote: string, nth = 0): Promise<Found> {
+    return this.run(`return testing.locate(${JSON.stringify(quote)}, ${nth})`);
   }
 
   async mouse(type: "mousePressed" | "mouseMoved" | "mouseReleased", { x, y }: Place, down = type !== "mouseMoved") {

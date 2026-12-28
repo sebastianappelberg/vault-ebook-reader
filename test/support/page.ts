@@ -28,12 +28,15 @@ function docs(doc = document, x = 0, y = 0, clip: Rect = { left: 0, top: 0, righ
   return found;
 }
 
-/** Where a text is in the page, if it is loaded. Of several places, the one with this number (from 0). */
+/** The part of a document that holds the book. */
+const bookIn = (doc: Document) => doc.querySelector(".ver-book") ?? doc.body;
+
+/** Where a text is in the page, if it is loaded. Of several loaded places, the one with this number (from 0). */
 function rangeOf(quote: string, nth: number): (Doc & { range: Range }) | null {
   for (const place of docs()) {
     const nodes: { node: Text; from: number }[] = [];
     let text = "";
-    const walker = place.doc.createTreeWalker(place.doc.querySelector(".ver-book") ?? place.doc.body, NodeFilter.SHOW_TEXT);
+    const walker = place.doc.createTreeWalker(bookIn(place.doc), NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       const node = walker.currentNode as Text;
       if (node.parentElement!.closest("script, style") || !node.parentElement!.getClientRects().length) continue;
@@ -65,8 +68,8 @@ export function has(quote: string): boolean {
   return rangeOf(quote, 0) !== null;
 }
 
-/** Scrolls the text to the middle of the screen. */
-export function reveal(quote: string, nth = 0): boolean {
+/** Scrolls the text to the middle of the screen, if it is loaded. */
+function reveal(quote: string, nth: number): boolean {
   const place = rangeOf(quote, nth);
   if (!place) return false;
   const start = place.range.startContainer.parentElement!;
@@ -83,8 +86,8 @@ export function reveal(quote: string, nth = 0): boolean {
   return true;
 }
 
-/** Where the first and last character of a text are. The text must be on screen already. */
-export function locate(quote: string, nth = 0): Found | null {
+/** Where the first and last character of a text are now, if it is loaded. */
+function measure(quote: string, nth: number): Found | null {
   const place = rangeOf(quote, nth);
   if (!place) return null;
   const { range, doc, x, y } = place;
@@ -102,6 +105,77 @@ export function locate(quote: string, nth = 0): Found | null {
     start: edge(range.startContainer, range.startOffset, false),
     end: edge(range.endContainer, range.endOffset - 1, true),
   };
+}
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** What scrolls the book, inside a frame or around it: whatever has the most to scroll. */
+function scroller(): Element | null {
+  let best: Element | null = null;
+  let most = 1; // rounding can leave a pixel
+  for (const { doc } of docs()) {
+    const view = doc.defaultView!;
+    const boxes = [...bookIn(doc).querySelectorAll("*")].filter(box => /auto|scroll/.test(view.getComputedStyle(box).overflowY));
+    if (view.frameElement && doc.scrollingElement) boxes.push(doc.scrollingElement);
+    for (const box of boxes) {
+      const hidden = box.scrollHeight - box.clientHeight;
+      if (box.clientHeight && hidden > most) {
+        best = box;
+        most = hidden;
+      }
+    }
+  }
+  return best;
+}
+
+/** Whether any of the book's text is on screen. Not so where a part of it is still loading. */
+function textOnScreen(): boolean {
+  return docs().some(({ doc, x, y, clip }) => {
+    const book = bookIn(doc);
+    const range = doc.createRange();
+    const walker = doc.createTreeWalker(book, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (!(walker.currentNode as Text).data.trim()) continue;
+      range.selectNodeContents(walker.currentNode);
+      const { left, top, right, bottom } = range.getBoundingClientRect();
+      if (right > left && y + bottom > clip.top && y + top < clip.bottom && x + right > clip.left && x + left < clip.right) return true;
+    }
+    return false;
+  });
+}
+
+/** Reveals a text, scrolling on through the book until it is loaded, and from the top again after the end. */
+async function seek(quote: string, nth: number): Promise<boolean> {
+  for (let ends = 0; ; ) {
+    // What was scrolled to may take a moment to load. Some places have no text, only a picture, say.
+    for (let i = 0; i < 20 && !rangeOf(quote, nth) && !textOnScreen(); i++) await sleep(50);
+    if (reveal(quote, nth)) return true;
+    const box = scroller();
+    if (!box) return false;
+    const before = box.scrollTop;
+    box.scrollTop += box.clientHeight * 0.8;
+    if (box.scrollTop <= before) {
+      if (++ends === 2) return false;
+      box.scrollTop = 0;
+    }
+    await sleep(30); // for the view to hear of it
+  }
+}
+
+/**
+ * Brings a text to the middle of the screen and says where it is once it no longer moves. The text needn't be
+ * loaded: like a reader, this scrolls through the book to find it. `nth` counts only the places that are loaded
+ * together, so in a view that frees what is far it can't tell places in different chapters apart.
+ */
+export async function locate(quote: string, nth = 0): Promise<Found> {
+  let last = "";
+  for (const end = Date.now() + 15000; Date.now() < end; await sleep(100)) {
+    if (!last && !await seek(quote, nth)) continue;
+    const found = measure(quote, nth);
+    if (found && JSON.stringify(found) === last) return found;
+    last = found ? JSON.stringify(found) : "";
+  }
+  throw new Error(`"${quote}" isn't in the book, or doesn't stay in place`);
 }
 
 /** The rectangles of the text itself, one or more for each line, for comparing with highlights. */

@@ -54,7 +54,7 @@ One file per area, so that sessions don't collide.
 
 **Obsidian** (`test/obsidian/app.ts`): `openApp({ books, files })` starts a real Obsidian with a vault of its own. It has `openBook`, `select` (a real mouse drag), `highlight`, `locate`, `click`, `drag`, `tap`, `swipe`, `emulateMobile("phone" | "tablet")`, `restart`, `kill`, `followLink`, `command`, `message`, `notices`, `read`, `write`, `files`, `run` (code in the app), `until`, `cdp`, `errors` and `requests`. Screenshots of failures are in `test-results/`.
 
-**In the page** (`test/support/page.ts`, as `window.testing` in both): finds text and highlights through frames, so tests don't depend on how a view is built. `selectByScript` selects without input.
+**In the page** (`test/support/page.ts`, as `window.testing` in both): finds text and highlights through frames, so tests don't depend on how a view is built. `selectByScript` selects without input. `locate`, and so `select` and `highlight`, scroll through the book to text that isn't loaded; the others (`has`, `textRects`, `highlights`, `selectByScript`) see only what is loaded.
 
 What no test here can show: selecting by touch. A long press in emulation doesn't select a word, and neither the system's handles and menu nor Safari are there. Say so, and never call an emulated check a device check.
 

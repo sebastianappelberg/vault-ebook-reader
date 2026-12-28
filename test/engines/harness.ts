@@ -124,16 +124,9 @@ export class Harness {
     });
   }
 
-  /** Scrolls a text to the middle and says where its first and last character are. */
-  async locate(quote: string, nth = 0): Promise<Found> {
-    let last = "";
-    for (const end = Date.now() + 15000; Date.now() < end; await this.page.waitForTimeout(100)) {
-      if (!last) await this.page.evaluate(([quote, nth]) => window.testing.reveal(quote, nth), [quote, nth] as const);
-      const found = await this.page.evaluate(([quote, nth]) => window.testing.locate(quote, nth), [quote, nth] as const);
-      if (found && JSON.stringify(found) === last) return found; // no longer moving
-      last = found ? JSON.stringify(found) : "";
-    }
-    throw new Error(`"${quote}" isn't in the page, or doesn't stay in place`);
+  /** Scrolls to a text, wherever it is in the book, and says where its first and last character are. */
+  locate(quote: string, nth = 0): Promise<Found> {
+    return this.page.evaluate(([quote, nth]) => window.testing.locate(quote, nth), [quote, nth] as const);
   }
 
   /** Selects a text with the mouse. Returns what is selected then, which a test should compare. */
