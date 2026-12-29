@@ -49,6 +49,8 @@ PDF.js: `createPdfView` gets the library with its worker set up. Obsidian 1.16.2
 
 One file per area, so that sessions don't collide.
 
+Wait with `expect.poll` for the very thing the next line needs: chapters and pages load late, and those far from the screen are freed again. How long it waits is set once, in `vitest.engines.config.ts` and `vitest.obsidian.config.ts`.
+
 **Books** (`test/fixtures/books.ts`) lists what the generated books contain: a unique sentence, repeated ones, nested markup, right-to-left text, a hostile chapter, two columns, a rotated page, ligatures and more. `largePdf()` in `generate.ts` gives the path of the 320-page PDF.
 
 **Engines** (`test/engines/harness.ts`): `openBook(engine, file, options)` opens a book in its view, and `openPage(engine)` only the page. The result has `page` (Playwright's), `select`, `locate`, `drag`, `capture`, `highlight`, `show`, `highlights`, `textRects`, `errors` and `requests`. In `page.evaluate`, use `window.harness.view`, `.ui`, `.anchor` and `.captures`.

@@ -22,7 +22,7 @@ const offset = (id: string, quote: string) => app.run<number>(`
   const edges = boxes => [Math.min(...boxes.map(b => b.left)), Math.min(...boxes.map(b => b.top)), Math.max(...boxes.map(b => b.right)), Math.max(...boxes.map(b => b.bottom))];
   const [a, b] = [edges(testing.textRects(${JSON.stringify(quote)}).filter(b => b.right > b.left)), edges(testing.highlights()["${id}"] ?? [])];
   return Math.max(...a.map((edge, i) => Math.abs(edge - b[i])));`);
-const fits = (id: string, quote: string) => expect.poll(() => offset(id, quote).catch(() => Infinity), { timeout: 20000 }).toBeLessThan(2);
+const fits = (id: string, quote: string) => expect.poll(() => offset(id, quote).catch(() => Infinity)).toBeLessThan(2);
 
 /** Drags from one end to the other. Both are near each other, but in different chapters or on different pages. */
 async function selectAcross(from: string, to: string, backwards: boolean) {
@@ -44,7 +44,7 @@ it.each([
   for (const backwards of [false, true]) {
     await selectAcross(across.from, across.to, backwards);
     await app.click(await app.button());
-    await expect.poll(entries, { timeout: 10000 }).toBe(backwards ? 3 : 2);
+    await expect.poll(entries).toBe(backwards ? 3 : 2);
   }
   const quotes = app.read(note())!.split("\n").filter(line => line.startsWith("> [!quote")).map(line => line.replace("> [!quote|yellow] ", ""));
   expect(quotes.filter(quote => between.test(quote))).toHaveLength(2);

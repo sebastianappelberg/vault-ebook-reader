@@ -14,9 +14,6 @@ const report = (line: string) => {
   appendFileSync("test-results/pdf-numbers.txt", line + "\n");
 };
 
-/** WebKit can take seconds for its first drawing on a busy computer. */
-const poll = <T>(get: () => T | Promise<T>) => expect.poll(get, { timeout: 10_000 });
-
 let book: Harness;
 const clean = () => {
   expect(book.errors).toEqual([]);
@@ -226,7 +223,7 @@ describe.each(ENGINES)("%s", engine => {
       await book.page.waitForTimeout(300);
       expect((await book.highlights())["late"]).toBeUndefined(); // as the shell was told
       expect((await book.show([mark]))[0]).toMatchObject({ state: "moved" });
-      await poll(async () => (await book.highlights())["late"]?.length ?? 0).toBeGreaterThan(0);
+      await expect.poll(async () => (await book.highlights())["late"]?.length ?? 0).toBeGreaterThan(0);
       await book.select(quote);
       expect((await book.capture())!.quote).toBe(quote);
       clean();
@@ -314,7 +311,7 @@ describe.each(ENGINES)("%s", engine => {
       const quote = "Only a few words.";
       const at = { start: "page=1&char=0", end: `page=1&char=${quote.length}` };
       expect(await book.show([highlight("one", { quote, at, pos: 0 })])).toEqual([{ id: "one", state: "exact" }]);
-      await poll(async () => (await book.highlights())["one"]?.length ?? 0).toBe(1);
+      await expect.poll(async () => (await book.highlights())["one"]?.length ?? 0).toBe(1);
       expect(await state(1)).toMatchObject({ slots: 1, message: "", text: true, canvas: true });
       await works(1, quote, 98);
       clean();
@@ -329,7 +326,7 @@ describe.each(ENGINES)("%s", engine => {
       const mark = highlight("low", { quote: "A low and wide page.", pos: 1 / 6, at: { start: "page=2&char=0", end: "page=2&char=20" } });
       expect(await book.show([mark])).toEqual([{ id: "low", state: "unplaced" }]);
       await goTo(2);
-      await poll(() => state(2)).toMatchObject({ slots: 1, message: "This page couldn't be loaded.", text: false, canvas: false });
+      await expect.poll(() => state(2)).toMatchObject({ slots: 1, message: "This page couldn't be loaded.", text: false, canvas: false });
       expect((await state(2)).ratio).toBeCloseTo(800 / 600, 2); // like the first, as nothing is known of it
 
       // The page above gets its true size, and what is being read stays where it is.
@@ -339,7 +336,7 @@ describe.each(ENGINES)("%s", engine => {
       const before = await top();
       await mend();
       expect(await book.show([mark])).toEqual([{ id: "low", state: "exact" }]);
-      await poll(() => state(2)).toMatchObject({ slots: 1, message: "", text: true, canvas: true });
+      await expect.poll(() => state(2)).toMatchObject({ slots: 1, message: "", text: true, canvas: true });
       expect((await state(2)).ratio).toBeCloseTo(200 / 600, 2);
       expect(Math.abs(await top() - before)).toBeLessThan(2);
       expect((await book.highlights())["low"]).toHaveLength(1);
@@ -352,7 +349,7 @@ describe.each(ENGINES)("%s", engine => {
         { content: text("A low and wide page.", 72, 100), size: [600, 200] },
         ...[2, 3, 4].map(page => ({ content: text(`Page number ${page}.`, 72, 700), size: [600, 800] as [number, number] })),
       ], 1, part);
-      await poll(() => state(1)).toMatchObject({ slots: 1, message: "This page couldn't be loaded.", text: false, canvas: false });
+      await expect.poll(() => state(1)).toMatchObject({ slots: 1, message: "This page couldn't be loaded.", text: false, canvas: false });
       const marks = [
         highlight("first", { quote: "A low and wide page.", pos: 0, at: { start: "page=1&char=0", end: "page=1&char=20" } }),
         highlight("third", { quote: "Page number 3.", pos: 0.5, at: { start: "page=3&char=0", end: "page=3&char=14" } }),
@@ -371,7 +368,7 @@ describe.each(ENGINES)("%s", engine => {
 
     it("opens as usual if the first one fails only once", async () => {
       await openBroken([{ content: text("A low and wide page.", 72, 100), size: [600, 200] }, { content: text("Another.", 72, 700), size: [600, 800] }], 1, "page", 1);
-      await poll(() => state(1)).toMatchObject({ slots: 1, message: "", text: true, canvas: true });
+      await expect.poll(() => state(1)).toMatchObject({ slots: 1, message: "", text: true, canvas: true });
       expect((await state(1)).ratio).toBeCloseTo(200 / 600, 2);
       await works(1, "A low and wide page.", 98);
       clean();
@@ -384,9 +381,9 @@ describe.each(ENGINES)("%s", engine => {
         ...[3, 4, 5, 6, 7].map(page => ({ content: text(`Page number ${page}.`, 72, 700), size })),
       ], 2, "page");
       await goTo(2);
-      await poll(async () => (await state(2)).message).not.toBe("");
+      await expect.poll(async () => (await state(2)).message).not.toBe("");
       await show(7);
-      await poll(async () => (await state(2)).slots).toBe(0);
+      await expect.poll(async () => (await state(2)).slots).toBe(0);
       await mend();
       await show(2);
       expect((await state(2)).ratio).toBeCloseTo(200 / 600, 2);
@@ -410,9 +407,9 @@ describe.each(ENGINES)("%s", engine => {
       // The view loads the page when the reader comes back to it. The highlight stays as the shell was told.
       const scroll = (to: number) => book.page.evaluate(to => { const s = document.querySelector(".ver-pdf")!; s.scrollTop = to * s.scrollHeight; }, to);
       await scroll(1);
-      await poll(async () => (await state(2)).slots).toBe(0);
+      await expect.poll(async () => (await state(2)).slots).toBe(0);
       await scroll(0);
-      await poll(() => state(2)).toMatchObject({ message: "", text: true });
+      await expect.poll(() => state(2)).toMatchObject({ message: "", text: true });
       await book.page.waitForTimeout(300);
       expect((await book.highlights())["low"]).toBeUndefined();
       expect(await message()).toBe("1 highlight couldn't be placed in the book.");
@@ -420,7 +417,7 @@ describe.each(ENGINES)("%s", engine => {
       await follow();
       expect(await notices()).toHaveLength(1);
       expect(await message()).toBe("");
-      await poll(async () => {
+      await expect.poll(async () => {
         const [box] = (await book.highlights())["low"] ?? [];
         return !!box && box.top > 0 && box.bottom < 800;
       }).toBe(true);
@@ -437,22 +434,22 @@ describe.each(ENGINES)("%s", engine => {
       /** Whether the link has brought the drawn highlight to the middle of the screen. */
       const agrees = async (page: number) => {
         await follow();
-        await poll(drawnOn).toEqual([page]);
+        await expect.poll(drawnOn).toEqual([page]);
         const off = () => book.page.evaluate(() => {
           const box = document.querySelector('[data-highlight="one"]')!.getBoundingClientRect();
           const book = document.querySelector(".ver-pdf")!.getBoundingClientRect();
           const scroller = document.querySelector(".ver-pdf")!;
           return scroller.scrollTop ? Math.abs((box.top + box.bottom - book.top - book.bottom) / 2) : box.top > book.top && box.bottom < book.bottom ? 0 : 1000;
         });
-        await poll(off).toBeLessThan(40);
+        await expect.poll(off).toBeLessThan(40);
       };
       await agrees(1);
       await mend();
       const scroll = (to: number) => book.page.evaluate(to => { const s = document.querySelector(".ver-pdf")!; s.scrollTop = to * s.scrollHeight; }, to);
       await scroll(1);
-      await poll(async () => (await state(2)).slots).toBe(0);
+      await expect.poll(async () => (await state(2)).slots).toBe(0);
       await scroll(0);
-      await poll(() => state(2)).toMatchObject({ message: "", text: true });
+      await expect.poll(() => state(2)).toMatchObject({ message: "", text: true });
       await book.page.waitForTimeout(300);
       expect(await drawnOn()).toEqual([1]);
       await agrees(1);
@@ -467,15 +464,15 @@ describe.each(ENGINES)("%s", engine => {
       await openBroken(pages, 2, "text", 0);
       expect((await book.show([highlight("two", { quote: "Page number 2.", pos: 0.2, at: { start: "page=2&char=0", end: "page=2&char=14" } })]))[0]!.state).toBe("exact");
       await show(5);
-      await poll(async () => (await state(2)).slots).toBe(0);
+      await expect.poll(async () => (await state(2)).slots).toBe(0);
       await book.page.evaluate(() => { (window as any).left = Infinity; });
       await goTo(2);
-      await poll(async () => (await state(2)).message).not.toBe("");
+      await expect.poll(async () => (await state(2)).message).not.toBe("");
       await mend();
       await show(5);
-      await poll(async () => (await state(2)).slots).toBe(0);
+      await expect.poll(async () => (await state(2)).slots).toBe(0);
       await show(2);
-      await poll(async () => (await book.highlights())["two"]?.length ?? 0).toBe(1);
+      await expect.poll(async () => (await book.highlights())["two"]?.length ?? 0).toBe(1);
       clean();
     });
 
@@ -488,17 +485,17 @@ describe.each(ENGINES)("%s", engine => {
       ];
       await book.page.evaluate(marks => { (window as any).placing = window.harness.view!.setHighlights(marks).catch(error => String(error)); }, marks);
       await show(6);
-      await poll(async () => (await state(1)).slots).toBe(0);
+      await expect.poll(async () => (await state(1)).slots).toBe(0);
       await book.page.evaluate(() => { (window as any).left = Infinity; });
       await goTo(1);
-      await poll(async () => (await state(1)).message).not.toBe("");
+      await expect.poll(async () => (await state(1)).message).not.toBe("");
       await book.page.evaluate(() => (window as any).release());
       expect(await book.page.evaluate(() => (window as any).placing)).toEqual([{ id: "both", state: "exact" }, { id: "other", state: "exact" }]);
       await mend();
       await show(6);
-      await poll(async () => (await state(1)).slots).toBe(0);
+      await expect.poll(async () => (await state(1)).slots).toBe(0);
       await show(1);
-      await poll(async () => (await book.highlights())["both"]?.length ?? 0).toBe(2);
+      await expect.poll(async () => (await book.highlights())["both"]?.length ?? 0).toBe(2);
       clean();
     });
 
@@ -519,40 +516,40 @@ describe.each(ENGINES)("%s", engine => {
       }, selector);
       const away = async () => {
         await show(7);
-        await poll(async () => (await state(4)).slots).toBe(0);
+        await expect.poll(async () => (await state(4)).slots).toBe(0);
       };
       await away();
       await set(0);
       await follow();
-      await poll(() => inView('[data-highlight="far"]')).toBe(true);
+      await expect.poll(() => inView('[data-highlight="far"]')).toBe(true);
       expect(await book.page.evaluate(() => (window as any).left)).toBe(-1); // each reading counts down from 0
 
       // It fails once. The message is there to see, not the wrong part of the page.
       await away();
       await set(1);
       await follow();
-      await poll(() => inView('[data-page="4"] .ver-pdf-failed')).toBe(true);
+      await expect.poll(() => inView('[data-page="4"] .ver-pdf-failed')).toBe(true);
       // Read later while it is still on screen, it shows what the link leads to.
       await book.show(marks);
-      await poll(() => inView('[data-highlight="far"]')).toBe(true);
+      await expect.poll(() => inView('[data-highlight="far"]')).toBe(true);
 
       // But a reader who has scrolled on since is left alone.
       await away();
       await set(1);
       await follow();
-      await poll(() => inView('[data-page="4"] .ver-pdf-failed')).toBe(true);
+      await expect.poll(() => inView('[data-page="4"] .ver-pdf-failed')).toBe(true);
       const top = () => book.page.evaluate(() => document.querySelector(".ver-pdf")!.scrollTop);
       await book.page.evaluate(() => { document.querySelector(".ver-pdf")!.scrollTop -= 100; });
       const before = await top();
       await book.show(marks);
-      await poll(() => state(4)).toMatchObject({ message: "", text: true });
+      await expect.poll(() => state(4)).toMatchObject({ message: "", text: true });
       expect(Math.abs(await top() - before)).toBeLessThan(2);
       clean();
     });
 
     it("reads the first page only once to show it", async () => {
       await openBroken([{ content: text("Only a few words.", 72, 700) }], 1, "text", 0);
-      await poll(() => state(1)).toMatchObject({ slots: 1, text: true, canvas: true });
+      await expect.poll(() => state(1)).toMatchObject({ slots: 1, text: true, canvas: true });
       // Each call counts down from 0.
       expect(await book.page.evaluate(() => (window as any).left)).toBe(-1);
       clean();
@@ -637,7 +634,7 @@ describe.each(ENGINES)("%s", engine => {
 
       const { from, to } = PDF.acrossPages;
       await book.locate(to);
-      await poll(async () => (await book.textRects(from)).length).toBeGreaterThan(0); // the page before comes on its own
+      await expect.poll(async () => (await book.textRects(from)).length).toBeGreaterThan(0); // the page before comes on its own
       const pages = [await measure(from, "start"), await measure(to, "end")] as const;
       for (const [a, b] of [pages, [pages[1], pages[0]] as const]) {
         await book.page.evaluate(() => window.harness.view!.clearSelection());
@@ -714,7 +711,7 @@ describe.each(ENGINES)("%s", engine => {
       expect((await book.capture())!.quote).toBe(line);
       expect(await book.page.evaluate(() => !!document.querySelector('[data-page="3"] .ver-pdf-text') && !document.querySelector('[data-page="3"] canvas'))).toBe(true);
       await book.page.evaluate(() => window.harness.view!.clearSelection());
-      await poll(() => book.page.evaluate(() => !!document.querySelector('[data-page="3"]'))).toBe(false);
+      await expect.poll(() => book.page.evaluate(() => !!document.querySelector('[data-page="3"]'))).toBe(false);
       clean();
     });
   });
@@ -823,7 +820,7 @@ describe.each(ENGINES)("%s", engine => {
     });
     for (const scale of [3, 4]) {
       await book.page.evaluate(scale => window.harness.view!.setScale(scale), scale);
-      await poll(sharp).toBeGreaterThan(1.95);
+      await expect.poll(sharp).toBeGreaterThan(1.95);
       const { pixels, largest } = await memory();
       expect(largest).toBeLessThanOrEqual(8_000_000);
       expect(pixels).toBeLessThanOrEqual(24_000_000);
@@ -840,10 +837,10 @@ describe.each(ENGINES)("%s", engine => {
     // Near the end of the screen, where turning pushes it off.
     await book.page.evaluate(() => { document.querySelector(".ver-pdf")!.scrollTop -= 250; });
     await book.page.evaluate(quote => window.testing.selectByScript(quote), quote);
-    await poll(() => book.capture().then(capture => capture?.quote)).toBe(quote);
+    await expect.poll(() => book.capture().then(capture => capture?.quote)).toBe(quote);
     for (const [width, height] of [[750, 390], [390, 750]] as const) {
       await book.page.setViewportSize({ width, height });
-      await poll(async () => {
+      await expect.poll(async () => {
         const [box] = await book.textRects(quote);
         return !!box && box.top > 0 && box.bottom < height - 64;
       }).toBe(true);
@@ -861,14 +858,14 @@ describe.each(ENGINES)("%s", engine => {
       const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
       return data.some((value, i) => i % 4 === 0 && value < 100) && data.some((value, i) => i % 4 === 0 && value > 200);
     });
-    await poll(isPrinted).toBe(true);
+    await expect.poll(isPrinted).toBe(true);
     await book.page.evaluate(() => {
       for (const canvas of document.querySelectorAll("canvas")) canvas.getContext("2d")!.fillRect(0, 0, canvas.width, canvas.height);
       for (const canvas of document.querySelectorAll("canvas")) canvas.width += 0;
     });
     expect(await isPrinted()).toBe(false);
     await book.page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
-    await poll(isPrinted).toBe(true);
+    await expect.poll(isPrinted).toBe(true);
     clean();
   });
 
@@ -883,7 +880,7 @@ describe.each(ENGINES)("%s", engine => {
     const at = { start: "page=1&char=0", end: "page=1&char=5" };
     expect((await book.show([highlight("first", { quote, at, pos: 0 })]))[0]!.state).toBe("exact");
     await book.page.evaluate(at => window.harness.view!.goTo(at), at);
-    await poll(async () => {
+    await expect.poll(async () => {
       const [box] = (await book.highlights())["first"] ?? [];
       const view = await book.page.evaluate(() => document.querySelector(".ver-pdf")!.getBoundingClientRect().toJSON());
       return !!box && box.left > view.left && box.right < view.right;
@@ -1056,11 +1053,10 @@ describe.each(ENGINES)("%s", engine => {
     const top = () => book.page.evaluate(() => document.querySelector('[data-page="5"]')!.getBoundingClientRect().top);
     const before = await top();
     await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = "none"; });
-    await poll(async () => (await memory()).canvases).toBe(0);
+    await expect.poll(async () => (await memory()).canvases).toBe(0);
     await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = ""; });
-    await poll(async () => (await memory()).canvases).toBeGreaterThan(0);
+    await expect.poll(() => book.page.evaluate(quote => !!document.querySelector('[data-page="5"] canvas') && window.testing.has(quote), PDF.sideways.text)).toBe(true);
     expect(Math.abs(await top() - before)).toBeLessThan(2);
-    expect(await book.page.evaluate(quote => window.testing.has(quote), PDF.sideways.text)).toBe(true);
     clean();
   });
 });

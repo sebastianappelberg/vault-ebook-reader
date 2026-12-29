@@ -15,6 +15,17 @@ export const PLUGIN = "vault-ebook-reader";
 const root = join(import.meta.dirname, "../..");
 export const RESULTS = join(root, "test-results/obsidian");
 
+/**
+ * Code for the app: has Obsidian write its own settings now, and waits until nothing is being written. It does so
+ * up to a second after a start or a change, and empties a file before it fills it. A reload, a quit or a kill at
+ * that moment leaves it empty, which Obsidian then reports as an error.
+ */
+const SETTLE = `
+  await Promise.all([app.vault, app.internalPlugins, app.plugins].map(part => part.requestSaveConfig.run()));
+  await app.vault.configQueue.queue(async () => {});
+  await app.workspace.saveLayout();
+  await app.vault.adapter.queue(async () => {});`;
+
 /** Connects to Obsidian's main window. */
 async function attach(port: number, onEvent: (method: string, params: any) => void) {
   let url: string | undefined;
@@ -147,6 +158,7 @@ export class App {
   private async ready() {
     await this.until("the plugin to load",
       `return window.app?.workspace?.layoutReady && !!app.plugins.plugins["${PLUGIN}"]`, 60000);
+    await this.run(SETTLE); // so that no test begins with it, least of all one that kills Obsidian
     await this.evaluate(PAGE_SCRIPT);
   }
 
@@ -169,7 +181,7 @@ export class App {
 
   /** Quits as the owner would, and starts again with the same vault and window layout. */
   async restart() {
-    await this.run(`await app.workspace.saveLayout(); setTimeout(() => require("electron").remote.app.quit(), 0)`);
+    await this.run(`${SETTLE} setTimeout(() => require("electron").remote.app.quit(), 0)`);
     const quit = await Promise.race([this.exited!.then(() => true), sleep(20000, false)]);
     if (!quit) throw new Error("Obsidian did not quit");
     this.process = undefined;
@@ -249,7 +261,7 @@ export class App {
   async openBook(path: string, text: string) {
     await this.until("Obsidian to know " + path, `return !!app.vault.getFileByPath(${JSON.stringify(path)})`);
     await this.run(`await app.workspace.getLeaf().openFile(app.vault.getFileByPath(${JSON.stringify(path)}))`);
-    if (path.endsWith(".pdf")) await expect.poll(() => this.command("open-in-reader"), { timeout: 10000 }).toBe(true);
+    if (path.endsWith(".pdf")) await expect.poll(() => this.command("open-in-reader")).toBe(true);
     await this.until("the book's text", `return testing.has(${JSON.stringify(text)})`);
   }
 
@@ -361,7 +373,7 @@ export class App {
     const [width, height] = device === "phone" ? [390, 844] : [800, 1280];
     await this.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
     await this.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
-    await this.run(`await app.workspace.saveLayout(); window.beforeReload = true; setTimeout(() => app.emulateMobile(true), 0)`);
+    await this.run(`${SETTLE} window.beforeReload = true; setTimeout(() => app.emulateMobile(true), 0)`);
     await this.until("the page to reload", `return !window.beforeReload`);
     await this.ready();
   }

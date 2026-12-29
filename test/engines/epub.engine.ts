@@ -140,6 +140,7 @@ describe.each(ENGINES)("%s", engine => {
 
     it("leaves out the space at the ends, and ends at the paragraph for a triple click", async () => {
       const book = await openMade(engine, { chapters: ["<p>  First  words here.  </p>\n\n<p>Second one.</p>\n<p> </p>", "<p>Third one.</p>"] });
+      await expect.poll(() => book.page.evaluate(() => window.testing.has("Third one."))).toBe(true);
       const { start } = await book.locate("words");
       await book.page.mouse.dblclick(start.x + 3, start.y);
       expect((await book.capture())?.quote).toBe("words");
@@ -518,7 +519,7 @@ describe.each(ENGINES)("%s", engine => {
         await expect.poll(async () => {
           const [box] = await book.textRects(quote);
           return !!box && box.top > 0 && box.bottom < height - 64;
-        }, { timeout: 5000 }).toBe(true);
+        }).toBe(true);
         expect((await book.capture())!.quote).toBe(quote);
       }
       expect(book.errors).toEqual([]);
@@ -671,7 +672,11 @@ describe.each(ENGINES)("%s", engine => {
       await fail(book, ["text/c5.xhtml", "late.css"]);
       await book.locate("Part7, paragraph 1.");
       await expect.poll(reads).toEqual(["far.woff"]);
-      await expect.poll(() => messages(book)).toBe(1);
+      // Going there, as a chapter that took long to fail is freed by now, message and all: it is far above.
+      await expect.poll(async () => {
+        await inFrame(book, doc => { doc.querySelectorAll(".ver-chapter")[4]!.scrollIntoView(); });
+        return messages(book);
+      }).toBe(1);
       const top = async () => { await inFrame(book, doc => { doc.scrollingElement!.scrollTop = 0; }); await expect.poll(() => messages(book)).toBe(0); };
       await top();
       await fail(book, ["late.css"]);
