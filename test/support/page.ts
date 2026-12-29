@@ -216,3 +216,53 @@ export function highlights(): Record<string, Rect[]> {
   }
   return found;
 }
+
+/**
+ * The middle of a button, choice, slider or link of the plugin or of Obsidian, by its label or its whole text. Null
+ * while it isn't there, or something covers it. Of several, the last, which is the one on top.
+ */
+export function control(label: string): Place | null {
+  const all = document.querySelectorAll<HTMLElement>("button, label, a, input, textarea, .menu-item, [role=button], [aria-label]");
+  for (const element of [...all].reverse()) {
+    if ((element.getAttribute("aria-label") ?? element.textContent.trim()) !== label) continue;
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const place = { x: left + width / 2, y: top + height / 2 };
+    if (width && height && element.contains(document.elementFromPoint(place.x, place.y))) return place;
+  }
+  return null;
+}
+
+export interface SheetSeen extends Rect { title: string; text: string; narrow: boolean }
+
+/** The sheet on top, once it no longer moves in. Null if there is none. */
+export function sheet(): SheetSeen | null {
+  const panel = [...document.querySelectorAll<HTMLElement>(".ver-sheet")].at(-1);
+  if (!panel || panel.getAnimations().length) return null;
+  const { left, top, right, bottom } = panel.getBoundingClientRect();
+  return {
+    left, top, right, bottom, title: panel.getAttribute("aria-label")!, text: panel.querySelector<HTMLElement>(".ver-sheet-body")!.innerText,
+    narrow: panel.parentElement!.classList.contains("is-narrow"),
+  };
+}
+
+let touched: { target: EventTarget; view: Window; x: number; y: number } | null = null;
+
+/**
+ * Made-up touch events, for WebKit, which Playwright gives only taps. They reach our listeners as real ones do, but the
+ * browser itself does nothing with them: it neither scrolls nor clicks.
+ */
+export function touch(type: "touchstart" | "touchmove" | "touchend", places: Place[]) {
+  if (type === "touchstart" || !touched) {
+    const [{ x, y }] = places as [Place];
+    const under = docs().findLast(({ doc, clip }) => clip.left <= x && x < clip.right && clip.top <= y && y < clip.bottom
+      && (doc === document || document.elementFromPoint(x, y)?.tagName === "IFRAME"))!;
+    const target = under.doc.elementFromPoint(x - under.x, y - under.y) ?? under.doc.documentElement;
+    touched = { target, view: under.doc.defaultView!, x: under.x, y: under.y };
+  }
+  const { target, view, x: left, y: top } = touched;
+  const touches = places.map(({ x, y }, identifier) => ({ identifier, target, clientX: x - left, clientY: y - top }));
+  const event = new (view as Window & typeof globalThis).Event(type, { bubbles: true, cancelable: true, composed: true });
+  Object.defineProperties(event, { touches: { value: touches }, targetTouches: { value: touches }, changedTouches: { value: touches } });
+  target.dispatchEvent(event);
+  if (type === "touchend" && !places.length) touched = null;
+}

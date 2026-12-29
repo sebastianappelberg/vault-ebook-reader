@@ -8,7 +8,7 @@ An Obsidian plugin for reading and annotating EPUBs and PDFs.
 
 - EPUBs open in the reader. For a PDF, choose **Open in reader** in the file's menu or in the command palette.
 - Select text, then tap **Highlight** at the bottom.
-- The command **Remove the last highlight added** takes back what you just did.
+- The command **Remove the last highlight added** takes back what you just did. A highlight that you have changed in the note since stays there.
 
 The plugin never changes a book file and never uses the network.
 
@@ -53,7 +53,7 @@ npm run test:obsidian  # the plugin in a real Obsidian, which is downloaded; on 
 npm run fixtures       # makes the test books again
 ```
 
-[AGENTS.md](AGENTS.md) explains the code and the test helpers, and [docs/design.md](docs/design.md) the design. To release, run `npm version x.y.z` and merge to `main`: a version that has no release yet is published once the tests pass.
+[AGENTS.md](AGENTS.md) explains the code and the test helpers, and [docs/design.md](docs/design.md) and [docs/full-design.md](docs/full-design.md) the design. To release, run `npm version x.y.z` and merge to `main`: a version that has no release yet is published once the tests pass.
 
 ## Licence
 

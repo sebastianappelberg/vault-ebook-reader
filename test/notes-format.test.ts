@@ -7,7 +7,7 @@ import type { Highlight } from "../src/contract";
 import { bookOf, escapeMarkdown, insertHighlight, newNote, noteName, parseNote, removeHighlight, unescapeMarkdown } from "../src/notes/format";
 
 const SHA = "3b1f".repeat(16);
-const BOOK = { path: "Books/Example.epub", sha256: SHA, title: "Example" };
+const BOOK = { path: "Books/Example.epub", sha256: SHA, title: "Example", author: "" };
 const EMPTY = newNote(BOOK);
 
 function make(id: string, pos: number | null, more: Partial<Highlight> = {}): Highlight {
@@ -19,8 +19,10 @@ function make(id: string, pos: number | null, more: Partial<Highlight> = {}): Hi
 const add = (text: string, ...highlights: Highlight[]) => highlights.reduce((text, h) => insertHighlight(text, SHA, h), text);
 const read = (text: string) => parseNote(text).entries.map(entry => entry.highlight);
 const ids = (text: string) => read(text).map(h => h.id);
+/** Removes a highlight that is shown as the note has it. */
+const tryRemove = (text: string, id: string) => removeHighlight(text, SHA, read(text).find(h => h.id === id) ?? make(id, null));
 const remove = (text: string, id: string) => {
-  const left = removeHighlight(text, SHA, id);
+  const left = tryRemove(text, id);
   if (left === null) throw new Error("more than once");
   return left;
 };
@@ -273,26 +275,26 @@ describe("notes edited by hand", () => {
   const own = "> [!quote] My own quote\n> My own comment";
 
   /**
-   * Edits around and inside the first highlight, and whether it can still be read. What the plugin wrote goes
-   * only as far as it is untouched: `gone` says which of callout, link and data. Null if the link was edited: it
-   * has the id and would have to stay, so removing is refused.
+   * Edits around and inside the first highlight, and whether it can still be read. `gone` has the lines of
+   * its callout as it reads now, of its link and of its data. Null if removing is refused: what can't be read was never
+   * shown, and a link that was edited has the id and would have to stay.
    */
   const inside: [string, (t: string) => string, reads: boolean, gone: string[] | null][] = [
     ["nothing", t => t, true, [QUOTE, LINK, DATA]],
-    ["a quote above the link", t => t.replace(LINK, `${own}\n\n${LINK}`), true, [LINK, DATA]],
-    ["a coloured quote above the link", t => t.replace(LINK, `${own.replace("quote]", "quote|blue]")}\n\n${LINK}`), true, [LINK, DATA]],
-    ["a quote above the data", t => t.replace(DATA, `\n${own}\n\n${DATA}`), true, [LINK, DATA]],
+    ["a quote above the link", t => t.replace(LINK, `${own}\n\n${LINK}`), true, [...own.split("\n"), LINK, DATA]],
+    ["a coloured quote above the link", t => t.replace(LINK, `${own.replace("quote]", "quote|blue]")}\n\n${LINK}`), true, ["> [!quote|blue] My own quote", "> My own comment", LINK, DATA]],
+    ["a quote above the data", t => t.replace(DATA, `\n${own}\n\n${DATA}`), true, [QUOTE, LINK, DATA]],
     ["a quote above the highlight", t => t.replace(QUOTE, `${own}\n\n${QUOTE}`), true, [QUOTE, LINK, DATA]],
     ["a quote right above the highlight", t => t.replace(QUOTE, `${own}\n${QUOTE}`), true, [QUOTE, LINK, DATA]],
     // F1 of the reviews: the callout is gone, and there is another one, with text between.
-    ["another quote in its place, and text", t => t.replace(QUOTE, "> [!quote|blue] My own quote\n> My comment\n\nOrdinary paragraph"), false, [LINK, DATA]],
-    ["another quote in its place", t => t.replace(QUOTE, "> [!quote|blue] My own quote\n> My comment"), true, [LINK, DATA]],
-    ["no callout", t => t.replace(QUOTE + "\n", ""), false, [LINK, DATA]],
-    ["another quote", t => t.replace(QUOTE, "> [!quote|yellow] Mine, edited."), true, [LINK, DATA]],
-    ["a comment", t => t.replace(QUOTE, `${QUOTE}\n> My comment`), true, [LINK, DATA]],
-    ["another colour", t => t.replace(QUOTE, QUOTE.replace("yellow", "red")), true, [LINK, DATA]],
-    ["a space behind the quote", t => t.replace(QUOTE, QUOTE + " "), true, [LINK, DATA]],
-    ["text below the quote", t => t.replace(QUOTE, `${QUOTE}\nlazy\n\n> Mine`), false, [LINK, DATA]],
+    ["another quote in its place, and text", t => t.replace(QUOTE, "> [!quote|blue] My own quote\n> My comment\n\nOrdinary paragraph"), false, null],
+    ["another quote in its place", t => t.replace(QUOTE, "> [!quote|blue] My own quote\n> My comment"), true, ["> [!quote|blue] My own quote", "> My comment", LINK, DATA]],
+    ["no callout", t => t.replace(QUOTE + "\n", ""), false, null],
+    ["another quote", t => t.replace(QUOTE, "> [!quote|yellow] Mine, edited."), true, ["> [!quote|yellow] Mine, edited.", LINK, DATA]],
+    ["a comment", t => t.replace(QUOTE, `${QUOTE}\n> My comment`), true, [QUOTE, "> My comment", LINK, DATA]],
+    ["another colour", t => t.replace(QUOTE, QUOTE.replace("yellow", "red")), true, [QUOTE.replace("yellow", "red"), LINK, DATA]],
+    ["a space behind the quote", t => t.replace(QUOTE, QUOTE + " "), true, [QUOTE + " ", LINK, DATA]],
+    ["text below the quote", t => t.replace(QUOTE, `${QUOTE}\nlazy\n\n> Mine`), false, null],
     // F11: an unfinished bracket right before the link.
     ["text before the link", t => t.replace(LINK, `My [unfinished ${LINK}`), true, null],
     ["text behind the link", t => t.replace(LINK, `${LINK} Mine`), true, null],
@@ -300,22 +302,22 @@ describe("notes edited by hand", () => {
     // F16: the link of another book.
     ["another book in the link", t => t.replace(LINK, LINK.replace(SHA, "0".repeat(64))), true, null],
     ["a space before the link", t => t.replace(LINK, " " + LINK), true, null],
-    ["no link", t => t.replace(LINK + "\n", ""), false, [DATA]],
-    ["text between link and data", t => t.replace(DATA, `Mine\n${DATA}`), true, [LINK, DATA]],
-    ["an empty line between link and data", t => t.replace(DATA, `\n${DATA}`), true, [LINK, DATA]],
-    ["no empty line above the link", t => t.replace(`\n\n${LINK}`, `\n${LINK}`), true, [LINK, DATA]],
+    ["no link", t => t.replace(LINK + "\n", ""), false, null],
+    ["text between link and data", t => t.replace(DATA, `Mine\n${DATA}`), true, [QUOTE, LINK, DATA]],
+    ["an empty line between link and data", t => t.replace(DATA, `\n${DATA}`), true, [QUOTE, LINK, DATA]],
+    ["no empty line above the link", t => t.replace(`\n\n${LINK}`, `\n${LINK}`), true, [QUOTE, LINK, DATA]],
     // F9: two callouts without a line between, the second one edited.
-    ["a quote right above, and another quote", t => t.replace(QUOTE, `> [!quote] Unrelated\n> [!quote|yellow] Edited quote`), true, [LINK, DATA]],
+    ["a quote right above, and another quote", t => t.replace(QUOTE, `> [!quote] Unrelated\n> [!quote|yellow] Edited quote`), true, ["> [!quote|yellow] Edited quote", LINK, DATA]],
     ["the next quote right below", t => t.replace(`${DATA}\n\n`, `${DATA}\n`), true, [QUOTE, LINK, DATA]],
-    ["a heading inside", t => t.replace(LINK, `## Mine\n\n${LINK}`), false, [LINK, DATA]],
+    ["a heading inside", t => t.replace(LINK, `## Mine\n\n${LINK}`), false, null],
   ];
-  it.each(inside)("%s inside an entry: only what the plugin wrote is removed", (_name, edit, reads, gone) => {
+  it.each(inside)("%s inside an entry: only the entry as it reads is removed", (_name, edit, reads, gone) => {
     for (const end of ["\n", "\r\n"]) {
       const text = edit(NOTE).replace(/\n/g, end);
       expect(ids(text).includes(A.id)).toBe(reads);
       expect(parseNote(text).problems).toHaveLength(reads ? 0 : 1);
       if (!gone) {
-        expect(() => remove(text, A.id)).toThrow("more than once");
+        expect(() => remove(text, A.id)).toThrow(reads ? "more than once" : "damaged");
         continue;
       }
       const left = remove(text, A.id);
@@ -381,23 +383,24 @@ describe("notes edited by hand", () => {
   it("keeps the owner's spaces and empty lines around the data", () => {
     expect(remove(NOTE.replace(DATA, `  ${DATA}`), A.id)).toContain("\n  \n");
     const text = NOTE.replace(DATA, `Mine\n\n${DATA}`);
-    expect(remove(text, A.id)).toBe(text.replace(`${LINK}\n`, "").replace(`${DATA}\n`, ""));
+    expect(remove(text, A.id)).toBe(text.replace(`${QUOTE}\n`, "").replace(`${LINK}\n`, "").replace(`${DATA}\n`, ""));
   });
 
   it("doesn't join two paragraphs by removing what was between them", () => {
     const note = EMPTY + "\nMine 1\n" + add("", { ...A, chapter: null }).replace(/^/, "\n").replace(/\n+$/, "\n") + "Mine 2\n";
     expect(remove(note, A.id)).toBe(EMPTY + "\nMine 1\n\nMine 2\n");
-    // Edited: then nothing goes but link and data, and nothing is put in either.
+    // Edited: then no empty line goes along, and none is put in either.
     const close = NOTE.replace(`${QUOTE}\n\n${LINK}\n${DATA}\n`, `${QUOTE}\n> Mine\n${LINK}\n${DATA}\nMine 2\n`);
-    expect(remove(close, A.id)).toBe(close.replace(`${LINK}\n${DATA}\n`, ""));
+    expect(remove(close, A.id)).toBe(close.replace(`${QUOTE}\n> Mine\n${LINK}\n${DATA}\n`, ""));
   });
 
-  it("cuts only link and data out of an edited entry, whatever line endings are around them", () => { // F3 of the last review
+  it("cuts only its own lines out of an edited entry, whatever line endings are around them", () => { // F3 of the last review
     const h = make("nnnnnnnnnn", 0.5, { chapter: null });
     const replaceLink = (text: string, by = "") => {
       const [link] = /\[Open in book\].*highlight=nnnnnnnnnn\)(?:\r\n|\r|\n)/.exec(text)!;
       return text.replace(link, by);
     };
+    const withoutQuote = (text: string) => text.replace(/> \[!quote.*(?:\r\n|\r|\n)/, "");
     let count = 0;
     for (const start of ["Text", "Text\n", "Text\r\n", "Text\r", ""]) for (const end of ["\n", "\r\n", "\r"]) {
       const added = add(EMPTY.replace(/\n/g, end) + start, h).trimEnd();
@@ -406,19 +409,19 @@ describe("notes edited by hand", () => {
       const edited = above.replace("The quote", "My quote");
       for (const mine of ["", "Mine\n", "Mine\r\n", "Mine\r", "Mine\r\r\n", "\r", "\n", "\r\n", "\r\n\n", " \n", "Mine\n\r\n"]) {
         for (const [last, own] of [["", ""], ["\n", "\n"], ["\r\n", "\r\n"], ["\r", "\r"], ["\r\r", "\r"], ["\rMine", "\r"], ["\n\n", "\n"], ["\r\n\r", "\r\n"], ["\nMine", "\n"], ["\r\nMine\r\n", "\r\n"], [" mine\n", ""]]) {
-          // Each with the line of the link, if that is still there, and the data. Neither ever goes with what is before it.
+          // The lines of callout, link and data go, and never with what is before them.
           for (const [before, left] of [
-            [edited + mine, replaceLink(edited + mine)],
+            [edited + mine, withoutQuote(replaceLink(edited + mine))],
             // An LF right behind a CR is no line of its own, so that entry is untouched.
-            ...mine && !(mine === "\n" && above.endsWith("\r")) ? [[above + mine, replaceLink(above + mine)]] : [],
+            ...mine && !(mine === "\n" && above.endsWith("\r")) ? [[above + mine, withoutQuote(replaceLink(above + mine))]] : [],
           ] as [string, string][]) {
             const text = before + data + last;
             expect(JSON.stringify(remove(text, h.id))).toBe(JSON.stringify(left + last!.slice(own!.length)));
             count++;
           }
-          // Text instead of the link: the link's id is nowhere, and without a link it isn't an entry that can be read.
+          // Text instead of the link: without one it isn't an entry that can be read, so it was never shown.
           const text = replaceLink(above, mine) + data + last;
-          expect(JSON.stringify(remove(text, h.id))).toBe(JSON.stringify(replaceLink(above, mine) + last!.slice(own!.length)));
+          expect(() => remove(text, h.id)).toThrow("damaged");
         }
       }
     }
@@ -429,7 +432,7 @@ describe("notes edited by hand", () => {
     const text = NOTE.replace("The quote of A", "My quote of A").replace(/\n/g, "\r");
     expect(bookOf(text)).toBe(SHA);
     expect(parseNote(text)).toMatchObject({ entries: [{ highlight: { ...A, quote: A.quote.replace("The", "My") } }, { highlight: B }, { highlight: C }], problems: [] });
-    expect(remove(text, A.id)).toBe(text.replace(`${LINK}\r`, "").replace(`${DATA}\r`, ""));
+    expect(remove(text, A.id)).toBe(text.replace(`${QUOTE.replace("The", "My")}\r`, "").replace(`${LINK}\r`, "").replace(`${DATA}\r`, ""));
   });
 
   it("cuts only its own lines out if anything in the data was edited", () => { // F2 of the last review
@@ -491,14 +494,13 @@ describe("damaged entries", () => {
     ["a code block around it", (t: string) => t.replace(quote, "```\n" + quote).replace(line, line + "\n```")],
     ["a quote around it", (t: string) => t.replace(`${quote}\n${link}\n${line}`, s => s.replace(/^/gm, "> "))],
     ["an indented JSON line", (t: string) => t.replace(line, "\t" + line)],
-  ])("%s: reported once, and left alone", (name, damage) => {
+  ])("%s: reported once, and left alone", (_name, damage) => {
     const text = damage(NOTE);
     expect(text).not.toBe(NOTE);
     expect(ids(text)).toEqual([A.id, C.id]);
     expect(parseNote(text).problems).toHaveLength(1);
     expect(parseNote(text).problems[0]).toMatch(/^line \d+: /);
-    if (/callout|quote$/.test(name)) expect(ids(remove(text, B.id))).toEqual([A.id, C.id]);
-    else expect(() => remove(text, B.id)).toThrow("damaged");
+    expect(() => remove(text, B.id)).toThrow("damaged");
     const h = make("nnnnnnnnnn", 0.6);
     if (hasFence(text)) return;
     expect(remove(add(text, h), h.id)).toBe(text);
@@ -540,8 +542,8 @@ describe("damaged entries", () => {
     const text = EMPTY.slice(0, -4) + example;
     expect(bookOf(text)).toBe(SHA);
     expect(parseNote(text)).toMatchObject({ entries: [] });
-    expect(removeHighlight(text, SHA, "gone")).toBe(text);
-    expect(() => removeHighlight(text, SHA, A.id)).toThrow("by hand");
+    expect(tryRemove(text, "gone")).toBe(text);
+    expect(() => tryRemove(text, A.id)).toThrow("by hand");
     const h = make("nnnnnnnnnn", 0.5);
     expect(ids(add(text, h))).toEqual([h.id]);
     expect(add(text, h)).toContain(example);
@@ -552,7 +554,7 @@ describe("damaged entries", () => {
     const example = "> ```\n" + NOTE.replace(/^(?=.)/gm, "> ").replace(/^$/gm, ">").replace(/>$/, "") + "> ```\n";
     expect(ids(NOTE + "\n" + example)).toEqual([A.id, B.id, C.id]);
     expect(ids(EMPTY + "\n" + example + "\n" + add("", make("nnnnnnnnnn", 0.5)))).toEqual(["nnnnnnnnnn"]);
-    expect(removeHighlight(NOTE + "\n" + example, SHA, A.id)).toBeNull();
+    expect(tryRemove(NOTE + "\n" + example, A.id)).toBeNull();
   });
 
   it("reports what a code block hides that is never closed, and adds above it", () => {
@@ -603,7 +605,7 @@ describe("damaged entries", () => {
       expect(() => remove(text, C.id)).toThrow(CODE_ABOVE);
       const below = add(EMPTY, { ...C, before: "~~~", after: "```" }, { ...B, before: "~~~", chapter: "~~~" });
       expect(ids(remove(below, C.id))).toEqual([B.id]); // text from the book isn't a fence
-      // If it was edited, its comment stays, and may be anything.
+      // Edited, it can't be told from the owner's.
       expect(() => remove(text.replace("> code", "> my code"), h.id)).toThrow(CODE_ABOVE);
     });
   });
@@ -643,7 +645,7 @@ describe("damaged entries", () => {
       expect(parseNote(text).problems).toHaveLength(mine.startsWith("%%") ? 1 : 0);
       const left = remove(text, B.id);
       expect(ids(left)).toEqual([A.id, C.id]);
-      expect(left).toContain(quote);
+      expect(left).not.toContain(quote);
       expect(left).toContain(mine);
     }
   });
@@ -677,6 +679,37 @@ describe("damaged entries", () => {
   });
 });
 
+describe("removing what was shown", () => {
+  const edited = NOTE.replace("The quote of BBBBBBBBBB.\n", "My quote.\n> My *comment*\n");
+  const shown = { ...B, quote: "My quote.", comment: "My *comment*" };
+
+  it("takes out a callout that was edited by hand, and nothing around it", () => {
+    for (const end of ["\n", "\r\n", "\r"]) {
+      const text = edited.replace("> [!quote|yellow] My quote.", "Mine.\n\n> Mine\n$&").replace(/\n/g, end);
+      const [from, to] = [text.indexOf("> [!quote|yellow] My"), text.indexOf(`${end}[Open in book]`, text.indexOf("My *comment*"))];
+      const left = removeHighlight(text, SHA, shown)!;
+      expect(left.startsWith(text.slice(0, from) + end)).toBe(true);
+      expect(left.length).toBeLessThan(text.length - (to - from));
+      expect(read(left)).toEqual([A, C]);
+      expect(left).toContain(`Mine.${end}${end}> Mine${end}`);
+      expect(left).not.toMatch(/My (quote|\*)/);
+    }
+  });
+
+  it("refuses if any of it reads otherwise by now", () => {
+    expect(() => removeHighlight(edited, SHA, B)).toThrow("it has changed in the note meanwhile");
+    for (const change of [
+      { quote: "x" }, { comment: "x" }, { color: "red" }, { at: null }, { at: { start: "x", end: B.at!.end } }, { pos: 0.6 }, { before: "x" }, { after: "x" },
+      { chapter: "x" }, { created: "x" }, { source: { from: "readera", id: "1" } },
+    ] satisfies Partial<Highlight>[]) {
+      expect(() => removeHighlight(NOTE, SHA, { ...B, ...change }), JSON.stringify(change)).toThrow("it has changed");
+    }
+    // The order of the keys says nothing, nor does one without a value.
+    const { id, ...rest } = B;
+    expect(ids(removeHighlight(NOTE, SHA, { ...rest, at: { end: B.at!.end, start: B.at!.start }, source: undefined, id } as Highlight)!)).toEqual([A.id, C.id]);
+  });
+});
+
 it("removes only a highlight whose id is nowhere else in the note", () => {
   const start = NOTE.indexOf("\n> ");
   const DATA = NOTE.split("\n").find(line => line.startsWith("%%"))!;
@@ -697,7 +730,7 @@ it("removes only a highlight whose id is nowhere else in the note", () => {
     "cut right behind the id, above": NOTE.replace("## One", '%% {"id":"aaaaaaaaaa\n\n## One'),
     "only a link": `${NOTE}\nSee ${LINK}\n`,
   })) {
-    expect(removeHighlight(text, SHA, A.id), name).toBeNull();
+    expect(tryRemove(text, A.id), name).toBeNull();
     expect(ids(remove(text, C.id)), name).toContain(A.id);
   }
   expect(remove(NOTE, "gone")).toBe(NOTE);
@@ -884,7 +917,7 @@ describe("whatever the owner writes, wherever", () => {
     return at !== -1;
   };
 
-  it("adding takes nothing away, and removing takes away only lines that the plugin wrote", () => {
+  it("adding takes nothing away, and removing takes away only the lines of the entry", () => {
     let exact = 0, examples = 0, hidden = 0, removed = 0, edited = 0, refused = 0, below = 0, editedData = 0;
     for (let round = 0; round < 1200; round++) {
       /** Without stray fences it is known what is code. */
@@ -996,9 +1029,16 @@ describe("whatever the owner writes, wherever", () => {
           const [, indent, rest, ending] = /^( {0,3})%%[ \t]*\{(?:(?!%%)[^])*\}[ \t]*%%([^]*?)(\r\n|\r|\n|)$/.exec(raw[at]!)!;
           const own = raw.findIndex(line => line.replace(/(?:\r\n|\r|\n)$/, "") === block.at(-2));
           raw[at] = indent! + rest && indent! + rest + ending;
+          // The callout as it reads now: the last one in the quotes above the link, to their end.
+          const link = raw.findLastIndex((line: string, i: number) => i < at && line.includes(`&highlight=${id})`) && !/^ {0,3}>/.test(line));
+          const last = raw.findLastIndex((line: string, i: number) => i < link && !!line.trim());
+          const first = raw.findLastIndex((line: string, i: number) => i <= last && /^ {0,3}>[ \t]*\[!quote[|\]]/.test(line));
+          const quote = raw.slice(first, last + 1);
+          expect(quote.length > 0 && quote.every(line => /^ {0,3}>/.test(line)), text).toBe(true);
+          if (!isIntact) raw.fill("", first, last + 1);
           if (own !== -1) raw[own] = "";
           if (isIntact) raw.fill("", at - block.length + 1, at);
-          return { left: raw.join(""), hasRest: !!(indent! + rest) };
+          return { left: raw.join(""), hasRest: !!(indent! + rest), quote: quote.map(line => line.replace(/[\r\n]+$/, "")).filter(line => line.trim()) };
         };
         const [callout, link] = [block.slice(0, -2).filter(line => line.trim()), block.at(-2)!];
         // What stands before and behind the data is the owner's, and becomes a line of its own.
@@ -1021,7 +1061,7 @@ describe("whatever the owner writes, wherever", () => {
         if (intact && dataLine !== block.at(-1)) editedData++;
         const linkGone = take(gone, link);
         if (intact) expect(linkGone).toBe(true);
-        expect(gone.sort(), text).toEqual(intact ? [...callout].sort() : []);
+        expect(gone.sort(), text).toEqual([...intact ? callout : cut.quote].sort());
         expect(headings(left)).toEqual(headings(apart.join("\n")));
         expect(left).not.toContain(id);
         const others = (note: ReturnType<typeof parseNote>) => note.entries.filter(({ highlight }) => highlight.id !== id)
@@ -1037,7 +1077,7 @@ describe("whatever the owner writes, wherever", () => {
     expect(examples).toBeGreaterThan(300);
     expect(hidden).toBeGreaterThan(50);
     expect(removed).toBeGreaterThan(500);
-    expect(edited).toBeGreaterThan(200);
+    expect(edited).toBeGreaterThan(150); // those that can still be read
     expect(editedData).toBeGreaterThan(100);
     expect(below).toBeGreaterThan(100);
     expect(refused).toBeLessThan(2 * removed); // with an edited link or in an open block, for example

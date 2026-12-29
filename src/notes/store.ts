@@ -1,6 +1,7 @@
 // Keeps the highlights of a book in its Markdown note in the vault. docs/design.md describes the format.
 import { type App, type EventRef, type TAbstractFile, MarkdownView, TFile, TFolder } from "obsidian";
 import type { BookRef, Highlight, HighlightStore } from "../contract";
+import { notBuilt } from "../shared";
 import { bookOf, insertHighlight, newNote, noteName, parseNote, removeHighlight } from "./format";
 
 const FOLDER = "Book notes";
@@ -310,8 +311,9 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     throw new Error("the book's note keeps changing");
   }
 
-  /** Removes a highlight, but only if its id is nowhere else in the book's notes, in the files and in open editors. */
-  async function removeNow({ sha256 }: BookRef, id: string): Promise<void> {
+  /** Removes a highlight, but only if it still reads as it was shown, and its id is nowhere else in the book's notes, in the files and in open editors. */
+  async function removeNow({ sha256 }: BookRef, shown: Highlight): Promise<void> {
+    const { id } = shown;
     const refuse = (paths: string[]) =>
       new Error(`its id is there more than once, in ${paths.sort().join(" and ")}. Delete the other copies of it, or links to it, by hand`);
     /** The only note with the id, if any. */
@@ -319,7 +321,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       const open = editors().map(editor => ({ path: editor.file!.path, text: editor.getViewData() }));
       const holding = [...notes, ...open].filter(({ text }) => text.includes(id) && bookOf(text) === sha256);
       const paths = [...new Set(holding.map(({ path }) => path))];
-      if (paths.length > 1 || holding.some(({ text }) => removeHighlight(text, sha256, id) === null)) throw refuse(paths);
+      if (paths.length > 1 || holding.some(({ text }) => removeHighlight(text, sha256, shown) === null)) throw refuse(paths);
       return paths[0];
     };
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -337,7 +339,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       const removed = await change(path, text => {
         if (isStale() || bookOf(text) !== sha256 || !text.includes(id)) return null;
         find([...notes.filter(note => note.path !== path), { path, text }]);
-        return removeHighlight(text, sha256, id);
+        return removeHighlight(text, sha256, shown);
       });
       if (removed) return;
     }
@@ -358,7 +360,12 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       return { highlights: [...highlights.values()], problems };
     },
     add: (book, highlight) => inTurn(() => addNow(book, highlight)),
-    remove: (book, id) => inTurn(() => removeNow(book, id)),
+    remove: (book, shown) => inTurn(() => removeNow(book, shown)),
+    // STAND-IN (Storage): the next four, and further down what has to do with all notes and with imported books
+    update: async () => { throw notBuilt("Changing a highlight"); },
+    addMany: async () => { throw notBuilt("Adding many highlights"); },
+    setShelf: async () => { throw notBuilt("Putting a book on a shelf"); },
+    notes: async () => [],
     searched,
     onChange({ sha256 }, listener) {
       start();
@@ -369,5 +376,8 @@ export function createStore(app: App, register: (event: EventRef) => void): High
         if (own.delete(entry) && !own.size && listeners.get(sha256) === own) listeners.delete(sha256);
       };
     },
+    onAnyChange: () => () => {}, // STAND-IN (Storage)
+    addDetached: async () => { throw notBuilt("Adding a book without a file"); }, // STAND-IN (Storage)
+    attach: async () => { throw notBuilt("Connecting a book with its file"); }, // STAND-IN (Storage)
   };
 }

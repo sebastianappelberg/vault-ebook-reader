@@ -1,0 +1,8 @@
+/* As in colors.ts. */
+body {
+  --ver-yellow: #ffd000;
+  --ver-green: #3ecf5e;
+  --ver-blue: #3da5ff;
+  --ver-red: #ff5c5c;
+  --ver-purple: #b073ff;
+}

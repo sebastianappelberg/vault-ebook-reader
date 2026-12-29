@@ -1,14 +1,14 @@
 import { FileView, Notice, type TFile, type WorkspaceLeaf } from "obsidian";
-import type { CreateView, HighlightStore } from "../contract";
-import { Reader } from "./reader";
+import type { CreateView, Format, HighlightStore } from "../contract";
+import { formatOf } from "../shared";
+import { type Added, Reader } from "./reader";
 
 export const VIEW_TYPE = "vault-ebook-reader";
-export const EXTENSIONS = ["epub", "pdf"];
 
 export interface ReaderContext {
   store: HighlightStore;
-  createView(extension: string): CreateView | Promise<CreateView>;
-  added(sha256: string): string[];
+  createView(format: Format): CreateView | Promise<CreateView>;
+  added(sha256: string): Added[];
 }
 
 /** Obsidian's tab around a Reader. FileView remembers the file, so a restart opens it again. */
@@ -26,7 +26,7 @@ export class ReaderView extends FileView {
   override getViewType() { return VIEW_TYPE; }
   override getIcon() { return "book-open"; }
   override getDisplayText() { return this.file?.basename ?? "Book"; }
-  override canAcceptExtension(extension: string) { return EXTENSIONS.includes(extension.toLowerCase()); }
+  override canAcceptExtension(extension: string) { return formatOf(extension) !== null; }
 
   override async onLoadFile(file: TFile) {
     this.reader?.destroy();
@@ -36,7 +36,7 @@ export class ReaderView extends FileView {
       name: file.basename,
       store: this.context.store,
       read: () => this.app.vault.readBinary(file),
-      createView: () => this.context.createView(file.extension.toLowerCase()),
+      createView: () => this.context.createView(formatOf(file.extension)!),
       notify: message => { new Notice(message, 10000); },
       added: this.context.added,
     });

@@ -1,6 +1,6 @@
 // The chapters of an open book as text, and finding places in them, without showing anything.
 import { findQuote, indexText, sameText, type TextIndex } from "../anchor";
-import type { Anchor, Highlight, Placement } from "../contract";
+import type { Anchor, BookInfo, Highlight, Placement } from "../contract";
 import type { Contributor, LocalizedText } from "../../vendor/foliate-js/epub.js";
 import { parse } from "../../vendor/foliate-js/epubcfi.js";
 import { parseChapter, resolvePath, type Archive } from "./archive";
@@ -78,9 +78,9 @@ export class Library {
     add(archive.epub.toc);
   }
 
-  get metadata(): { title: string; author: string } {
-    const { title, author } = this.archive.epub.metadata;
-    return { title: plain(title), author: [author ?? []].flat().map(plain).filter(Boolean).join(", ") };
+  get metadata(): BookInfo {
+    const { title, author, language } = this.archive.epub.metadata;
+    return { title: plain(title), author: [author ?? []].flat().map(plain).filter(Boolean).join(", "), language: [language ?? []].flat()[0]?.trim() ?? "" };
   }
 
   /** Every blob URL made, to free them. */

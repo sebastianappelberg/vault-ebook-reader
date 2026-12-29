@@ -21,7 +21,7 @@ async function openMade(engine: Engine, options: BookOptions | Uint8Array, conte
   const book = await openPage(engine, context);
   const data = Buffer.from(options instanceof Uint8Array ? options : makeEpub(options)).toString("base64");
   book.info = await book.page.evaluate(async data =>
-    window.harness.create("epub").open(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer), data);
+    window.harness.create("epub").open(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer, window.harness.appearance), data);
   return book;
 }
 
@@ -239,7 +239,7 @@ describe.each(ENGINES)("%s", engine => {
       }
       for (const [width, scale] of [[800, 1], [390, 1], [390, 2.5], [1300, 0.6], [844, 1.3]] as const) {
         await book.page.setViewportSize({ width, height: 850 });
-        await book.page.evaluate(scale => window.harness.view!.setScale(scale), scale);
+        await book.page.evaluate(scale => window.harness.resize(scale), scale);
         for (const quote of [UNIQUE, EPUB.nested, EPUB.mixed]) {
           await book.locate(quote);
           await expect.poll(() => misplaced(book, quotes), { message: `${width} at ${scale}` }).toEqual([]);
@@ -398,8 +398,8 @@ describe.each(ENGINES)("%s", engine => {
       await book.page.waitForTimeout(300);
       const first = await topOf(book, "Body, paragraph 14.");
       for (const change of [
-        () => book.page.setViewportSize({ width: 900, height: 420 }), () => book.page.evaluate(() => window.harness.view!.setScale(1.75)),
-        () => book.page.setViewportSize({ width: 390, height: 800 }), () => book.page.evaluate(() => window.harness.view!.setScale(1)),
+        () => book.page.setViewportSize({ width: 900, height: 420 }), () => book.page.evaluate(() => window.harness.resize(1.75)),
+        () => book.page.setViewportSize({ width: 390, height: 800 }), () => book.page.evaluate(() => window.harness.resize(1)),
         () => book.page.setViewportSize({ width: 800, height: 900 }),
       ]) {
         await change();
@@ -457,10 +457,10 @@ describe.each(ENGINES)("%s", engine => {
       await book.page.waitForTimeout(400);
       expect(Math.abs(await topOf(before.text) - before.top)).toBeLessThan(2);
       // Larger text: the paragraph at the top is still there.
-      await book.page.evaluate(() => window.harness.view!.setScale(1.5));
+      await book.page.evaluate(() => window.harness.resize(1.5));
       await book.page.waitForTimeout(400);
       expect((await first()).text).toBe(before.text);
-      await book.page.evaluate(() => window.harness.view!.setScale(1));
+      await book.page.evaluate(() => window.harness.resize(1));
       await book.page.waitForTimeout(400);
       expect(Math.abs(await topOf(before.text) - before.top)).toBeLessThan(2);
       clean(book);
@@ -474,7 +474,7 @@ describe.each(ENGINES)("%s", engine => {
         doc.scrollingElement!.scrollTop = 1500;
         const p = [...doc.querySelectorAll("p")].find(p => p.getBoundingClientRect().top >= 0)!;
         const found = { text: p.textContent.slice(0, 30), top: p.getBoundingClientRect().top };
-        void (window as unknown as { harness: { view: { setScale(scale: number): Promise<void> } } }).harness.view.setScale(1.3);
+        void (window as unknown as { harness: { resize(size: number): Promise<void> } }).harness.resize(1.3);
         return found;
       });
       expect(text).not.toBe(before.text);
@@ -938,10 +938,10 @@ describe.each(ENGINES)("%s", engine => {
       expect(Math.abs(await arrived() ?? NaN), links[i]).toBeLessThan(5);
       if (i !== 1) continue;
       // It stays the place when the size changes and when the tab is moved.
-      await book.page.evaluate(() => window.harness.view!.setScale(1.5));
+      await book.page.evaluate(() => window.harness.resize(1.5));
       await book.page.waitForTimeout(400);
       expect(Math.abs(await arrived() ?? NaN)).toBeLessThan(5);
-      await book.page.evaluate(() => window.harness.view!.setScale(1));
+      await book.page.evaluate(() => window.harness.resize(1));
       await book.page.evaluate(() => { const around = document.createElement("div"); document.body.prepend(around); around.append(document.querySelector("#book")!); });
       await book.page.waitForTimeout(1200);
       expect(Math.abs(await arrived() ?? NaN)).toBeLessThan(60);
@@ -1132,7 +1132,7 @@ describe.each(ENGINES)("%s", engine => {
       const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer;
       const view = window.harness.create("epub");
       const time = async (work: () => Promise<unknown>) => { const from = performance.now(); await work(); return Math.round(performance.now() - from); };
-      const open = await time(() => view.open(bytes));
+      const open = await time(() => view.open(bytes, window.harness.appearance));
       const wanted = Array.from({ length: 400 }, (_, i) => {
         const chapter = i % 60 + 1, p = i * 7 % 55 + 1;
         return { id: `h${i}`, quote: `Paragraph ${p} of chapter ${chapter}.`, comment: "", color: "yellow" as const, at: null, pos: chapter / 60, before: "", after: "", chapter: null, created: "" };
@@ -1143,7 +1143,7 @@ describe.each(ENGINES)("%s", engine => {
       const states = placed.map(({ state }) => state);
       // As the next time the book is opened, when all positions are known.
       const again = window.harness.create("epub");
-      await again.open(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer);
+      await again.open(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer, window.harness.appearance);
       let exact: string[] = [];
       const known = await time(async () => { exact = (await again.setHighlights(moved)).map(({ state }) => state); });
       const same = await time(() => again.setHighlights(moved));
@@ -1173,4 +1173,20 @@ describe.each(ENGINES)("%s", engine => {
     await book.page.screenshot({ path: join(import.meta.dirname, `../../test-results/engines/epub-${engine}.png`) });
     clean(book);
   });
+});
+
+it.each(ENGINES)("%s: places highlights without a view as the view does", async engine => {
+  const book = await openBook(engine, EPUB.file);
+  const { highlight } = await book.highlight(UNIQUE);
+  const highlights = [highlight, { ...highlight, id: "imported", at: null, pos: null }, { ...highlight, id: "lost", at: null, quote: "Not in the book." }];
+  const inView = await book.show(highlights);
+  const inFile = await book.page.evaluate(async ([file, highlights]) => {
+    const book = await window.harness.openFile("epub", await window.harness.read(file));
+    const placements = await book.place(highlights);
+    book.destroy();
+    return placements;
+  }, [EPUB.file, highlights] as const);
+  expect(inFile.map(({ state }) => state)).toEqual(["exact", "moved", "unplaced"]);
+  expect(inFile).toEqual(inView);
+  clean(book);
 });

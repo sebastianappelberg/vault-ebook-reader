@@ -1,0 +1,18 @@
+/* What the plugin's styles use of Obsidian's variables, for the harness page. Add what you need: these are Obsidian 1.16's in its light look. */
+:root {
+  --size-2-1: 2px; --size-2-2: 4px; --size-2-3: 6px;
+  --size-4-1: 4px; --size-4-2: 8px; --size-4-3: 12px; --size-4-4: 16px; --size-4-6: 24px; --size-4-8: 32px;
+  --radius-s: 4px; --radius-m: 8px; --radius-l: 12px;
+  --font-ui-smaller: 12px; --font-ui-small: 13px; --font-ui-medium: 15px; --font-ui-large: 20px; --font-semibold: 600;
+  --icon-s: 16px; --icon-m: 18px; --icon-l: 18px; --icon-size: 18px;
+  --layer-popover: 30; --layer-modal: 50; --layer-notice: 60; --layer-menu: 65;
+  --background-primary: #fff; --background-secondary: #f6f6f6;
+  --background-modifier-border: #e0e0e0; --background-modifier-border-hover: #bdbdbd; --background-modifier-border-focus: #ababab;
+  --background-modifier-hover: rgb(0 0 0 / 7%); --background-modifier-cover: rgb(220 220 220 / 60%);
+  --interactive-normal: #fff; --interactive-accent: #8a5cf5; --text-on-accent: #fff;
+  --text-normal: #222; --text-muted: #5c5c5c; --text-faint: #ababab; --text-accent: #8a5cf5; --text-error: #fb464c;
+  --shadow-l: 0 8px 30px rgb(0 0 0 / 20%);
+  --safe-area-inset-top: 0px; --safe-area-inset-right: 0px; --safe-area-inset-bottom: 0px; --safe-area-inset-left: 0px;
+}
+button { box-sizing: border-box; font: inherit }
+.clickable-icon { display: flex; align-items: center; justify-content: center; background: none; color: var(--text-muted) }

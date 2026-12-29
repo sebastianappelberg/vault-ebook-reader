@@ -1,6 +1,5 @@
 import type { App, TFile } from "obsidian";
-import { sha256Hex } from "./hash";
-import { EXTENSIONS } from "./view";
+import { formatOf, sha256Hex } from "../shared";
 
 /** Finds books by their hash, wherever they are in the vault. Remembers the hashes it has worked out. */
 export class BookFinder {
@@ -15,7 +14,7 @@ export class BookFinder {
     const linked = this.linkedFromNotes(sha256);
     // Reading every book can take a while, so the ones a note names come first, then the small ones.
     const rest = this.app.vault.getFiles()
-      .filter(file => EXTENSIONS.includes(file.extension.toLowerCase()) && !linked.includes(file))
+      .filter(file => formatOf(file.extension) && !linked.includes(file))
       .sort((a, b) => a.stat.size - b.stat.size);
     for (const file of [...linked, ...rest]) {
       if (await this.hash(file) === sha256) return file;
@@ -45,7 +44,7 @@ export class BookFinder {
       if (properties?.["book-sha256"] !== sha256) continue;
       const link = /^\[\[([^\]|#]+)/.exec(String(properties["book"]))?.[1];
       const file = link && metadataCache.getFirstLinkpathDest(link, note.path);
-      if (file && EXTENSIONS.includes(file.extension.toLowerCase())) found.add(file);
+      if (file && formatOf(file.extension)) found.add(file);
     }
     return [...found];
   }

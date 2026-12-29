@@ -20,7 +20,7 @@ async function offset(book: Harness, id: string, quote: string) {
 }
 
 describe.each(ENGINES)("%s", engine => {
-  describe.each([EPUB, PDF])("$file", ({ file, title }) => {
+  describe.each([EPUB, PDF])("$file", ({ file, title, author }) => {
     it("captures exactly what the mouse selects", async () => {
       const book = await openBook(engine, file);
       expect(book.info.title).toBe(title);
@@ -45,7 +45,7 @@ describe.each(ENGINES)("%s", engine => {
       const { highlight, placements } = await book.highlight(UNIQUE);
       expect(placements).toEqual([{ id: highlight.id, state: "exact" }]);
       await expect.poll(() => offset(book, highlight.id, UNIQUE)).toBeLessThan(3);
-      await book.page.evaluate(() => window.harness.view!.setScale(1.5));
+      await book.page.evaluate(() => window.harness.resize(1.5));
       await expect.poll(() => offset(book, highlight.id, UNIQUE)).toBeLessThan(3);
       await book.page.setViewportSize({ width: 500, height: 700 });
       await expect.poll(() => offset(book, highlight.id, UNIQUE)).toBeLessThan(3);
@@ -96,6 +96,34 @@ describe.each(ENGINES)("%s", engine => {
       clean(book);
     });
 
+    it("goes to a position that is given alone, as a saved place is", async () => {
+      const book = await openBook(engine, file);
+      const { highlight } = await book.highlight(UNIQUE);
+      await book.locate(REPEATED);
+      await book.page.evaluate(async point => {
+        await window.harness.view!.goTo(0).catch(() => {}); // not built yet in either
+        await window.harness.view!.goTo(point);
+      }, highlight.at!.start);
+      await expect.poll(() => book.page.evaluate(id => window.testing.highlights()[id]?.[0]?.top ?? -1, highlight.id)).toBeGreaterThan(0);
+      clean(book);
+    });
+
+    it("tells about the book without a view, and rejects a damaged file with a message", async () => {
+      const book = await openPage(engine);
+      const [info, message] = await book.page.evaluate(async ([kind, file]) => {
+        const { harness } = window;
+        const open = await harness.openFile(kind, await harness.read(file));
+        const info = await open.info();
+        open.destroy();
+        open.destroy();
+        return [info, await harness.openFile(kind, new TextEncoder().encode("not a book").buffer).then(() => "opened", error => String(error.message))] as const;
+      }, [file === PDF.file ? "pdf" : "epub", file] as const);
+      expect(info).toMatchObject({ title, author });
+      expect(message).not.toBe("opened");
+      expect(message).not.toBe("");
+      clean(book);
+    });
+
     it("can be destroyed twice, and while opening", async () => {
       const book = await openBook(engine, file);
       const left = await book.page.evaluate(async ([kind, file]) => {
@@ -104,7 +132,7 @@ describe.each(ENGINES)("%s", engine => {
         harness.view!.destroy();
         const data = await harness.read(file);
         const view = harness.create(kind);
-        const opening = view.open(data).catch(() => {}); // either is fine
+        const opening = view.open(data, harness.appearance).catch(() => {}); // either is fine
         view.destroy();
         await opening;
         return document.querySelector("#book")!.childElementCount;
@@ -116,7 +144,7 @@ describe.each(ENGINES)("%s", engine => {
     it("rejects a damaged file with a message", async () => {
       const book = await openPage(engine);
       const message = await book.page.evaluate(kind =>
-        window.harness.create(kind).open(new TextEncoder().encode("not a book").buffer).then(() => "opened", error => String(error.message)),
+        window.harness.create(kind).open(new TextEncoder().encode("not a book").buffer, window.harness.appearance).then(() => "opened", error => String(error.message)),
       file === PDF.file ? "pdf" as const : "epub" as const);
       expect(message).not.toBe("opened");
       expect(message).not.toBe("");

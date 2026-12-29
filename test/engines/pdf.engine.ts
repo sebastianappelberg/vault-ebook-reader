@@ -37,7 +37,7 @@ async function openBytes(engine: (typeof ENGINES)[number], bytes: Uint8Array, op
   book = await openPage(engine, options);
   return book.page.evaluate(async data => {
     const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-    return window.harness.create("pdf").open(bytes.buffer).then(() => "", error => String(error.message));
+    return window.harness.create("pdf").open(bytes.buffer, window.harness.appearance).then(() => "", error => String(error.message));
   }, Buffer.from(bytes).toString("base64"));
 }
 
@@ -206,7 +206,7 @@ describe.each(ENGINES)("%s", engine => {
         if (this.pageNumber === ${broken} && !window.mended) return Promise.reject(new Error("broken"));
         return read.apply(this, options);
       };
-      await window.harness.create("pdf").open(await window.harness.read("${file}"));
+      await window.harness.create("pdf").open(await window.harness.read("${file}"), window.harness.appearance);
     })()`);
     const mend = () => book.page.evaluate(() => { (window as any).mended = true; });
 
@@ -281,7 +281,7 @@ describe.each(ENGINES)("%s", engine => {
         }
         const highlights = ${JSON.stringify(inShell)};
         if (highlights) window.reader = await window.harness.openReader(data.buffer, highlights, window.notices = []);
-        else await window.harness.create("pdf").open(data.buffer);
+        else await window.harness.create("pdf").open(data.buffer, window.harness.appearance);
       })()`);
     };
     const mend = () => book.page.evaluate(() => { (window as any).left = 0; });
@@ -506,7 +506,7 @@ describe.each(ENGINES)("%s", engine => {
       const at = { start: "page=4&char=15", end: "page=4&char=23" };
       const marks = [highlight("far", { quote: "far down", pos: 0.5, at })];
       expect((await book.show(marks))[0]!.state).toBe("exact");
-      await book.page.evaluate(() => window.harness.view!.setScale(4));
+      await book.page.evaluate(() => window.harness.resize(4));
       const set = (left: number) => book.page.evaluate(left => { (window as any).left = left; }, left);
       const follow = () => book.page.evaluate(at => window.harness.view!.goTo(at), at);
       const inView = (selector: string) => book.page.evaluate(selector => {
@@ -705,7 +705,7 @@ describe.each(ENGINES)("%s", engine => {
       book = await openBook(engine, "large.pdf");
       const line = LARGE_PDF.line(3);
       await book.select(line);
-      await book.page.evaluate(() => window.harness.view!.setScale(2));
+      await book.page.evaluate(() => window.harness.resize(2));
       expect((await book.capture())!.quote).toBe(line);
       await show(200);
       expect((await book.capture())!.quote).toBe(line);
@@ -734,7 +734,7 @@ describe.each(ENGINES)("%s", engine => {
       });
     });
     for (const scale of [1, 2.5]) {
-      await book.page.evaluate(scale => window.harness.view!.setScale(scale), scale);
+      await book.page.evaluate(scale => window.harness.resize(scale), scale);
       expect((await book.show(made)).filter(({ state }) => state !== "exact")).toEqual([]);
     }
     const lost = await book.show(made.map(one => ({ ...one, at: null })));
@@ -771,10 +771,10 @@ describe.each(ENGINES)("%s", engine => {
       }
     };
     for (const scale of [1, 0.5, 1.75, 4]) {
-      await book.page.evaluate(scale => window.harness.view!.setScale(scale), scale);
+      await book.page.evaluate(scale => window.harness.resize(scale), scale);
       await compare();
     }
-    await book.page.evaluate(() => window.harness.view!.setScale(1));
+    await book.page.evaluate(() => window.harness.resize(1));
     for (const width of [390, 1200]) {
       await book.page.setViewportSize({ width, height: 800 });
       await compare();
@@ -802,10 +802,10 @@ describe.each(ENGINES)("%s", engine => {
   it("keeps the reading place when the size or the width changes, and is sharp", async () => {
     book = await openBook(engine, PDF.file, { deviceScaleFactor: 2 });
     const place = () => book.page.evaluate(quote => window.testing.textRects(quote)[0]!, UNIQUE);
-    await book.page.evaluate(() => window.harness.view!.setScale(1));
+    await book.page.evaluate(() => window.harness.resize(1));
     await book.locate(UNIQUE);
     const before = await place();
-    await book.page.evaluate(() => window.harness.view!.setScale(3));
+    await book.page.evaluate(() => window.harness.resize(3));
     const after = await place();
     // Enlarged from the middle of the screen.
     expect(Math.abs(after.top - 418 - 3 * (before.top - 418))).toBeLessThan(20);
@@ -819,13 +819,13 @@ describe.each(ENGINES)("%s", engine => {
       return Math.max(0, ...middle.map(canvas => canvas.width / canvas.getBoundingClientRect().width));
     });
     for (const scale of [3, 4]) {
-      await book.page.evaluate(scale => window.harness.view!.setScale(scale), scale);
+      await book.page.evaluate(scale => window.harness.resize(scale), scale);
       await expect.poll(sharp).toBeGreaterThan(1.95);
       const { pixels, largest } = await memory();
       expect(largest).toBeLessThanOrEqual(8_000_000);
       expect(pixels).toBeLessThanOrEqual(24_000_000);
     }
-    for (const scale of [2, 0.5, 1]) await book.page.evaluate(scale => window.harness.view!.setScale(scale), scale);
+    for (const scale of [2, 0.5, 1]) await book.page.evaluate(scale => window.harness.resize(scale), scale);
     expect(Math.abs((await place()).top - before.top)).toBeLessThan(3);
     clean();
   });
@@ -874,7 +874,7 @@ describe.each(ENGINES)("%s", engine => {
     const words = "abcde fghij klmno pqrst uvwxy ".repeat(3).trim();
     expect(await openBytes(engine, makePdf([{ content: text(words, 50, 700) }], { hebrew: true }))).toBe("");
     await show(1);
-    await book.page.evaluate(() => window.harness.view!.setScale(4));
+    await book.page.evaluate(() => window.harness.resize(4));
     const quote = await book.page.evaluate(() => document.querySelector(".ver-pdf-text")!.textContent!.slice(0, 5));
     expect(quote).toMatch(/^[\u05d0-\u05ea]{5}$/);
     const at = { start: "page=1&char=0", end: "page=1&char=5" };
@@ -890,10 +890,10 @@ describe.each(ENGINES)("%s", engine => {
 
   it("stays in the middle when scrolled while the page is narrower than the screen", async () => {
     book = await openBook(engine, PDF.file, { viewport: { width: 816, height: 900 } });
-    await book.page.evaluate(() => window.harness.view!.setScale(0.5));
+    await book.page.evaluate(() => window.harness.resize(0.5));
     await book.page.evaluate(() => { document.querySelector(".ver-pdf")!.scrollTop = 300; });
     await book.page.waitForTimeout(100);
-    await book.page.evaluate(() => window.harness.view!.setScale(3));
+    await book.page.evaluate(() => window.harness.resize(3));
     const off = await book.page.evaluate(() => {
       const { scrollLeft, scrollWidth, clientWidth } = document.querySelector(".ver-pdf")!;
       return scrollLeft - (scrollWidth - clientWidth) / 2;
@@ -960,7 +960,7 @@ describe.each(ENGINES)("%s", engine => {
       const start = performance.now();
       const since = () => Math.round(performance.now() - start);
       const view = window.harness.create("pdf");
-      await view.open(data);
+      await view.open(data, window.harness.appearance);
       const opened = since();
       const left = data.byteLength;
       let slowest = 0;

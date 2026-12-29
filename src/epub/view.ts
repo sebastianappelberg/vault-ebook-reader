@@ -1,6 +1,7 @@
 // The whole book as one scroll, in a frame of its own. Chapters are in the page only while they are near.
 import { describeQuote } from "../anchor";
-import type { Anchor, BookView, Capture, Highlight, Placement } from "../contract";
+import type { Anchor, Appearance, BookView, Capture, Highlight, OpenedBook, Place, Placement, Point, SearchHit } from "../contract";
+import { notBuilt } from "../shared";
 import { createHighlightLayer, logError, noteTouch, type HighlightLayer } from "../ui";
 import { openArchive, resolvePath } from "./archive";
 import { copyContent, offsetOf, pieceAt, shownText } from "./content";
@@ -35,7 +36,7 @@ interface Chapter {
 }
 
 /** What must stay where it is on screen when something around it changes. */
-interface Place {
+interface Kept {
   spot: Spot;
   /** A picture for example, or the whole chapter, instead of the text at the spot: how far into it. 0 is its start. */
   element: Element | null;
@@ -84,7 +85,7 @@ export class EpubView implements BookView {
   private scale = 1;
   private width = 0;
   private measure = "";
-  private place: Place = { spot: { chapter: 0, offset: 0 }, element: null, share: 0, within: 0, y: 0, pageY: 0 };
+  private kept: Kept = { spot: { chapter: 0, offset: 0 }, element: null, share: 0, within: 0, y: 0, pageY: 0 };
   /** Where our own scrolling ended, to tell it from the reader's. */
   private scrolledTo = 0;
   /** Changes above the screen, not yet turned into scrolling: that would stop a scroll that is under way. */
@@ -101,8 +102,9 @@ export class EpubView implements BookView {
 
   // Opening and closing
 
-  async open(data: ArrayBuffer): Promise<{ title: string; author?: string }> {
+  async open(data: ArrayBuffer, appearance: Appearance): Promise<OpenedBook> {
     if (this.destroyed) throw new Error(CLOSED);
+    this.scale = appearance.fontSize;
     const ready = new Promise<void>((resolve, reject) => {
       this.whenReady = failure => (failure ? reject(failure) : resolve());
     });
@@ -115,12 +117,11 @@ export class EpubView implements BookView {
       await ready;
       if (this.destroyed) throw new Error(CLOSED);
       this.build();
-      this.place = this.startOf(this.chapters[0]!);
+      this.kept = this.startOf(this.chapters[0]!);
       await this.load(this.chapters[0]!);
       if (this.destroyed) throw new Error(CLOSED);
       this.update();
-      const { title, author } = library.metadata;
-      return author ? { title, author } : { title };
+      return { ...library.metadata, toc: [] }; // STAND-IN (EPUB): the table of contents
     } catch (error) {
       this.destroy();
       throw error;
@@ -375,7 +376,7 @@ export class EpubView implements BookView {
       const { index, loaded } = chapter;
       if (!loaded?.failed || this.library!.isUnread(index)) continue;
       // A share of the message says nothing about the text.
-      if (this.place.spot.chapter === index) this.place = this.startOf(chapter);
+      if (this.kept.spot.chapter === index) this.kept = this.startOf(chapter);
       this.free(chapter);
     }
     this.update();
@@ -442,21 +443,21 @@ export class EpubView implements BookView {
         if (!chapter.loaded) chapter.element.style.height = chapter.height + "px";
       });
       // Not relative to the page: the browser may have scrolled by itself when the page became shorter.
-      this.scrollBy(this.topOf(this.place) - this.place.y);
+      this.scrollBy(this.topOf(this.kept) - this.kept.y);
       this.keepSelection();
       this.refine();
       this.drawAll();
       this.update();
       return;
     }
-    const top = this.topOf(this.place);
+    const top = this.topOf(this.kept);
     const { scrollTop } = this.scroller;
-    const moved = top + scrollTop - this.place.pageY;
+    const moved = top + scrollTop - this.kept.pageY;
     const cutShort = this.isCutShort(moved);
     // The reader has scrolled, and the browser hasn't told of it yet. It would be taken for our own scrolling.
     if (!cutShort && Math.abs(scrollTop - this.scrolledTo) >= 1) return this.scrolled();
     if (Math.abs(moved) > 0.5) {
-      if (cutShort) this.scrollBy(top - (this.place.pageY - this.scrolledTo));
+      if (cutShort) this.scrollBy(top - (this.kept.pageY - this.scrolledTo));
       else if (this.isBusy()) {
         this.slack -= moved;
         this.main.style.marginTop = this.slack + "px";
@@ -483,7 +484,7 @@ export class EpubView implements BookView {
     const { scroller } = this;
     if (Math.abs(distance) > 0.1) scroller.scrollTop += distance;
     this.scrolledTo = scroller.scrollTop;
-    this.place.pageY = this.topOf(this.place) + this.scrolledTo;
+    this.kept.pageY = this.topOf(this.kept) + this.scrolledTo;
   }
 
   /** While a finger, a scroll or a selection is at work, scrolling by script would disturb it. */
@@ -502,7 +503,7 @@ export class EpubView implements BookView {
     if (`${this.win.innerWidth} ${this.scale}` !== this.measure) return this.changed();
     const { scrollTop } = this.scroller;
     if (Math.abs(scrollTop - this.scrolledTo) < 1) return; // our own
-    if (this.isCutShort(this.topOf(this.place) + scrollTop - this.place.pageY)) return this.changed();
+    if (this.isCutShort(this.topOf(this.kept) + scrollTop - this.kept.pageY)) return this.changed();
     this.scrolledTo = scrollTop;
     this.lastScroll = Date.now();
     this.changed();
@@ -541,16 +542,16 @@ export class EpubView implements BookView {
   }
 
   /** The start of a chapter, whatever comes first in it. */
-  private startOf({ index, element }: Chapter): Place {
+  private startOf({ index, element }: Chapter): Kept {
     const y = element.getBoundingClientRect().top;
     return { spot: { chapter: index, offset: 0 }, element, share: 0, within: 0, y, pageY: y + this.scroller.scrollTop };
   }
 
   /** The first text of a chapter that is on screen. */
-  private textPlace({ index, loaded }: Chapter): Place | null {
+  private textPlace({ index, loaded }: Chapter): Kept | null {
     const offset = loaded && this.textAt(loaded, EDGE);
     if (offset === null) return null;
-    const place: Place = { spot: { chapter: index, offset }, element: null, share: 0, within: 0, y: 0, pageY: 0 };
+    const place: Kept = { spot: { chapter: index, offset }, element: null, share: 0, within: 0, y: 0, pageY: 0 };
     place.y = this.topOf(place);
     place.pageY = place.y + this.scroller.scrollTop;
     return place.y > this.win.innerHeight ? null : place;
@@ -562,10 +563,10 @@ export class EpubView implements BookView {
    * a chapter doesn't move against it.
    */
   private refine() {
-    const { place } = this;
+    const { kept: place } = this;
     const chapter = this.chapters[place.spot.chapter]!;
     if (!chapter.loaded || !this.isHere(place.element)) return;
-    if (place.element === chapter.element && place.share) this.place = this.textPlace(chapter) ?? place;
+    if (place.element === chapter.element && place.share) this.kept = this.textPlace(chapter) ?? place;
     else {
       const { top, height } = chapter.element.getBoundingClientRect();
       if (height) place.within = (this.topOf(place) - top) / height;
@@ -582,7 +583,7 @@ export class EpubView implements BookView {
     // At the start of the book, where a picture can still be on its way above the first text.
     const start = this.startOf(this.chapters[0]!);
     if (start.y >= 0) {
-      this.place = start;
+      this.kept = start;
       return;
     }
     const first = Math.max(0, this.chapters.findIndex(({ element }) => element.getBoundingClientRect().bottom > EDGE));
@@ -591,7 +592,7 @@ export class EpubView implements BookView {
       if (chapter.element.getBoundingClientRect().top > this.win.innerHeight) break;
       const place = this.textPlace(chapter);
       if (place) {
-        this.place = place;
+        this.kept = place;
         return;
       }
     }
@@ -602,7 +603,7 @@ export class EpubView implements BookView {
       const { top, height } = part.getBoundingClientRect();
       return height ? (EDGE - top) / height : 0;
     };
-    this.place = {
+    this.kept = {
       spot: { chapter: first, offset: 0 }, element, share: shareOf(element), within: shareOf(section),
       y: EDGE, pageY: EDGE + this.scroller.scrollTop,
     };
@@ -660,7 +661,7 @@ export class EpubView implements BookView {
   }
 
   /** Where a place is now, from the top of the screen. */
-  private topOf({ spot, element, share, within }: Place): number {
+  private topOf({ spot, element, share, within }: Kept): number {
     const { loaded, element: section } = this.chapters[spot.chapter]!;
     if (!element && loaded) {
       const character = this.characterAt(loaded, spot.offset);
@@ -695,8 +696,8 @@ export class EpubView implements BookView {
     return chapter;
   }
 
-  private scrollTo(place: Place) {
-    this.place = place;
+  private scrollTo(place: Kept) {
+    this.kept = place;
     this.slack = 0;
     this.main.style.marginTop = "";
     this.scrollAside(place);
@@ -706,7 +707,7 @@ export class EpubView implements BookView {
   }
 
   /** Brings a place into view in what scrolls sideways around it, such as a wide table. */
-  private scrollAside({ spot, element }: Place) {
+  private scrollAside({ spot, element }: Kept) {
     const { loaded, element: section } = this.chapters[spot.chapter]!;
     const target = element ?? (loaded && this.characterAt(loaded, spot.offset));
     if (!target || target === section) return;
@@ -721,15 +722,16 @@ export class EpubView implements BookView {
     }
   }
 
-  async goTo(at: Anchor): Promise<void> {
-    const spot = await this.library?.spot(at.start);
+  async goTo(target: Anchor | Point | number): Promise<void> {
+    if (typeof target === "number") throw notBuilt("Going to a part of an EPUB"); // STAND-IN (EPUB)
+    const spot = await this.library?.spot(typeof target === "string" ? target : target.start);
     if (this.destroyed) return;
     if (!spot) throw new Error("this place isn't in the book");
     await this.loadFor(spot.chapter);
     this.scrollTo({ spot, element: null, share: 0, within: 0, y: this.win.innerHeight / 3, pageY: 0 });
   }
 
-  async setScale(scale: number): Promise<void> {
+  async setAppearance({ fontSize: scale }: Appearance): Promise<void> { // STAND-IN (EPUB): all but the size
     if (this.destroyed || !this.doc) {
       this.scale = scale;
       return;
@@ -739,6 +741,17 @@ export class EpubView implements BookView {
     this.doc.documentElement.style.setProperty("--ver-scale", String(scale));
     this.changed();
   }
+
+  // STAND-IN (EPUB): from here to `adjust`, nothing happens and nothing is ever told
+
+  place(): Place | null { return null; }
+  onScroll(): () => void { return () => {}; }
+  onPlace(): () => void { return () => {}; }
+  onTap(): () => void { return () => {}; }
+  onJump(): () => void { return () => {}; }
+  search(): AsyncIterable<SearchHit> { throw notBuilt("Searching an EPUB"); }
+  mark() {}
+  adjust(): { stop(): void } { throw notBuilt("Adjusting a highlight in an EPUB"); }
 
   private clicked(event: MouseEvent) {
     const link = (event.target as Element | null)?.closest?.("[data-href]");
@@ -823,6 +836,7 @@ export class EpubView implements BookView {
   }
 
   /** What is selected, as it is on screen, with what is around it. */
+  // STAND-IN (EPUB): the quote is one line, without its line breaks
   private quoted({ start, end }: Span) {
     const far = 400;
     const lengthOf = (chapter: number) => this.library!.knownText(chapter)?.length ?? 0;

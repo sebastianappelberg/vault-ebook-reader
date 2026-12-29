@@ -26,7 +26,7 @@ const stylesheet = {
 const context = await esbuild.context({
   entryPoints: ["src/main.ts"],
   bundle: true,
-  external: ["obsidian"],
+  external: ["obsidian", "@codemirror/state", "@codemirror/view"], // Obsidian provides these
   plugins: [stylesheet],
   platform: "browser", // an import of a Node or Electron module fails the build
   format: "cjs",

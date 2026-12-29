@@ -1,30 +1,51 @@
-import { apiVersion, loadPdfJs, Notice, Platform, Plugin, TFile, type WorkspaceLeaf } from "obsidian";
-import { createEpubView } from "./epub";
+import { apiVersion, loadPdfJs, Notice, Platform, Plugin, setIcon, TFile, type WorkspaceLeaf } from "obsidian";
+import type { Services } from "./contract";
+import { createEpubView, openEpubFile } from "./epub";
+import { registerImport } from "./import";
+import { createLibrary, registerLibrary } from "./library";
+import { hideData } from "./notes/editor";
+import { createPlaceStore } from "./notes/places";
 import { createStore } from "./notes/store";
-import { createPdfView } from "./pdf";
-import { BookFinder } from "./shell/findBook";
+import { createPdfView, openPdfFile } from "./pdf";
+import { formatOf } from "./shared";
+import type { Added } from "./shell/reader";
 import { testReport } from "./shell/report";
-import { EXTENSIONS, ReaderView, VIEW_TYPE } from "./shell/view";
-import { lastErrors, logError, touchUsed } from "./ui";
+import { ReaderView, VIEW_TYPE } from "./shell/view";
+import { drawIconsWith, lastErrors, logError, touchUsed } from "./ui";
 
-const isBook = (file: unknown): file is TFile => file instanceof TFile && EXTENSIONS.includes(file.extension.toLowerCase());
+const isBook = (file: unknown): file is TFile => file instanceof TFile && formatOf(file.extension) !== null;
 
 export default class VaultEbookReader extends Plugin {
-  private readonly added = new Map<string, string[]>();
-  private finder!: BookFinder;
+  private readonly added = new Map<string, Added[]>();
+  /** Also for the tests, which reach the parts of the plugin through this. */
+  services!: Services;
 
   override onload() {
-    this.finder = new BookFinder(this.app);
-    const store = createStore(this.app, event => this.registerEvent(event));
+    drawIconsWith(setIcon);
+    const register = this.registerEvent.bind(this);
+    const store = createStore(this.app, register);
+    const openBookFile: Services["openBookFile"] = async format => (format === "pdf" ? openPdfFile(await loadPdfJs()) : openEpubFile);
+    this.services = {
+      highlights: store,
+      places: createPlaceStore(this.app, register),
+      library: createLibrary(this, openBookFile),
+      openBookFile,
+      openBook: (path, to) => this.openBook(path, to),
+      openLibrary: () => openLibrary(),
+      startImport: () => startImport(),
+    };
+    const openLibrary = registerLibrary(this, this.services);
+    const startImport = registerImport(this, this.services);
+    this.registerEditorExtension(hideData());
     const added = (sha256: string) => {
-      let ids = this.added.get(sha256);
-      if (!ids) this.added.set(sha256, ids = []);
-      return ids;
+      let list = this.added.get(sha256);
+      if (!list) this.added.set(sha256, list = []);
+      return list;
     };
     this.registerView(VIEW_TYPE, leaf => new ReaderView(leaf, {
       store,
       added,
-      createView: async extension => (extension === "pdf" ? createPdfView(await loadPdfJs()) : createEpubView),
+      createView: async format => (format === "pdf" ? createPdfView(await loadPdfJs()) : createEpubView),
     }));
     try {
       this.registerExtensions(["epub"], VIEW_TYPE);
@@ -110,26 +131,35 @@ export default class VaultEbookReader extends Plugin {
       new Notice("This link to a book isn't complete.");
       return;
     }
-    const { workspace } = this.app;
-    let view: ReaderView | null = null;
-    for (const leaf of workspace.getLeavesOfType(VIEW_TYPE)) {
-      if (leaf.view instanceof ReaderView && leaf.view.reader?.book?.sha256 === book) {
-        view = leaf.view;
-        await this.reveal(leaf);
-        break;
-      }
-    }
-    if (!view) {
+    let path = this.readers().find(({ reader }) => reader?.book?.sha256 === book)?.file?.path ?? null;
+    if (!path) {
       const searching = new Notice("Looking for the book…", 0);
-      const file = await this.finder.find(book).finally(() => searching.hide());
-      if (!file) {
-        new Notice("This book isn't in the vault, or its file has changed.", 10000);
+      path = await this.services.library.find(book).finally(() => searching.hide());
+    }
+    if (path) await this.openBook(path, { highlight });
+    else new Notice("This book isn't in the vault, or its file has changed.", 10000);
+  }
+
+  /** The tabs that have loaded a book. */
+  private readers(): ReaderView[] {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE).flatMap(({ view }) => (view instanceof ReaderView ? [view] : []));
+  }
+
+  private async openBook(path: string, { highlight, pos }: { highlight?: string; pos?: number } = {}) {
+    const { vault, workspace } = this.app;
+    let view = this.readers().find(({ file, reader }) => reader && file?.path === path) ?? null;
+    if (view) await this.reveal(view.leaf);
+    else {
+      const file = vault.getFileByPath(path);
+      if (!isBook(file)) {
+        new Notice(`${path} isn't in the vault any more, or isn't a book.`, 10000);
         return;
       }
       // A tab restored after a start may have the book without having loaded it yet.
-      const leaf = workspace.getLeavesOfType(VIEW_TYPE).find(leaf => leaf.getViewState().state?.["file"] === file.path);
+      const leaf = workspace.getLeavesOfType(VIEW_TYPE).find(leaf => leaf.getViewState().state?.["file"] === path);
       view = await this.open(file, leaf ?? workspace.getLeaf("tab"));
     }
     if (highlight) await view?.reader?.goToHighlight(highlight);
+    else if (pos !== undefined) await view?.reader?.goToPos(pos);
   }
 }

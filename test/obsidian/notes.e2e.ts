@@ -11,7 +11,7 @@ import { openApp, type App } from "./app.ts";
 const PATH = "Books/" + EPUB.file;
 const NOTE = `Book notes/${EPUB.title}.md`;
 const SHA = createHash("sha256").update(fixture(EPUB.file)).digest("hex");
-const BOOK = { path: PATH, sha256: SHA, title: EPUB.title };
+const BOOK = { path: PATH, sha256: SHA, title: EPUB.title, author: EPUB.author };
 /** Another sentence of the book. */
 const SECOND = "So the first chapter ends here.";
 
@@ -262,20 +262,26 @@ it("follows a link to a highlight whose note only the search finds, right after 
   expect(await app.notices()).not.toContainEqual(expect.stringContaining("any more"));
 });
 
-it("leaves the callout in the note when a highlight with an edited comment is removed", async () => {
+it("leaves a comment alone that was written since, and removes it only for whoever has seen it", async () => {
   app = await openApp({ books: [EPUB.file] });
   await app.openBook(PATH, UNIQUE);
   await app.highlight(UNIQUE);
   const text = app.read(NOTE)!;
   const quote = text.split("\n").find(line => line.startsWith("> [!quote"))!;
   app.write(NOTE, text.replace(quote, quote + "\n> My comment"));
-  await app.until("the edited note", `return (await app.vault.cachedRead(app.vault.getFileByPath(${JSON.stringify(NOTE)}))).includes("My comment")`);
+  await app.until("the reader to have the comment", `return app.workspace.getLeavesOfType("vault-ebook-reader")[0].view.reader.highlights[0]?.comment === "My comment"`);
+  const edited = app.read(NOTE);
   expect(await app.command("remove-last-highlight")).toBe(true);
+  await expect.poll(() => app.message()).toContain("it was changed in the note since it was added");
+  expect(app.read(NOTE)).toBe(edited);
+  await app.run(`
+    const { highlights } = app.plugins.plugins["vault-ebook-reader"].services;
+    const book = { path: ${JSON.stringify(PATH)}, sha256: "${SHA}", title: "", author: "" };
+    await highlights.remove(book, (await highlights.load(book)).highlights[0]);`);
   // Whoever writes a file empties it first. So neither the reader nor the file can be judged by a single look.
-  const left = text.slice(0, text.indexOf(quote)) + quote + "\n> My comment\n\n"; // the empty line stays, as the entry was edited
+  const left = text.slice(0, text.indexOf(quote)) + "\n"; // the empty line stays, as the entry was edited
   await expect.poll(() => app.read(NOTE)).toBe(left);
   await shown(0);
-  expect(await app.message()).toBe("");
 });
 
 it("keeps the same note when the book is renamed, and Obsidian updates the link in it", async () => {

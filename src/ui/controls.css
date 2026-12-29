@@ -1,0 +1,116 @@
+.clickable-icon.ver-icon-button {
+  --icon-size: var(--icon-l, 20px);
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+.clickable-icon.ver-icon-button:focus-visible {
+  box-shadow: 0 0 0 3px var(--background-modifier-border-focus);
+}
+
+.clickable-icon.ver-icon-button:disabled {
+  opacity: 0.4;
+}
+
+.ver-segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-m);
+  background: var(--background-modifier-border);
+}
+
+.ver-segment {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 44px;
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-align: center;
+}
+
+/* Over the whole segment, so that it is what a finger meets, but not to be seen. */
+.ver-segment input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+}
+
+.ver-segment span {
+  padding: 0 var(--size-4-2);
+  overflow-wrap: anywhere;
+}
+
+.ver-segment:has(:checked) {
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.ver-segment:has(:focus-visible) {
+  box-shadow: 0 0 0 3px var(--background-modifier-border-focus);
+}
+
+.ver-slider {
+  min-width: 0;
+  width: 100%;
+}
+
+.ver-slider-words {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  font-size: var(--font-ui-small);
+}
+
+.ver-slider-value {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The line is drawn as a background, so that the whole height takes a finger. */
+.ver-slider input[type="range"].ver-slider-input {
+  --ver-line: calc(10px + (100% - 20px) * var(--ver-filled, 0)); /* the middle of the thumb */
+  display: block;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  border-radius: var(--radius-s);
+  background:
+    linear-gradient(to right, var(--interactive-accent) var(--ver-line), var(--background-modifier-border-hover) var(--ver-line))
+    center / calc(100% - 24px) 4px no-repeat;
+}
+
+.ver-slider input[type="range"].ver-slider-input::-webkit-slider-runnable-track {
+  -webkit-appearance: none;
+  height: 44px;
+  background: none;
+}
+
+.ver-slider input[type="range"].ver-slider-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  border: 0;
+  background: radial-gradient(circle, var(--interactive-accent) 10px, transparent 11px);
+  box-shadow: none;
+}
+
+.ver-slider input[type="range"].ver-slider-input:focus-visible {
+  box-shadow: 0 0 0 3px var(--background-modifier-border-focus);
+}

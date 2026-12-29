@@ -1,14 +1,6 @@
 import type { Color } from "../contract";
+import { COLORS } from "./colors";
 import type { Box } from "./rects";
-
-/** Solid, because the layer as a whole is see-through. */
-export const COLORS: Record<Color, string> = {
-  yellow: "#ffd000",
-  green: "#3ecf5e",
-  blue: "#3da5ff",
-  red: "#ff5c5c",
-  purple: "#b073ff",
-};
 
 export interface HighlightLayer {
   readonly element: HTMLElement;

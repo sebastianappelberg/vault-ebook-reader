@@ -46,3 +46,46 @@ it.each(ENGINES.flatMap(engine => (["in a frame", "around a frame", "without a f
     expect(await book.select(first)).toBe(first); // it is above now
     expect(book.errors).toEqual([]);
   });
+
+it.each(ENGINES)("%s: taps, presses long, swipes and pinches, in a frame and outside", async engine => {
+  const book = await openPage(engine, { hasTouch: true });
+  await book.page.evaluate(() => {
+    const seen: string[] = (window as any).seen = [];
+    const container = document.querySelector<HTMLElement>("#book")!;
+    container.innerHTML = `<div style="height: 400px"></div><iframe style="display: block; border: 0; width: 100%; height: 400px"></iframe>`;
+    const watch = (name: string, target: EventTarget) => {
+      let most = 0;
+      let first = 0;
+      const width = (event: TouchEvent) => (event.touches[1] ? event.touches[1].clientX - event.touches[0]!.clientX : 0);
+      target.addEventListener("touchstart", event => {
+        first = event.timeStamp;
+        most = Math.max(most, (event as TouchEvent).touches.length);
+      });
+      let last = 0;
+      target.addEventListener("touchmove", event => { event.preventDefault(); last = width(event as TouchEvent); }, { passive: false });
+      target.addEventListener("touchend", event => {
+        if ((event as TouchEvent).touches.length) return;
+        seen.push(`${name}: ${most} for ${event.timeStamp - first > 600 ? "long" : "short"}${last ? `, ${Math.round(last)} apart` : ""}`);
+        most = last = 0;
+      });
+      target.addEventListener("click", () => seen.push(`${name}: click`));
+    };
+    watch("outside", container.firstElementChild!);
+    const inner = container.querySelector("iframe")!.contentDocument!;
+    inner.body.innerHTML = `<p style="height: 350px">Text</p>`;
+    watch("frame", inner);
+  });
+  for (const y of [200, 600]) {
+    await book.tap({ x: 300, y });
+    await book.longPress({ x: 300, y });
+    await book.swipe({ x: 300, y }, { x: 300, y: y + 100 });
+    await book.pinch({ x: 300, y }, 60, 200);
+  }
+  // What the browser itself makes of a touch differs, and harness.ts says how.
+  const each = (name: string) => [
+    `${name}: 1 for short`, ...name === "frame" && engine === "webkit" ? [] : [`${name}: click`],
+    `${name}: 1 for long`, ...engine === "chromium" ? [`${name}: click`] : [],
+    `${name}: 1 for short`, `${name}: 2 for short, 200 apart`,
+  ];
+  expect(await book.page.evaluate(() => (window as any).seen)).toEqual([...each("outside"), ...each("frame")]);
+});

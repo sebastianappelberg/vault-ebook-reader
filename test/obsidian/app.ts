@@ -4,9 +4,9 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readd
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { expect, onTestFailed, onTestFinished } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import { FIXTURES } from "../fixtures/books.ts";
-import type { Found, Place } from "../support/page.ts";
+import type { Found, Place, SheetSeen } from "../support/page.ts";
 import { PAGE_SCRIPT } from "../support/script.ts";
 import { download, launcher } from "./download.ts";
 import { OBSIDIAN_VERSION } from "./version.ts";
@@ -68,10 +68,9 @@ export interface AppOptions {
 /** Starts an Obsidian for this test. It is closed after it, with a screenshot in test-results/ if it failed. */
 export async function openApp(options: AppOptions = {}): Promise<App> {
   const app = new App(options);
-  let failed = "";
-  onTestFailed(({ task }) => { failed = task.name; });
-  onTestFinished(async () => {
-    if (failed) await app.screenshot("failed " + failed);
+  // Not in onTestFailed: that comes after this, when the window is gone.
+  onTestFinished(async ({ task }) => {
+    if (task.result?.state === "fail") await app.screenshot("failed " + task.name);
     await app.dispose();
   });
   await app.start();
@@ -85,6 +84,7 @@ export class App {
   readonly errors: string[] = [];
   /** Addresses outside the app that the page tried to load. None of them is reachable. */
   readonly requests: string[] = [];
+  private mobile = false;
   private profile?: string;
   private process?: ChildProcess;
   private exited?: Promise<unknown>;
@@ -342,7 +342,7 @@ export class App {
   }
 
   private touch(type: "touchStart" | "touchMove" | "touchEnd", places: Place[]) {
-    return this.cdp("Input.dispatchTouchEvent", { type, touchPoints: places });
+    return this.cdp("Input.dispatchTouchEvent", { type, touchPoints: places.map((place, id) => ({ ...place, id })) });
   }
 
   /**
@@ -355,13 +355,44 @@ export class App {
     await this.touch("touchEnd", []);
   }
 
-  async swipe(from: Place, to: Place, steps = 10) {
-    await this.touch("touchStart", [from]);
+  /** Long enough for a menu. It selects nothing, see `tap`. */
+  longPress(place: Place): Promise<void> {
+    return this.tap(place, 700);
+  }
+
+  swipe(from: Place, to: Place, steps = 10): Promise<void> {
+    return this.moveFingers([from], [to], steps);
+  }
+
+  /** Two fingers side by side around a place, from one distance to another. */
+  pinch({ x, y }: Place, from: number, to: number, steps = 10): Promise<void> {
+    const fingers = (distance: number) => [{ x: x - distance / 2, y }, { x: x + distance / 2, y }];
+    return this.moveFingers(fingers(from), fingers(to), steps);
+  }
+
+  private async moveFingers(from: Place[], to: Place[], steps: number) {
+    await this.touch("touchStart", from);
     for (let i = 1; i <= steps; i++) {
       await sleep(16);
-      await this.touch("touchMove", [{ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }]);
+      await this.touch("touchMove", from.map(({ x, y }, k) => ({ x: x + (to[k]!.x - x) * i / steps, y: y + (to[k]!.y - y) * i / steps })));
     }
     await this.touch("touchEnd", []);
+  }
+
+  /** Taps or clicks a button, choice, slider or menu item by its label or text, once it is there and nothing covers it. */
+  async press(label: string) {
+    const place = await this.until<Place>(`"${label}"`, `return testing.control(${JSON.stringify(label)})`);
+    await (this.mobile ? this.tap(place) : this.click(place));
+  }
+
+  /** The sheet on top, once it is there and stands still. */
+  sheet(): Promise<SheetSeen> {
+    return this.until("a sheet", `return testing.sheet()`);
+  }
+
+  /** Waits until no sheet is left. */
+  async noSheet() {
+    await this.until("the sheet to go", `return !document.querySelector(".ver-sheet")`);
   }
 
   /**
@@ -373,6 +404,7 @@ export class App {
     const [width, height] = device === "phone" ? [390, 844] : [800, 1280];
     await this.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
     await this.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+    this.mobile = true;
     await this.run(`${SETTLE} window.beforeReload = true; setTimeout(() => app.emulateMobile(true), 0)`);
     await this.until("the page to reload", `return !window.beforeReload`);
     await this.ready();

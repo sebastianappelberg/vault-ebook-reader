@@ -14,10 +14,13 @@ export function newId(): string {
   return id;
 }
 
+/** The current time, as in notes: ISO 8601, UTC, whole seconds. */
+export const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+
 export function newHighlight(capture: Capture): Highlight {
-  const { quote, before, after, chapter, at, pos } = capture;
+  const { quote, before, after, chapter, at, pos, area } = capture;
   return {
     id: newId(), quote, before, after, chapter, at, pos, comment: "", color: "yellow",
-    created: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+    created: now(), ...area && { area },
   };
 }

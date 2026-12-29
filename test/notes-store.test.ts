@@ -13,8 +13,8 @@ const { createStore } = await import("../src/notes/store");
 const { insertHighlight, newNote } = await import("../src/notes/format");
 
 const SHA = "ab".repeat(32);
-const BOOK: BookRef = { path: "Books/a.epub", sha256: SHA, title: "A Book" };
-const OTHER: BookRef = { path: "Books/b.epub", sha256: "cd".repeat(32), title: "A Book" };
+const BOOK: BookRef = { path: "Books/a.epub", sha256: SHA, title: "A Book", author: "" };
+const OTHER: BookRef = { path: "Books/b.epub", sha256: "cd".repeat(32), title: "A Book", author: "" };
 const make = (id: string, pos = 0.5): Highlight => ({
   id, quote: `Quote ${id.toUpperCase()}`, comment: "", color: "yellow", at: { start: "s", end: "e" }, pos, before: "", after: "", chapter: null, created: "2026-12-28T20:00:00Z",
 });
@@ -146,7 +146,7 @@ describe("one note per book", () => {
 
   it("loses nothing and creates one note when much is added and removed at once", async () => {
     const names = Array.from({ length: 30 }, (_, i) => `id${i}`);
-    await Promise.all([...names.map(id => store.add(BOOK, make(id))), store.remove(BOOK, "id3"), store.add(OTHER, make("x"))]);
+    await Promise.all([...names.map(id => store.add(BOOK, make(id))), store.remove(BOOK, make("id3")), store.add(OTHER, make("x"))]);
     expect(v.disk.size).toBe(2);
     expect((await ids()).sort()).toEqual(names.filter(id => id !== "id3").sort());
     expect(await ids(OTHER)).toEqual(["x"]);
@@ -202,11 +202,11 @@ describe("finding the note", () => {
     const elsewhere = () => v.reads.splice(0).filter(path => path.startsWith("Notes/"));
     expect(await ids()).toEqual(["one", "two"]);
     expect(elsewhere().length).toBeLessThan(50); // it didn't wait for them
-    await store.remove(BOOK, "gone");
+    await store.remove(BOOK, make("gone"));
     v.reads.length = 0;
     await store.load(OTHER);
     await store.add(OTHER, make("x"));
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect(elsewhere()).toEqual([]);
     v.put("Notes/7.md", noteWith(BOOK, "seven"), {});
     await settle();
@@ -227,7 +227,7 @@ describe("finding the note", () => {
   it("goes on with the same note after its last highlight is removed", async () => { // F17
     v.folder();
     v.put("Book notes/a.md", "Mine\n" + noteWith(BOOK, "one"));
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect(await ids()).toEqual([]);
     await store.add(BOOK, make("two"));
     expect([...v.disk.keys()]).toEqual(["Book notes/a.md"]);
@@ -236,11 +236,11 @@ describe("finding the note", () => {
 
   it("checks in the file itself that a note is still the book's", async () => {
     v.put("Moved.md", noteWith(BOOK, "one"));
-    await store.remove(BOOK, "gone");
+    await store.remove(BOOK, make("gone"));
     const text = noteWith(OTHER, "one");
     v.disk.set("Moved.md", text); // a sync that Obsidian hasn't noticed
     expect(await store.load(BOOK)).toEqual({ highlights: [], problems: [] });
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     await store.add(BOOK, make("two"));
     expect(v.disk.get("Moved.md")).toBe(text);
     expect(await ids()).toEqual(["two"]);
@@ -251,13 +251,13 @@ describe("finding the note", () => {
     const process = v.app.vault.process;
     const text = noteWith(OTHER, "one");
     v.app.vault.process = (file: any, change: any) => { v.disk.set(file.path, text); return process(file, change); };
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect(v.disk.get("Moved.md")).toBe(text);
   });
 
   it("isn't confused by a slow reading of an older version", async () => {
     v.put("Moved.md", noteWith(OTHER, "x"));
-    await store.remove(BOOK, "gone");
+    await store.remove(BOOK, make("gone"));
     const readFile = v.app.vault.adapter.read;
     let release = () => {};
     v.app.vault.adapter.read = async () => { const text = v.disk.get("Moved.md"); await new Promise<void>(resolve => { release = resolve; }); return text; };
@@ -288,7 +288,7 @@ describe("a file that has the new note's name", () => {
     await store.add(BOOK, make("two"));
     expect(v.disk.size).toBe(1);
     expect(await ids()).toEqual(["one", "two"]);
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect(await ids()).toEqual(["two"]);
   });
 
@@ -391,7 +391,7 @@ describe("a note that can't be read", () => {
     v.fail.read = path;
     const problem = `${path} can't be read: EIO`;
     await expect(store.add(BOOK, make("two"))).rejects.toThrow(problem);
-    await expect(store.remove(BOOK, "one")).rejects.toThrow(problem);
+    await expect(store.remove(BOOK, make("one"))).rejects.toThrow(problem);
     expect(await store.load(BOOK)).toEqual({ highlights: [], problems: [problem] });
     expect(v.disk.size).toBe(1);
     v.fail.read = "";
@@ -403,7 +403,7 @@ describe("a note that can't be read", () => {
   it("doesn't block adding to a note that was found", async () => {
     v.put("a.md", noteWith(BOOK, "one"));
     v.put("b.md", noteWith(BOOK, "two"));
-    await store.remove(BOOK, "gone");
+    await store.remove(BOOK, make("gone"));
     v.fail.read = "a.md";
     await store.add(BOOK, make("new"));
     expect(v.disk.get("b.md")).toContain("Quote NEW");
@@ -415,11 +415,11 @@ describe("two notes for one book", () => {
   it("shows both, always adds to the same, and removes wherever the highlight is", async () => {
     v.put("b.md", noteWith(BOOK, "one", "both"));
     v.put("a.md", noteWith(BOOK, "two", "both"));
-    await store.remove(BOOK, "gone");
+    await store.remove(BOOK, make("gone"));
     expect(await ids()).toEqual(["two", "both", "one"]);
     await store.add(BOOK, make("new"));
     expect(v.disk.get("a.md")).toContain("Quote NEW");
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect(await ids()).toEqual(["two", "both", "new"]);
   });
 });
@@ -427,7 +427,7 @@ describe("two notes for one book", () => {
 describe("a highlight that is there more than once", () => {
   async function refused(...paths: string[]) {
     const before = [...v.disk];
-    const error: Error = await store.remove(BOOK, "one").then(() => { throw new Error("removed"); }, error => error);
+    const error: Error = await store.remove(BOOK, make("one")).then(() => { throw new Error("removed"); }, error => error);
     expect(error.message).toContain(`more than once, in ${paths.join(" and ")}.`);
     expect([...v.disk]).toEqual(before);
     expect((await ids()).filter(id => id === "one")).toHaveLength(1);
@@ -449,7 +449,7 @@ describe("a highlight that is there more than once", () => {
     v.put("Book notes/b.md", copy);
     await refused("Book notes/a.md", "Book notes/b.md");
     v.remove("Book notes/b.md");
-    await store.remove(BOOK, "one"); // as the message says
+    await store.remove(BOOK, make("one")); // as the message says
     expect(await ids()).toEqual([]);
   });
 
@@ -469,7 +469,7 @@ describe("a highlight that is there more than once", () => {
     v.put("a.md", ONE);
     const process = v.app.vault.process;
     v.app.vault.process = (file: any, change: any) => { v.disk.set("a.md", ONE + ONE.slice(ONE.indexOf("\n>"))); return process(file, change); };
-    await expect(store.remove(BOOK, "one")).rejects.toThrow("more than once, in a.md.");
+    await expect(store.remove(BOOK, make("one"))).rejects.toThrow("more than once, in a.md.");
     expect(v.disk.get("a.md")).toBe(ONE + ONE.slice(ONE.indexOf("\n>")));
   });
 
@@ -486,7 +486,7 @@ describe("a highlight that is there more than once", () => {
       v.put("b.md", newNote(BOOK));
       const process = v.app.vault.process;
       v.app.vault.process = async (file: any, change: any) => { v.app.vault.process = process; await arrive(); return process(file, change); };
-      await expect(store.remove(BOOK, "one")).rejects.toThrow(/more than once, in a.md and [bc].md|b.md can't be read/);
+      await expect(store.remove(BOOK, make("one"))).rejects.toThrow(/more than once, in a.md and [bc].md|b.md can't be read/);
       expect(v.disk.get("a.md")).toBe(ONE);
     }
   });
@@ -496,7 +496,7 @@ describe("a highlight that is there more than once", () => {
     v.put("Mine.md", "Mine");
     const process = v.app.vault.process;
     v.app.vault.process = async (file: any, change: any) => { v.app.vault.process = process; v.notice("Mine.md"); return process(file, change); };
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect(await ids()).toEqual([]);
   });
 
@@ -528,7 +528,7 @@ it("adds again when the note is deleted, and removes again when it is renamed at
   await store.add(BOOK, make("two"));
   expect(await ids()).toEqual(["two"]);
   once(path => v.rename(path, "z.md"));
-  await store.remove(BOOK, "two");
+  await store.remove(BOOK, make("two"));
   expect([...v.disk.keys()]).toEqual(["z.md"]);
   expect(await ids()).toEqual([]);
 });
@@ -548,7 +548,7 @@ it("writes again when the note is moved after its text was changed, but before i
       v.rename(file.path, "new.md");
       throw new Error("ENOENT");
     };
-    await (action === "add" ? store.add(BOOK, make("two")) : store.remove(BOOK, "one"));
+    await (action === "add" ? store.add(BOOK, make("two")) : store.remove(BOOK, make("one")));
     expect(after).toBe(before); // the editor's text still counts as unsaved
     expect([...v.disk.keys()]).toEqual(["new.md"]);
     expect(await ids()).toEqual(action === "add" ? ["one", "two"] : []);
@@ -572,7 +572,7 @@ it("removes a highlight whose note is moved while it is looked for", async () =>
       }
       return read(path);
     };
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect([...v.disk.keys()], reported).toEqual(["new.md"]);
     expect(await ids(), reported).toEqual(["two"]);
   }
@@ -589,7 +589,7 @@ describe("a note that was moved, which Obsidian hasn't reported", () => { // F1 
     const { read } = v.app.vault.adapter;
     if (moment === "before") move("Deep/er/new.md");
     else v.app.vault.adapter.read = async (path: string) => { v.app.vault.adapter.read = read; move("Deep/er/new.md"); return read(path); };
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect([...v.disk.keys()]).toEqual(["Deep/er/new.md"]);
     expect(await ids()).toEqual(["two"]);
     v.remove("a.md"); // now it reports it
@@ -603,7 +603,7 @@ describe("a note that was moved, which Obsidian hasn't reported", () => { // F1 
     await store.searched();
     move("Mine.md");
     v.remove("a.md");
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect(await ids()).toEqual(["two"]);
   });
 
@@ -611,7 +611,7 @@ describe("a note that was moved, which Obsidian hasn't reported", () => { // F1 
     v.put("b.md", noteWith(BOOK, "one"));
     await store.searched();
     move("new.md");
-    await expect(store.remove(BOOK, "one")).rejects.toThrow("more than once, in b.md and new.md.");
+    await expect(store.remove(BOOK, make("one"))).rejects.toThrow("more than once, in b.md and new.md.");
   });
 
   it.each(["only its old place was reported", "it was loaded meanwhile"])("is found by adding and removing, if %s", async how => { // F4 of the last review
@@ -621,7 +621,7 @@ describe("a note that was moved, which Obsidian hasn't reported", () => { // F1 
     if (how.startsWith("only")) v.remove("a.md");
     else await store.load(BOOK);
     const before = [...v.disk];
-    await expect(store.remove(BOOK, "one")).rejects.toThrow("more than once, in b.md and new.md.");
+    await expect(store.remove(BOOK, make("one"))).rejects.toThrow("more than once, in b.md and new.md.");
     expect([...v.disk]).toEqual(before);
 
     v = fakeVault();
@@ -658,7 +658,7 @@ describe("a note that was moved, which Obsidian hasn't reported", () => { // F1 
     await store.searched();
     const searches = async () => {
       v.reads.length = 0;
-      await store.remove(BOOK, "gone");
+      await store.remove(BOOK, make("gone"));
       return v.reads.filter(path => path === "Mine.md").length;
     };
     expect(await searches()).toBe(0);
@@ -678,7 +678,7 @@ describe("a note that was moved, which Obsidian hasn't reported", () => { // F1 
   it("is gone if it is in the trash, or deleted", async () => {
     move(".trash/a.md");
     const trashed = v.disk.get(".trash/a.md");
-    await store.remove(BOOK, "one");
+    await store.remove(BOOK, make("one"));
     expect(v.disk.get(".trash/a.md")).toBe(trashed);
   });
 
@@ -687,7 +687,7 @@ describe("a note that was moved, which Obsidian hasn't reported", () => { // F1 
     const { exists } = v.app.vault.adapter;
     v.app.vault.adapter.exists = async (path: string) => path === "/" || exists(path);
     v.app.vault.adapter.list = async () => { throw new Error("EIO"); };
-    await expect(store.remove(BOOK, "one")).rejects.toThrow("the folder / can't be read: EIO");
+    await expect(store.remove(BOOK, make("one"))).rejects.toThrow("the folder / can't be read: EIO");
     await expect(store.add(BOOK, make("three"))).rejects.toThrow("the folder / can't be read: EIO");
     expect([...v.disk.keys()]).toEqual(["new.md"]);
   });
@@ -701,7 +701,7 @@ it("doesn't take a note for gone that is being written, and is empty for a momen
     await store.searched();
     const { read } = v.app.vault.adapter;
     v.app.vault.adapter.read = async () => { v.app.vault.adapter.read = read; return ""; };
-    await (action === "add" ? store.add(BOOK, make("two")) : store.remove(BOOK, "one"));
+    await (action === "add" ? store.add(BOOK, make("two")) : store.remove(BOOK, make("one")));
     expect([...v.disk.keys()]).toEqual(["a.md"]);
     expect(await ids()).toEqual(action === "add" ? ["one", "two"] : []);
   }
@@ -720,7 +720,7 @@ it("doesn't say that a highlight is removed while its note never stays in place"
     }
     return read(path);
   };
-  await expect(store.remove(BOOK, "one")).rejects.toThrow("keep changing");
+  await expect(store.remove(BOOK, make("one"))).rejects.toThrow("keep changing");
   expect(n).toBeLessThanOrEqual(20); // it gives up: ten attempts, each with a search of the disk
   v.app.vault.adapter.read = read;
   await store.searched();
@@ -739,42 +739,79 @@ it("gives up while other notes never stop changing, and goes on afterwards", asy
     return text;
   };
   v.notice("Mine.md");
-  const [removed, created, added] = await Promise.allSettled([store.remove(BOOK, "one"), store.add(OTHER, make("two")), store.add(BOOK, make("three"))]);
+  const [removed, created, added] = await Promise.allSettled([store.remove(BOOK, make("one")), store.add(OTHER, make("two")), store.add(BOOK, make("three"))]);
   expect(String((removed as PromiseRejectedResult).reason)).toContain("keep changing");
   expect(String((created as PromiseRejectedResult).reason)).toContain("keep changing");
   expect(added.status).toBe("fulfilled"); // a note that is known needs no search
   changing = false;
-  await store.remove(BOOK, "one");
+  await store.remove(BOOK, make("one"));
   await store.add(OTHER, make("two"));
   expect([await ids(), await ids(OTHER)]).toEqual([["three"], ["two"]]);
 }, 15000);
 
-it("keeps an edited comment when its highlight is removed, and doesn't mind one that is gone", async () => {
+it("removes a highlight that was edited in the note only as it was shown, and doesn't mind one that is gone", async () => {
   await store.add(BOOK, make("one"));
   const [path] = v.disk.keys();
   v.put(path!, v.disk.get(path!)!.replace("Quote ONE\n", "Quote ONE\n> My comment\n"));
-  await store.remove(BOOK, "one");
-  await store.remove(BOOK, "gone");
-  expect(v.disk.get(path!)).toContain("> [!quote|yellow] Quote ONE\n> My comment\n");
+  const text = v.disk.get(path!);
+  await expect(store.remove(BOOK, make("one"))).rejects.toThrow("it has changed in the note meanwhile");
+  expect(v.disk.get(path!)).toBe(text);
+  const { highlights: [shown] } = await store.load(BOOK);
+  expect(shown).toEqual({ ...make("one"), comment: "My comment" });
+  await store.remove(BOOK, shown!);
+  await store.remove(BOOK, make("gone"));
+  expect(v.disk.get(path!)).not.toMatch(/Quote ONE|My comment/);
   expect(await store.load(BOOK)).toEqual({ highlights: [], problems: [] });
+});
+
+it("compares a highlight to remove with what was shown character for character", async () => {
+  const shown = { ...make("one"), quote: "It is nowhere.", comment: "My comment" };
+  const text = insertHighlight(newNote(BOOK), SHA, shown);
+  for (const [from, to] of [["nowhere", "now here"], ["nowhere", "no\u00adwhere"], ["nowhere", "Nowhere"], ["My comment", "My  comment"], ["My comment", "My comment "], ["|yellow", "|red"]] as const) {
+    const edited = text.replace(from, to);
+    expect(edited).not.toBe(text);
+    v.put("a.md", edited);
+    await expect(store.remove(BOOK, shown), to).rejects.toThrow("it has changed in the note meanwhile");
+    expect(v.disk.get("a.md")).toBe(edited);
+  }
+  v.put("a.md", text);
+  await store.remove(BOOK, shown);
+  expect(await ids()).toEqual([]);
+});
+
+it("doesn't remove a highlight that changes right before writing, or in an editor that hasn't saved yet", async () => {
+  const edit = (text: string) => text.replace("Quote ONE\n", "Quote ONE\n> My comment\n");
+  v.put("a.md", noteWith(BOOK, "one"));
+  const { process } = v.app.vault;
+  v.app.vault.process = (file: any, change: any) => { v.disk.set("a.md", edit(v.disk.get("a.md")!)); return process(file, change); };
+  await expect(store.remove(BOOK, make("one"))).rejects.toThrow("it has changed");
+  expect(v.disk.get("a.md")).toBe(edit(noteWith(BOOK, "one")));
+
+  v.app.vault.process = process;
+  v.put("a.md", noteWith(BOOK, "one"));
+  const view = open("a.md");
+  view.text = edit(view.text);
+  await expect(store.remove(BOOK, make("one"))).rejects.toThrow("it has changed");
+  expect(v.disk.get("a.md")).toBe(noteWith(BOOK, "one"));
+  expect(view.text).toContain("My comment");
 });
 
 it("removes nothing below a code block, also one that was only just typed", async () => {
   const text = noteWith(BOOK, "one");
   v.put("a.md", text.replace("\n>", "\n```\ncode\n```\n\n>"));
   const before = v.disk.get("a.md");
-  await expect(store.remove(BOOK, "one")).rejects.toThrow("the note has a code block above this highlight");
+  await expect(store.remove(BOOK, make("one"))).rejects.toThrow("the note has a code block above this highlight");
   expect(v.disk.get("a.md")).toBe(before);
   v.put("a.md", text);
   open("a.md").text = before!;
-  await expect(store.remove(BOOK, "one")).rejects.toThrow("the note has a code block above this highlight");
+  await expect(store.remove(BOOK, make("one"))).rejects.toThrow("the note has a code block above this highlight");
   expect(v.disk.get("a.md")).toBe(text);
 });
 
 it("says so when a damaged entry can't be removed", async () => {
   await store.add(BOOK, make("one"));
   v.put("Book notes/A Book.md", v.disk.get("Book notes/A Book.md")!.replace('"pos":', '"pos"'));
-  await expect(store.remove(BOOK, "one")).rejects.toThrow("damaged");
+  await expect(store.remove(BOOK, make("one"))).rejects.toThrow("damaged");
   expect((await store.load(BOOK)).problems).toEqual([expect.stringMatching(/^Book notes\/A Book\.md, line \d+: the data/)]);
 });
 
@@ -793,7 +830,7 @@ describe("an open editor", () => {
     expect(await ids()).toEqual(["one", "two"]);
     for (const editor of [view, same]) expect(editor).toMatchObject({ text: v.disk.get(path), merged: 0 });
     view.text += "Again";
-    await store.remove(BOOK, "two");
+    await store.remove(BOOK, make("two"));
     expect(v.disk.get(path)).toMatch(/\nTyped\n[^]*Again$/);
     expect(view.save).not.toHaveBeenCalled();
   });

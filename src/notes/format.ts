@@ -1,8 +1,8 @@
 // The text of a book's note: reading its highlights, adding one and removing one. Pure functions.
 //
 // Everything works on whole lines, and only ever adds or takes out lines. Whatever isn't part of the
-// entry in question stays as it is, byte for byte. Reading is lenient about what was edited by hand, but
-// removing takes out only what is exactly as the plugin wrote it. docs/design.md has the rules.
+// entry in question stays as it is, byte for byte. Reading is lenient about what was edited by hand, and
+// removing takes out only an entry that still reads as the owner saw it. docs/design.md has the rules.
 
 import type { BookRef, Color, Highlight } from "../contract";
 
@@ -64,6 +64,8 @@ interface Heading { line: number; level: number; text: string }
 interface FoundEntry extends Entry {
   /** The first line of the callout. */
   start: number;
+  /** The line below its last one. */
+  end: number;
   /** The link's line. */
   link: number;
   /** The JSON's line. */
@@ -242,6 +244,7 @@ function scan(text: string): Note {
     const [, meta, title] = CALLOUT.exec(lines[start]!)!;
     return {
       start,
+      end: last + 1,
       written,
       quote: collapse(unescapeMarkdown(title!)),
       comment: lines.slice(start + 1, last + 1).map(line => line.replace(/^ {0,3}> ?/, "")).join("\n"),
@@ -274,7 +277,7 @@ function scan(text: string): Note {
         : callout ? "the quote of this highlight is empty" : "there is no quote directly above the link of this highlight"]);
       continue;
     }
-    const { start, quote, comment, color } = callout;
+    const { start, end, quote, comment, color } = callout;
     const section = headings.findLast(heading => heading.line < start && heading.level <= 2);
     const title = section?.level === 2 && section.text !== UNPLACED && section.text !== NO_CHAPTER && section.text || null;
     const string = (key: string) => (typeof json[key] === "string" ? json[key] : "");
@@ -296,7 +299,7 @@ function scan(text: string): Note {
     };
     const extra = Object.fromEntries(Object.entries(json).filter(([key]) => !KNOWN.includes(key)));
     data.push({ line: i, id: json.id, broken: false, link, written });
-    entries.push({ highlight, extra, start, link, json: i });
+    entries.push({ highlight, extra, start, end, link, json: i });
   }
 
   // Entries that lost their JSON line, or that ended up where they aren't read.
@@ -368,6 +371,7 @@ export function noteName({ title, path }: BookRef): string {
 
 // ---- Adding
 
+// STAND-IN (Storage): a quote is written as one line, `area` isn't kept, and a new note has no title and author
 function entryLines(sha256: string, highlight: Highlight, extra: Record<string, unknown>, more: object): string[] {
   const { id, quote, comment, color, at, pos, before, after, created, source } = highlight;
   const written = [
@@ -510,12 +514,18 @@ function cutUntouched(raw: string[], from: number, to: number): string[] {
   return [...before, ...after];
 }
 
+/** Whether two highlights read the same in every field, whatever the order of their keys. */
+function readSame(a: Highlight, b: Highlight): boolean {
+  const sorted = (value: unknown): unknown => (value && typeof value === "object"
+    ? Object.entries(value).filter(([, part]) => part !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, part]) => [key, sorted(part)]) : value);
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+}
+
 /**
- * Removes the entry with this JSON line. Callout and link go too if they are directly above and still exactly
- * what the plugin wrote. Otherwise someone edited them: then only the link goes, if that is still what it wrote.
+ * Removes an entry: its callout, also if it was edited, its JSON, and its link if that is still what the plugin wrote.
  * Only an entry that nobody touched, its JSON included, takes an empty line along. From any other, nothing goes but its own lines.
  */
-function removeEntry(mark: string, { raw, lines, entries }: Note, { line: json, link, written }: DataLine, generated: string): string {
+function removeEntry(mark: string, { raw, lines, entries }: Note, { start: callout, end, json }: FoundEntry, { link, written }: DataLine, generated: string): string {
   const [, indent = "", , behind = ""] = DATA.exec(lines[json]!)!;
   const rest = indent + behind; // the owner's, byte for byte, even if it is only a space
   const own = link !== null && lines[link] === generated ? link : null;
@@ -528,6 +538,7 @@ function removeEntry(mark: string, { raw, lines, entries }: Note, { line: json, 
   if (start !== null && isUntouched(lines[json]!)) result = cutUntouched(raw, start, json + 1);
   else {
     result[json] = rest && rest + raw[json]!.slice(lines[json]!.length);
+    result.fill("", callout, end);
     if (start !== null) result.fill("", start, json);
     else if (own !== null) result[own] = "";
   }
@@ -542,12 +553,16 @@ function removeEntry(mark: string, { raw, lines, entries }: Note, { line: json, 
 /**
  * Removes a highlight, and gives back the text as it is if its id is nowhere in it. Never removes a heading.
  * Null if the id is still there without the entry: in a copy, in whatever state, or in a link.
+ * Throws if the entry doesn't read as it was `shown`: the owner chose to delete that, and not what it says now.
  */
-export function removeHighlight(text: string, sha256: string, id: string): string | null {
+export function removeHighlight(text: string, sha256: string, shown: Highlight): string | null {
+  const { id } = shown;
   if (!text.includes(id)) return text;
   const note = scan(text);
-  const entry = note.data.find(data => data.id === id && !data.broken);
+  const entry = note.entries.find(({ highlight }) => highlight.id === id);
   if (!entry) throw new Error("its entry in the note is damaged, so remove it there by hand");
-  const left = removeEntry(markOf(text), note, entry, linkLine(sha256, id));
-  return left.includes(id) ? null : left;
+  const left = removeEntry(markOf(text), note, entry, note.data.find(({ line }) => line === entry.json)!, linkLine(sha256, id));
+  if (left.includes(id)) return null;
+  if (!readSame(entry.highlight, shown)) throw new Error("it has changed in the note meanwhile. Look at it again first");
+  return left;
 }

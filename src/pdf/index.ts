@@ -3,7 +3,10 @@
 // Only pages near the screen, and those that hold the selection, are in the document. Every page keeps its
 // place in the scroll. Positions count in the text of the file, so they don't depend on any of this.
 import { findQuote, indexText, sameText, type TextIndex } from "../anchor";
-import type { Anchor, BookView, Capture, CreateView, Highlight, Placement } from "../contract";
+import type {
+  Anchor, Appearance, BookFile, BookInfo, BookView, Capture, CreateView, Highlight, OpenBookFile, OpenedBook, Place as ReadingPlace, Placement, Point, SearchHit,
+} from "../contract";
+import { notBuilt } from "../shared";
 import { createHighlightLayer, logError, type HighlightLayer } from "../ui";
 import { createMeasure, printedWidths } from "./fonts";
 import { layoutPage, whereIs, type PageContent } from "./layout";
@@ -53,6 +56,7 @@ interface Book { index: TextIndex; starts: number[]; texts: (string | undefined)
 interface Span { start: Place; end: Place }
 interface Shown extends Span { highlight: Highlight }
 
+const limited = (zoom: number) => Math.min(Math.max(zoom, 0.25), 8);
 const compare = (a: Place, b: Place) => a.page - b.page || a.char - b.char;
 
 /** Why a file can't be opened. The shell writes "This book couldn't be opened: " before it. */
@@ -65,8 +69,44 @@ function readable(error: any): Error {
   return new Error(reasons[error?.name] ?? `The PDF can't be read (${error?.message || error || "unknown reason"}).`, { cause: error });
 }
 
+/** Has PDF.js open a file. The bytes go to its worker, so that nothing is left here and there is only ever one copy. */
+function load(pdfjs: any, doc: Document, data: ArrayBuffer): any {
+  const local = (folder: string) => new URL(`/lib/pdfjs/${folder}/`, doc.baseURI).href;
+  return pdfjs.getDocument({
+    data: new Uint8Array(data),
+    cMapUrl: local("cmaps"), cMapPacked: true, standardFontDataUrl: local("standard_fonts"),
+    wasmUrl: local("wasm"), iccUrl: local("iccs"),
+    fontExtraProperties: true, // the widths of the characters
+    isEvalSupported: false, enableXfa: false, verbosity: 0, ownerDocument: doc,
+  });
+}
+
+async function readInfo(pdf: any): Promise<BookInfo> {
+  const info = (await pdf.getMetadata().catch(() => null))?.info;
+  const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  return { title: text(info?.Title), author: text(info?.Author), language: text(info?.Language) };
+}
+
 // PDF.js has types only in pdfjs-dist, and Obsidian's copy is another version. Hence `any`.
 export const createPdfView = (pdfjs: any): CreateView => container => new PdfView(pdfjs, container);
+
+export const openPdfFile = (pdfjs: any): OpenBookFile => async (data): Promise<BookFile> => {
+  const task = load(pdfjs, document, data);
+  const destroy = () => { void task.destroy().catch(() => {}); };
+  try {
+    const pdf = await task.promise;
+    return {
+      info: () => readInfo(pdf),
+      cover: async () => null, // STAND-IN (PDF)
+      place: async () => { throw notBuilt("Placing highlights in a closed PDF"); }, // STAND-IN (PDF)
+      pointAt: async () => null, // STAND-IN (PDF)
+      destroy,
+    };
+  } catch (error) {
+    destroy();
+    throw readable(error);
+  }
+};
 
 class PdfView implements BookView {
   private readonly pdfjs: any;
@@ -96,7 +136,7 @@ class PdfView implements BookView {
   private wide = 0;
   private tall = 0;
   /** The place kept when anything changes size, as parts of a page. */
-  private place = { page: 1, x: 0.5, y: 0 };
+  private kept = { page: 1, x: 0.5, y: 0 };
   /** Where a link leads, until its page is loaded or the reader scrolls. */
   private target: Place | null = null;
   /** Where the scroll was when the place was noted. */
@@ -129,30 +169,23 @@ class PdfView implements BookView {
       density: () => this.scroller.ownerDocument.defaultView?.devicePixelRatio || 1,
       onDone: (target, error) => this.onDrawn(target as Slot, error),
     });
-    this.scroller.addEventListener("scroll", this.onScroll, { passive: true });
+    this.scroller.addEventListener("scroll", this.scrolled, { passive: true });
     this.scroller.addEventListener("copy", this.onCopy);
     this.resized = new ResizeObserver(() => this.onResize());
     this.resized.observe(this.scroller);
     this.bind();
   }
 
-  async open(data: ArrayBuffer): Promise<{ title: string; author?: string }> {
-    const local = (folder: string) => new URL(`/lib/pdfjs/${folder}/`, this.doc.baseURI).href;
-    let info: any;
+  async open(data: ArrayBuffer, appearance: Appearance): Promise<OpenedBook> {
+    let info: BookInfo;
+    this.zoom = limited(appearance.zoom);
     let first: Loaded | null;
     try {
       if (this.destroyed) throw new Error("closed");
-      // PDF.js hands the bytes over to its worker. Nothing is left here, so there is only ever one copy.
-      this.task = this.pdfjs.getDocument({
-        data: new Uint8Array(data),
-        cMapUrl: local("cmaps"), cMapPacked: true, standardFontDataUrl: local("standard_fonts"),
-        wasmUrl: local("wasm"), iccUrl: local("iccs"),
-        fontExtraProperties: true, // the widths of the characters
-        isEvalSupported: false, enableXfa: false, verbosity: 0, ownerDocument: this.doc,
-      });
+      this.task = load(this.pdfjs, this.doc, data);
       const pdf = await this.task.promise;
       if (!pdf.numPages) throw new Error("it has no pages");
-      info = (await pdf.getMetadata().catch(() => null))?.info;
+      info = await readInfo(pdf);
       if (this.destroyed) throw new Error("closed");
       this.pdf = pdf;
       this.count = pdf.numPages;
@@ -170,8 +203,7 @@ class PdfView implements BookView {
     // A hidden tab draws nothing, and its highlights still have to be found.
     setTimeout(this.firstDrawn, 3000);
     void this.started.then(() => this.readAll()).catch(() => {});
-    const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-    return { title: text(info?.Title), ...(text(info?.Author) && { author: text(info?.Author) }) };
+    return { ...info, toc: [] }; // STAND-IN (PDF): the table of contents
   }
 
   destroy() {
@@ -182,7 +214,7 @@ class PdfView implements BookView {
     clearTimeout(this.settling);
     clearTimeout(this.resting);
     this.resized.disconnect();
-    this.scroller.removeEventListener("scroll", this.onScroll);
+    this.scroller.removeEventListener("scroll", this.scrolled);
     this.unbind();
     this.painter.destroy();
     this.slots.clear();
@@ -217,7 +249,7 @@ class PdfView implements BookView {
     for (const slot of this.slots.values()) this.fit(slot);
     for (const frame of this.failed.values()) this.fitFrame(frame);
     this.restore();
-    if (first && !this.place.y) {
+    if (first && !this.kept.y) {
       this.seen.top = -1;
       this.remember();
     }
@@ -280,7 +312,7 @@ class PdfView implements BookView {
     this.target = null;
     const y = scrollTop + clientHeight * EYE;
     const page = this.pageAt(y);
-    this.place = {
+    this.kept = {
       page,
       x: (scrollLeft + clientWidth / 2 - this.leftOf()) / this.widthOf(),
       y: (y - this.tops[page - 1]! - MARGIN) / this.heightOf(page),
@@ -288,7 +320,7 @@ class PdfView implements BookView {
   }
 
   private restore() {
-    const { page, x, y } = this.place;
+    const { page, x, y } = this.kept;
     const { clientHeight, clientWidth } = this.scroller;
     this.scroller.scrollTop = this.tops[page - 1]! + MARGIN + y * this.heightOf(page) - clientHeight * EYE;
     this.scroller.scrollLeft = this.leftOf() + x * this.widthOf() - clientWidth / 2;
@@ -296,7 +328,7 @@ class PdfView implements BookView {
     this.seen = { top: this.scroller.scrollTop, left: this.scroller.scrollLeft };
   }
 
-  private readonly onScroll = () => {
+  private readonly scrolled = () => {
     this.remember();
     this.later();
   };
@@ -310,7 +342,7 @@ class PdfView implements BookView {
     const now = seen && this.selectionStart()?.[1];
     // Turning a phone can push the text that is being selected off the screen. Then that is the reading place.
     if (now && (now.y < this.seen.top || now.y > this.seen.top + this.tall)) {
-      this.place = { page: page!, x: now.across, y: now.down };
+      this.kept = { page: page!, x: now.across, y: now.down };
       this.restore();
     }
     this.update();
@@ -596,7 +628,7 @@ class PdfView implements BookView {
     return false;
   }
 
-  private async search(highlight: Highlight): Promise<Span | null> {
+  private async find(highlight: Highlight): Promise<Span | null> {
     const book = await this.readAll();
     if (this.uncertain(highlight, book)) return null;
     const { index, starts, texts } = book;
@@ -616,6 +648,7 @@ class PdfView implements BookView {
     return { start: place(found.start), end: { page: last.page, char: last.char + 1 } };
   }
 
+  // STAND-IN (PDF): areas aren't known, and so not placed
   async setHighlights(highlights: readonly Highlight[]): Promise<Placement[]> {
     const turn = ++this.turn;
     if (this.pages.includes(null)) this.book = null; // tries those pages again
@@ -647,7 +680,7 @@ class PdfView implements BookView {
     show();
     for (const i of lost) {
       const highlight = highlights[i]!;
-      const span = await this.search(highlight);
+      const span = await this.find(highlight);
       if (span) {
         const at = { start: toPoint(span.start), end: toPoint(span.end) };
         placements[i] = { id: highlight.id, state: "moved", at, pos: this.posOf(span.start) };
@@ -770,6 +803,7 @@ class PdfView implements BookView {
     return compare(from, to) < 0 ? { start: from, end: to } : null;
   }
 
+  // STAND-IN (PDF): the quote is one line, without its line breaks
   capture(): Capture | null {
     const span = this.selection();
     if (!span) return null;
@@ -793,20 +827,32 @@ class PdfView implements BookView {
     return () => { this.listeners.delete(listener); };
   }
 
-  async setScale(scale: number) {
+  async setAppearance({ zoom }: Appearance) { // STAND-IN (PDF): all but the zoom
     this.remember();
-    this.zoom = Math.min(Math.max(scale, 0.25), 8);
+    this.zoom = limited(zoom);
     this.arrange();
     this.update();
   }
 
-  async goTo(at: Anchor) {
-    const start = fromPoint(at.start);
+  // STAND-IN (PDF): from here to `adjust`, nothing happens and nothing is ever told. `pickArea` and `onZoom` are missing.
+
+  place(): ReadingPlace | null { return null; }
+  onScroll(): () => void { return () => {}; }
+  onPlace(): () => void { return () => {}; }
+  onTap(): () => void { return () => {}; }
+  onJump(): () => void { return () => {}; }
+  search(): AsyncIterable<SearchHit> { throw notBuilt("Searching a PDF"); }
+  mark() {}
+  adjust(): { stop(): void } { throw notBuilt("Adjusting a highlight in a PDF"); }
+
+  async goTo(target: Anchor | Point | number) {
+    if (typeof target === "number") throw notBuilt("Going to a part of a PDF"); // STAND-IN (PDF)
+    const start = fromPoint(typeof target === "string" ? target : target.start);
     if (!start || start.page > this.count) throw new Error("This place isn't in the book.");
     const slot = this.slots.get(start.page);
     if (slot) return this.reach(slot, start);
     this.target = start;
-    this.place = { page: start.page, x: 0.5, y: 0.4 }; // where the message is if the page can't be loaded
+    this.kept = { page: start.page, x: 0.5, y: 0.4 }; // where the message is if the page can't be loaded
     this.restore();
     this.update();
     await this.load(start.page); // usually the update has begun it
@@ -817,7 +863,7 @@ class PdfView implements BookView {
     const { width, height, transform } = proxy.getViewport({ scale: 1 });
     const found = whereIs(content, transform, char);
     this.target = null;
-    this.place = { page, x: found ? found.x / width : 0.5, y: found ? found.y / height : 0 };
+    this.kept = { page, x: found ? found.x / width : 0.5, y: found ? found.y / height : 0 };
     this.restore();
     this.update();
   }

@@ -2,13 +2,14 @@
 // The shell around a made-up view and store.
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BookRef, BookView, Capture, Highlight, HighlightStore, Placement } from "../src/contract";
-import { sha256Hex } from "../src/shell/hash";
-import { newHighlight, newId } from "../src/shell/highlight";
-import { Reader, type ReaderOptions } from "../src/shell/reader";
+import type { BookRef, BookView, Capture, Highlight, HighlightStore, OpenedBook, Placement } from "../src/contract";
+import { DEFAULT_APPEARANCE, newHighlight, newId, sha256Hex } from "../src/shared";
+import { type Added, Reader, type ReaderOptions } from "../src/shell/reader";
+import { FakeBookView, FakeHighlightStore } from "./fakes";
 
 const CAPTURE: Capture = { quote: "some words", before: "a", after: "b", chapter: "One", at: { start: "1", end: "9" }, pos: 0.25 };
 const DATA = new TextEncoder().encode("a book").buffer;
+const opened = (title: string): OpenedBook => ({ title, author: " Its Author ", language: "", toc: [] });
 const HASH = createHash("sha256").update("a book").digest("hex");
 
 function setup(options: Partial<ReaderOptions> = {}) {
@@ -17,33 +18,33 @@ function setup(options: Partial<ReaderOptions> = {}) {
   let changed: () => void = () => {};
   const unsubscribe = vi.fn();
   const place = (highlight: Highlight): Placement => ({ id: highlight.id, state: "exact" });
-  const view = {
-    open: vi.fn<BookView["open"]>(async () => ({ title: "The Title" })),
+  const view = Object.assign(new FakeBookView(), {
+    open: vi.fn<BookView["open"]>(async () => opened("The Title")),
     setHighlights: vi.fn<BookView["setHighlights"]>(async highlights => highlights.map(place)),
     capture: vi.fn<BookView["capture"]>(() => null),
     clearSelection: vi.fn(() => select(null)),
     onSelection: vi.fn<BookView["onSelection"]>(listener => { select = listener; return unsubscribe; }),
-    setScale: vi.fn<BookView["setScale"]>(async () => {}),
+    setAppearance: vi.fn<BookView["setAppearance"]>(async () => {}),
     goTo: vi.fn<BookView["goTo"]>(async () => {}),
     destroy: vi.fn<BookView["destroy"]>(),
-  };
-  const store = {
+  });
+  const store = Object.assign(new FakeHighlightStore(), {
     load: vi.fn<HighlightStore["load"]>(async () => ({ highlights: [...saved], problems: [] as string[] })),
     add: vi.fn<HighlightStore["add"]>(async (_book, highlight) => { saved = [...saved, highlight]; changed(); }),
-    remove: vi.fn<HighlightStore["remove"]>(async (_book, id) => { saved = saved.filter(h => h.id !== id); changed(); }),
+    remove: vi.fn<HighlightStore["remove"]>(async (_book, { id }) => { saved = saved.filter(h => h.id !== id); changed(); }),
     searched: vi.fn<HighlightStore["searched"]>(async () => {}),
     onChange: vi.fn<HighlightStore["onChange"]>((_book: BookRef, listener) => { changed = listener; return unsubscribe; }),
-  };
+  });
   const notify = vi.fn<(message: string) => void>();
-  const ids: string[] = [];
+  const added: Added[] = [];
   const root = document.body.appendChild(document.createElement("div"));
   const reader = new Reader({
     root, path: "Books/a.epub", name: "a", store, notify, read: async () => DATA.slice(0),
-    createView: () => () => view, added: () => ids, ...options,
+    createView: () => () => view, added: () => added, ...options,
   });
   const button = root.querySelector<HTMLButtonElement>(".ver-highlight")!;
   return {
-    root, reader, view, store, notify, ids, button, unsubscribe,
+    root, reader, view, store, notify, added, button, unsubscribe,
     select: (capture: Capture | null) => select(capture),
     changeOutside: (highlights: Highlight[]) => { saved = highlights; changed(); },
     message: () => root.querySelector(".ver-message")!.textContent,
@@ -63,15 +64,15 @@ afterEach(() => {
 describe("opening", () => {
   it("hashes the file before the view gets it, and loads the highlights", async () => {
     const s = setup();
-    s.view.open.mockImplementation(async data => { structuredClone(data, { transfer: [data] }); return { title: " The Title " }; });
+    s.view.open.mockImplementation(async data => { structuredClone(data, { transfer: [data] }); return opened(" The Title "); });
     await s.reader.open();
-    expect(s.store.load).toHaveBeenCalledWith({ path: "Books/a.epub", sha256: HASH, title: "The Title" });
+    expect(s.store.load).toHaveBeenCalledWith({ path: "Books/a.epub", sha256: HASH, title: "The Title", author: "Its Author" });
     expect(s.message()).toBe("");
   });
 
   it("uses the file's name if the book has no title", async () => {
     const s = setup();
-    s.view.open.mockResolvedValue({ title: "  " });
+    s.view.open.mockResolvedValue(opened("  "));
     await s.reader.open();
     expect(s.reader.book?.title).toBe("a");
   });
@@ -88,13 +89,13 @@ describe("opening", () => {
 
   it("knows the new path of a book that was renamed meanwhile", async () => {
     const s = setup();
-    let finish = (_: { title: string }) => {};
+    let finish = (_: OpenedBook) => {};
     s.view.open.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     const opening = s.reader.open();
     s.reader.moved("Books/b.epub");
     await vi.waitFor(() => expect(s.view.open).toHaveBeenCalled());
     s.reader.moved("Books/c.epub");
-    finish({ title: "" });
+    finish(opened(""));
     await opening;
     s.select(CAPTURE);
     s.button.click();
@@ -116,12 +117,12 @@ describe("opening", () => {
 
   it("stops quietly when closed meanwhile", async () => {
     const s = setup();
-    let finish = (_: { title: string }) => {};
+    let finish = (_: OpenedBook) => {};
     s.view.open.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     const opening = s.reader.open();
     await vi.waitFor(() => expect(s.view.open).toHaveBeenCalled());
     s.reader.destroy();
-    finish({ title: "" });
+    finish(opened(""));
     await opening;
     expect(s.view.destroy).toHaveBeenCalledOnce();
     expect(s.unsubscribe).toHaveBeenCalledOnce();
@@ -324,16 +325,16 @@ describe("the highlights", () => {
   });
 
   it("are all removed when the command is given again before the first is gone", async () => {
-    const { reader, select, button, store, ids } = setup();
+    const { reader, select, button, store, added } = setup();
     await reader.open();
     for (let i = 0; i < 2; i++) {
       select(CAPTURE);
       button.click();
       await settle();
     }
-    expect(ids).toHaveLength(2);
+    expect(added).toHaveLength(2);
     await Promise.all([reader.removeLast(), reader.removeLast(), reader.removeLast()]);
-    expect(new Set(store.remove.mock.calls.map(([, id]) => id)).size).toBe(2);
+    expect(new Set(store.remove.mock.calls.map(([, { id }]) => id)).size).toBe(2);
     expect(reader.canRemoveLast()).toBe(false);
   });
 
@@ -351,12 +352,98 @@ describe("the highlights", () => {
     await s.reader.removeLast();
     expect(s.message()).toContain("couldn't be removed: locked");
     await s.reader.removeLast();
-    expect(s.store.remove).toHaveBeenLastCalledWith(expect.anything(), second);
+    expect(s.store.remove).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ id: second }));
     expect(s.shown()).toEqual([first]);
     await s.reader.removeLast();
     expect(s.shown()).toEqual([]);
     expect(s.reader.canRemoveLast()).toBe(false);
   });
+});
+
+it("removes a highlight that the screen doesn't have, and says so if it can't be looked for", async () => {
+  const s = setup();
+  const hidden = newHighlight(CAPTURE);
+  s.added.push({ id: hidden.id, shown: hidden });
+  await s.reader.open();
+  s.store.load.mockResolvedValueOnce({ highlights: [], problems: ["a.md can't be read"] });
+  await s.reader.removeLast();
+  expect(s.message()).toContain("couldn't be removed: a.md can't be read");
+  s.store.load.mockResolvedValueOnce({ highlights: [hidden], problems: [] });
+  await s.reader.removeLast();
+  expect(s.store.remove).toHaveBeenLastCalledWith(expect.anything(), hidden);
+  expect(s.reader.canRemoveLast()).toBe(false);
+});
+
+describe("removing the highlight added last", () => {
+  const add = async (s: ReturnType<typeof setup>, quote: string) => {
+    s.select({ ...CAPTURE, quote });
+    s.button.click();
+    await settle();
+  };
+
+  it.each([true, false])("refuses if a character of it is another one by now (on screen: %s)", async onScreen => {
+    const s = setup();
+    await s.reader.open();
+    await add(s, "It is nowhere.");
+    const shown = s.added[0]!.shown!;
+    expect(shown.quote).toBe("It is nowhere.");
+    for (const change of [
+      { quote: "It is now here." }, { quote: "It is  nowhere." }, { quote: "It is\nnowhere." }, { quote: "It is no\u00adwhere." }, { quote: "Mine" },
+      { comment: "From the phone" }, { comment: " " }, { color: "red" },
+    ] satisfies Partial<Highlight>[]) {
+      const now = { ...shown, ...change };
+      s.changeOutside(onScreen ? [now] : []);
+      await settle();
+      if (!onScreen) s.store.load.mockResolvedValueOnce({ highlights: [now], problems: [] });
+      await s.reader.removeLast();
+      expect(s.message(), JSON.stringify(change)).toContain("couldn't be removed: it was changed in the note since it was added. Delete it there by hand");
+      expect(s.store.remove).not.toHaveBeenCalled();
+      expect(s.reader.canRemoveLast()).toBe(true);
+    }
+  });
+
+  it("hands over what the store returned first, whatever it made of the highlight", async () => {
+    const s = setup();
+    await s.reader.open();
+    const save = s.store.add.getMockImplementation()!;
+    s.store.add.mockImplementationOnce((book, highlight) => save(book, { ...highlight, quote: "On one line" }));
+    await add(s, "On one\nline");
+    const shown = s.added[0]!.shown!;
+    expect(shown.quote).toBe("On one line");
+    s.changeOutside([{ ...shown, pos: 0.9 }]); // for the store to compare
+    await settle();
+    await s.reader.removeLast();
+    expect(s.store.remove).toHaveBeenLastCalledWith(expect.anything(), shown);
+    expect(s.reader.canRemoveLast()).toBe(false);
+  });
+
+  it.each(["fails", "doesn't have it"])("refuses if it isn't known how it looked, as the first load after adding %s", async what => {
+    const s = setup();
+    await s.reader.open();
+    if (what === "fails") s.store.load.mockRejectedValueOnce(new Error("locked"));
+    else s.store.load.mockResolvedValueOnce({ highlights: [], problems: [] });
+    await add(s, "Quote");
+    expect(s.shown()).toEqual([s.added[0]!.id]); // it is saved, and shown
+    expect(s.message()).toBe("");
+    await s.reader.removeLast();
+    expect(s.message()).toContain("it isn't known how it looked when it was added");
+    expect(s.store.remove).not.toHaveBeenCalled();
+    // Once it was deleted by hand, there is nothing left to remove.
+    s.changeOutside([]);
+    await settle();
+    await s.reader.removeLast();
+    expect(s.store.remove).not.toHaveBeenCalled();
+    expect(s.reader.canRemoveLast()).toBe(false);
+  });
+});
+
+it("goes to a part of the book once it is open, and says so if it can't", async () => {
+  const s = setup();
+  await s.reader.goToPos(0.4);
+  expect(s.view.goTo).toHaveBeenLastCalledWith(0.4);
+  s.view.goTo.mockRejectedValueOnce(new Error("not there"));
+  await s.reader.goToPos(0.5);
+  expect(s.message()).toContain("not there");
 });
 
 describe("a link to a highlight", () => {
@@ -423,11 +510,11 @@ it("changes the scale in steps, within limits", async () => {
   await s.reader.open();
   const [smaller, larger] = s.root.querySelectorAll<HTMLButtonElement>(".ver-scale");
   larger!.click();
-  expect(s.view.setScale).toHaveBeenLastCalledWith(1.15);
+  expect(s.view.setAppearance).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, fontSize: 1.15, zoom: 1.15 });
   smaller!.click();
-  expect(s.view.setScale).toHaveBeenLastCalledWith(1);
+  expect(s.view.setAppearance).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, fontSize: 1, zoom: 1 });
   for (let i = 0; i < 20; i++) smaller!.click();
-  expect(s.view.setScale).toHaveBeenLastCalledWith(0.5);
+  expect(s.view.setAppearance).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, fontSize: 0.5, zoom: 0.5 });
 });
 
 describe("hashes and ids", () => {

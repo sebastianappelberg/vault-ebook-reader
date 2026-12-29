@@ -1,9 +1,11 @@
 // One open book: the view, its toolbar and its highlights. Knows nothing of Obsidian, for tests.
 
-import type { Anchor, BookRef, BookView, Capture, CreateView, Highlight, HighlightStore, Placement } from "../contract";
+import type { Anchor, Appearance, BookRef, BookView, Capture, CreateView, Highlight, HighlightStore, Placement } from "../contract";
+import { DEFAULT_APPEARANCE, newHighlight, sha256Hex } from "../shared";
 import { isolateTouch, logError } from "../ui";
-import { sha256Hex } from "./hash";
-import { newHighlight } from "./highlight";
+
+/** A highlight that was added, and how the store returned it right after that. Null if it didn't. */
+export interface Added { id: string; shown: Highlight | null }
 
 export interface ReaderOptions {
   root: HTMLElement;
@@ -15,8 +17,8 @@ export interface ReaderOptions {
   createView(): CreateView | Promise<CreateView>;
   /** Tells the owner something that needs attention, over whatever is on screen. */
   notify(message: string): void;
-  /** The ids added since the plugin started, for the command that removes the last one. */
-  added(sha256: string): string[];
+  /** The highlights added since the plugin started, for the command that removes the last one. */
+  added(sha256: string): Added[];
 }
 
 const SCALES = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3];
@@ -115,11 +117,11 @@ export class Reader {
       if (this.destroyed) return;
       this.view = create(this.container);
       this.undo.push(this.view.onSelection(capture => this.onSelection(capture)));
-      const { title } = await this.view.open(data);
+      const { title, author } = await this.view.open(data, this.appearance());
       if (this.destroyed) return;
       this.opening = performance.now() - started;
       // The path as it is now: the file may have been renamed since.
-      this.book = { path: this.options.path, sha256, title: title.trim() || name };
+      this.book = { path: this.options.path, sha256, title: title.trim() || name, author: author.trim() };
     } catch (error) {
       if (this.destroyed) return;
       this.view?.destroy();
@@ -227,7 +229,10 @@ export class Reader {
     // The first highlight of a book waits until all notes have been searched, which can take long in a large vault.
     const slow = setTimeout(() => this.say("Saving…"), SLOW);
     try {
-      await this.inTurn(() => this.options.store.add(this.book ?? book, highlight)).finally(() => clearTimeout(slow));
+      await this.inTurn(async () => {
+        await this.options.store.add(this.book ?? book, highlight);
+        await this.remember(this.book ?? book, highlight.id);
+      }).finally(() => clearTimeout(slow));
     } catch (error) {
       this.saving = false;
       this.unsaved = this.capture === capture;
@@ -235,7 +240,6 @@ export class Reader {
       this.fail("The highlight was NOT saved", error);
       return;
     }
-    this.options.added(book.sha256).push(highlight.id);
     this.saving = false;
     if (this.destroyed) return;
     if (this.capture === capture) { // not if something else was selected meanwhile
@@ -250,6 +254,18 @@ export class Reader {
     await this.reload();
   }
 
+  /** Notes a highlight just added, for `removeLast`. Never fails, as the highlight is saved. */
+  private async remember(book: BookRef, id: string): Promise<void> {
+    const added: Added = { id, shown: null };
+    this.options.added(book.sha256).push(added);
+    try {
+      const { highlights } = await this.options.store.load(book);
+      added.shown = highlights.find(highlight => highlight.id === id) ?? null;
+    } catch (error) {
+      logError("an added highlight can't be read back", error);
+    }
+  }
+
   canRemoveLast(): boolean {
     return !!this.book && this.options.added(this.book.sha256).length > 0;
   }
@@ -262,10 +278,11 @@ export class Reader {
       // Which one is the last is known only once those before it are gone.
       await this.inTurn(async () => {
         const added = this.options.added(book.sha256);
-        const id = added.at(-1);
-        if (id === undefined) return;
-        await this.options.store.remove(this.book ?? book, id);
-        if (added.includes(id)) added.splice(added.indexOf(id), 1);
+        const last = added.at(-1);
+        if (!last) return;
+        const shown = await this.asAdded(this.book ?? book, last);
+        if (shown) await this.options.store.remove(this.book ?? book, shown);
+        if (added.includes(last)) added.splice(added.indexOf(last), 1);
       });
     } catch (error) {
       this.fail("The highlight couldn't be removed", error);
@@ -273,6 +290,28 @@ export class Reader {
     }
     this.error = "";
     await this.reload();
+  }
+
+  /**
+   * The highlight that was added, as it looked then, or undefined if it is gone. Fails if the notes say anything else
+   * by now, or if it isn't known how it looked: the owner can't have meant to delete what no screen of ours has shown.
+   */
+  private async asAdded(book: BookRef, { id, shown }: Added): Promise<Highlight | undefined> {
+    const isIt = (highlight: Highlight) => highlight.id === id;
+    let now = this.highlights.find(isIt);
+    if (!now) {
+      const { store } = this.options;
+      await store.searched();
+      const { highlights, problems } = await store.load(book);
+      now = highlights.find(isIt);
+      if (!now && problems[0]) throw new Error(problems[0]); // it may be in what can't be read
+    }
+    if (!now) return undefined;
+    if (!shown) throw new Error("it isn't known how it looked when it was added. Delete it in the note by hand");
+    if (now.quote !== shown.quote || now.comment !== shown.comment || now.color !== shown.color) {
+      throw new Error("it was changed in the note since it was added. Delete it there by hand");
+    }
+    return shown;
   }
 
   private placeOf(id: string): Anchor | null {
@@ -312,12 +351,29 @@ export class Reader {
     }
   }
 
+  /** Goes to a part of the book, from 0 to 1, once it is open. */
+  async goToPos(pos: number): Promise<void> {
+    await this.open();
+    if (!this.view || this.destroyed) return; // the reason is on screen
+    try {
+      await this.view.goTo(pos);
+    } catch (error) {
+      if (!this.destroyed) this.fail("The place couldn't be opened", error);
+    }
+  }
+
+  // STAND-IN (Reader): all but the size
+  private appearance(): Appearance {
+    const size = SCALES[this.scale]!;
+    return { ...DEFAULT_APPEARANCE, fontSize: size, zoom: size };
+  }
+
   private async changeScale(step: number) {
     const next = Math.min(Math.max(this.scale + step, 0), SCALES.length - 1);
     if (!this.view || next === this.scale) return;
     this.scale = next;
     try {
-      await this.view.setScale(SCALES[next]!);
+      await this.view.setAppearance(this.appearance());
     } catch (error) {
       if (!this.destroyed) this.fail("The size couldn't be changed", error);
     }
