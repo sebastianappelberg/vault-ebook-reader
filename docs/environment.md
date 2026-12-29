@@ -65,7 +65,7 @@ if [ -f package.json ]; then npm test; fi
 
 ## Test before merge
 
-Runs once per delivery, in about a minute with the placeholder views.
+Runs once per delivery, in about eight minutes.
 
 ```sh
 set -e

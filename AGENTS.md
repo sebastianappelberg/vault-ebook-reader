@@ -8,14 +8,14 @@ This repository is public. Commit only generated or public-domain books, and no 
 
 | Part | Source | Its tests |
 |---|---|---|
-| Shell | `src/main.ts`, `src/shell/` | `test/shell.test.ts`, `test/obsidian/shell.e2e.ts` |
+| Shell | `src/main.ts`, `src/shell/` | `test/shell.test.ts`, `test/report.test.ts`, `test/obsidian/shell.e2e.ts`, `test/obsidian/journey.e2e.ts` |
 | Storage | `src/notes/` | `test/notes*.test.ts`, `test/obsidian/notes.e2e.ts` |
 | EPUB | `src/epub/` | `test/epub*.test.ts`, `test/engines/epub.engine.ts`, `test/obsidian/epub.e2e.ts` |
 | PDF | `src/pdf/` | `test/pdf*.test.ts`, `test/engines/pdf.engine.ts`, `test/obsidian/pdf.e2e.ts` |
 | Shared | `src/anchor/`, `src/ui/`, `src/contract.ts` | `test/anchor.test.ts`, `test/ui.test.ts`, `test/engines/ui.engine.ts` |
 
-- `src/notes/store.ts`, `src/epub/index.ts` and `src/pdf/index.ts` are placeholders. Replace what is in them and keep what they export. When the store really saves, take "Highlights are not saved yet" out of `README.md`, `manifest.json` and `package.json`; a test checks that they agree. When a view shows real pages, correct "as plain text" in `README.md`. Once neither view imports `src/placeholder.ts`, delete it. `release.yml` publishes nothing while that file exists, so deleting it is what turns releases on.
-- `test/engines/contract.engine.ts` and `test/obsidian/shell.e2e.ts` don't depend on how a view or the store is built. They must keep passing when a placeholder is replaced.
+- `test/engines/contract.engine.ts`, `test/obsidian/shell.e2e.ts` and `test/obsidian/journey.e2e.ts` don't depend on how a view or the store is built.
+- Merging to `main` publishes a release if the version in `manifest.json` has none yet (`release.yml`). It waits only for the Test workflow, not for the other two, so run those before.
 - Put CSS in a file of your own anywhere in `src/`: `styles.css` is built from all of them (`styles.ts`), and the harness page of the engine tests loads the same. CSS for inside the EPUB's frame has to be a string in TypeScript.
 - All packages are there already. `vendor/foliate-js/` holds foliate-js with type declarations of ours; add to those what you use.
 
@@ -39,6 +39,7 @@ This repository is public. Commit only generated or public-domain books, and no 
 - `lineRects(range, { gap, vertical })` gives one rectangle per line, in the coordinates of the range's window. For PDF text layers use a `gap` of about 1, as they have no text between words. `mergeLines` does the same for rectangles you already have.
 - `createHighlightLayer(parent, { blend })` draws them. `parent` must be positioned and move with the text. Every rectangle carries `data-highlight`, which the tests look for, so both views must draw with it. Use `blend: "multiply"` where the page is always white.
 - `isolateTouch(element)`: the shell has done this for the container already.
+- `logError(where, error)` notes an error for **Copy test report**, and shows it in the console. Use it for every error that is caught. The report must be safe to publish: `where` may only have fixed words and numbers, and an error's message is left out, as it can hold any name. What is kept is its kind, the system's code, places in the code and its `cause`: give that to an error you make from another.
 
 `src/epub/archive.ts`: `openEpub(data)` gives a foliate-js `EPUB`, reading the zip without workers.
 
@@ -47,6 +48,8 @@ PDF.js: `createPdfView` gets the library with its worker set up. Obsidian 1.16.2
 ## Tests
 
 One file per area, so that sessions don't collide.
+
+Wait with `expect.poll` for the very thing the next line needs: chapters and pages load late, and those far from the screen are freed again. How long it waits is set once, in `vitest.engines.config.ts` and `vitest.obsidian.config.ts`.
 
 **Books** (`test/fixtures/books.ts`) lists what the generated books contain: a unique sentence, repeated ones, nested markup, right-to-left text, a hostile chapter, two columns, a rotated page, ligatures and more. `largePdf()` in `generate.ts` gives the path of the 320-page PDF.
 

@@ -4,8 +4,9 @@ import { EPUB, UNIQUE } from "../fixtures/books.ts";
 import { openApp, type App } from "./app.ts";
 
 const LEAF = `app.workspace.getLeavesOfType("vault-ebook-reader")[0]`;
-/** Found through the tab, as it may be in another window. */
-const FRAME = `${LEAF}.view.contentEl.querySelector("iframe").contentDocument`;
+/** Found through the tab, as it may be in another window, and Obsidian has a frame of its own for a moment after a start. */
+const IFRAME = `${LEAF}.view.contentEl.querySelector("iframe")`;
+const FRAME = `${IFRAME}.contentDocument`;
 let app: App;
 afterEach(() => {
   expect(app.errors).toEqual([]);
@@ -49,14 +50,14 @@ it("keeps its place and highlights when the tab moves to another pane and to a w
     pane.parent.insertChild(0, leaf);
     pane.parent.selectTab?.(leaf);`);
   await app.until("the frame to load again", `return !${FRAME}.before && ${FRAME}.querySelector("ver-html")`);
-  await expect.poll(onScreen, { timeout: 10000 }).toBe(true);
+  await expect.poll(onScreen).toBe(true);
   await app.screenshot("epub-moved");
   expect(await app.select(UNIQUE)).toBe(UNIQUE);
 
   await app.run(`${FRAME}.before = true; app.workspace.moveLeafToPopout(${LEAF})`);
   await app.until("the book in the new window", `return ${LEAF}.view.contentEl.ownerDocument !== document
     && !${FRAME}.before && ${FRAME}.querySelector("ver-html")`);
-  await expect.poll(onScreen, { timeout: 10000 }).toBe(true);
+  await expect.poll(onScreen).toBe(true);
   // A selection there still reaches the shell.
   await app.run(`const doc = ${FRAME}, p = doc.querySelector("p"); doc.getSelection().selectAllChildren(p)`);
   await app.until("the Highlight button there", `return ${LEAF}.view.contentEl.querySelector(".ver-highlight:not(.is-hidden)")`);
@@ -73,7 +74,7 @@ it("keeps its place while another tab is in front", async () => {
   await new Promise(resolve => setTimeout(resolve, 500));
   expect(await app.run(`return ${LEAF}.view.contentEl.offsetWidth`)).toBe(0); // hidden
   await app.run(`await app.workspace.revealLeaf(${LEAF})`);
-  await expect.poll(async () => Math.abs(await top() - before), { timeout: 5000 }).toBeLessThan(3);
+  await expect.poll(async () => Math.abs(await top() - before)).toBeLessThan(3);
 });
 
 it("follows Obsidian's theme", async () => {
@@ -89,7 +90,7 @@ it("follows Obsidian's theme", async () => {
     await expect.poll(async () => {
       const [text, page, around, behind] = await colours();
       return text === around && page === behind;
-    }, { timeout: 5000 }).toBe(true);
+    }).toBe(true);
     seen.add((await colours())[1]!);
     await app.screenshot(`epub-${theme}`);
   }
@@ -103,7 +104,7 @@ it("scrolls by touch, opens no sidebar, and highlights although the tap clears t
   await app.openBook("Books/" + EPUB.file, UNIQUE);
   const scrolled = () => app.run<number>(`return ${FRAME}.scrollingElement.scrollTop`);
   const { left, right, top, bottom } = await app.run<Record<"left" | "right" | "top" | "bottom", number>>(`
-    const { left, right, top, bottom } = document.querySelector("iframe").getBoundingClientRect(); return { left, right, top, bottom }`);
+    const { left, right, top, bottom } = ${IFRAME}.getBoundingClientRect(); return { left, right, top, bottom }`);
   const y = (top + bottom) / 2;
   const closed = () => app.run<boolean>(`return app.workspace.leftSplit.collapsed && app.workspace.rightSplit.collapsed`);
   expect(await closed()).toBe(true);
@@ -113,7 +114,7 @@ it("scrolls by touch, opens no sidebar, and highlights although the tap clears t
     expect(await closed()).toBe(true);
   }
   await app.swipe({ x: 200, y: bottom - 100 }, { x: 200, y: top + 100 });
-  await expect.poll(scrolled, { timeout: 5000 }).toBeGreaterThan(100);
+  await expect.poll(scrolled).toBeGreaterThan(100);
   // Pulling down opens the command palette or another quick action elsewhere.
   await app.swipe({ x: 200, y: top + 50 }, { x: 200, y: bottom - 50 });
   await app.swipe({ x: 200, y: top + 50 }, { x: 200, y: bottom - 50 });

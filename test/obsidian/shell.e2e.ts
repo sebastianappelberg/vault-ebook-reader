@@ -106,8 +106,8 @@ it("changes the size, and the highlight stays on its text", async () => {
   const height = () => app.run<number>(`const [r] = testing.textRects(${JSON.stringify(UNIQUE)}); return r.bottom - r.top`);
   const before = await height();
   await app.run(`const larger = document.querySelectorAll(".ver-scale")[1]; for (let i = 0; i < 3; i++) larger.click()`);
-  await expect.poll(height, { timeout: 5000 }).toBeGreaterThan(before * 1.3);
-  await expect.poll(misplaced, { timeout: 5000 }).toBeLessThan(2);
+  await expect.poll(height).toBeGreaterThan(before * 1.3);
+  await expect.poll(misplaced).toBeLessThan(2);
 });
 
 it.each(["phone", "tablet"] as const)("works with touch in Obsidian's mobile interface on a %s", async device => {
@@ -132,5 +132,5 @@ it.each(["phone", "tablet"] as const)("works with touch in Obsidian's mobile int
   await new Promise(resolve => setTimeout(resolve, 700));
   expect(await sidebar()).toBe(false);
   await across(button.y);
-  await expect.poll(sidebar, { timeout: 5000 }).toBe(true);
+  await expect.poll(sidebar).toBe(true);
 });

@@ -121,7 +121,7 @@ it.each([
     editor.replaceRange(${JSON.stringify((place === "comment" ? " " : "") + TYPED)}, at);`);
   expect(app.read(NOTE)).not.toContain(TYPED); // so this really is unsaved
   await app.click(await app.button());
-  await expect.poll(() => ids(app.read(NOTE)).length, { timeout: 10000 }).toBe(2);
+  await expect.poll(() => ids(app.read(NOTE)).length).toBe(2);
   // Longer than the editor waits before it saves: neither may undo the other.
   await new Promise(resolve => setTimeout(resolve, 3000));
   const text = app.read(NOTE)!;
@@ -133,7 +133,7 @@ it.each([
 
   expect(await app.run(`app.workspace.setActiveLeaf(app.workspace.getLeavesOfType("vault-ebook-reader")[0]); return true`)).toBe(true);
   expect(await app.command("remove-last-highlight")).toBe(true);
-  await expect.poll(() => ids(app.read(NOTE)), { timeout: 10000 }).toEqual(["aaaaaaaaaa"]);
+  await expect.poll(() => ids(app.read(NOTE))).toEqual(["aaaaaaaaaa"]);
   expect(app.read(NOTE)).toContain(TYPED);
 });
 
@@ -171,7 +171,7 @@ it("keeps typing in a note that was switched to reading view, which then shows t
     return view.getMode() === "preview" && view.getViewData().includes(${JSON.stringify(TYPED)})`);
   expect(unsaved).toBe(true);
   await app.click(button);
-  await expect.poll(() => ids(app.read(NOTE)).length, { timeout: 10000 }).toBe(2);
+  await expect.poll(() => ids(app.read(NOTE)).length).toBe(2);
   await new Promise(resolve => setTimeout(resolve, 3000));
   expect(app.read(NOTE)!.split(TYPED)).toHaveLength(2);
   expect(ids(app.read(NOTE))).toHaveLength(2);
@@ -205,7 +205,7 @@ it("adds to a note that a sync wrote just before, and makes no second one", asyn
   const button = await app.button();
   app.write(NOTE, noteWith(make("aaaaaaaaaa")));
   await app.click(button);
-  await expect.poll(() => ids(app.read(NOTE)).length, { timeout: 10000 }).toBe(2);
+  await expect.poll(() => ids(app.read(NOTE)).length).toBe(2);
   await shown(2);
   expect(markdown()).toEqual([NOTE]);
 });
@@ -273,7 +273,7 @@ it("leaves the callout in the note when a highlight with an edited comment is re
   expect(await app.command("remove-last-highlight")).toBe(true);
   // Whoever writes a file empties it first. So neither the reader nor the file can be judged by a single look.
   const left = text.slice(0, text.indexOf(quote)) + quote + "\n> My comment\n\n"; // the empty line stays, as the entry was edited
-  await expect.poll(() => app.read(NOTE), { timeout: 10000 }).toBe(left);
+  await expect.poll(() => app.read(NOTE)).toBe(left);
   await shown(0);
   expect(await app.message()).toBe("");
 });
@@ -308,7 +308,7 @@ it("keeps both a sync and what is being typed when a highlight is added at that 
   // As a sync tool does it: behind Obsidian's back.
   app.write(NOTE, insertHighlight(app.read(NOTE)!, SHA, make("bbbbbbbbbb", { quote: "Synced" })));
   await app.click(button);
-  await expect.poll(() => ids(app.read(NOTE)).length, { timeout: 10000 }).toBe(3);
+  await expect.poll(() => ids(app.read(NOTE)).length).toBe(3);
   await new Promise(resolve => setTimeout(resolve, 3000));
   const text = app.read(NOTE)!;
   expect(ids(text)).toHaveLength(3);
@@ -327,7 +327,7 @@ it("finds a note outside its folder that a sync has just made this book's", asyn
   app.write("Elsewhere/Mine.md", noteWith(make("aaaaaaaaaa")));
   await shown(1);
   await app.click(button);
-  await expect.poll(() => ids(app.read("Elsewhere/Mine.md")).length, { timeout: 10000 }).toBe(2);
+  await expect.poll(() => ids(app.read("Elsewhere/Mine.md")).length).toBe(2);
   expect(markdown()).toEqual(["Elsewhere/Mine.md"]);
 });
 
@@ -346,7 +346,7 @@ it("removes a highlight from a note that was moved, although Obsidian hasn't not
   await new Promise(resolve => setTimeout(resolve, 500));
   expect(await app.run(`return [!!app.vault.getFileByPath(${JSON.stringify(NOTE)}), !!app.vault.getFileByPath("${moved}")]`)).toEqual([true, false]);
   expect(await app.command("remove-last-highlight")).toBe(true);
-  await expect.poll(() => ids(app.read(moved)), { timeout: 10000 }).toEqual([]);
+  await expect.poll(() => ids(app.read(moved))).toEqual([]);
   await expect.poll(() => app.command("remove-last-highlight")).toBe(false);
   await shown(0);
   expect(markdown().sort()).toEqual(["Deep/er/Mine.md", moved].sort());

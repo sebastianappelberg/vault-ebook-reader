@@ -1,7 +1,7 @@
 // One open book: the view, its toolbar and its highlights. Knows nothing of Obsidian, for tests.
 
 import type { Anchor, BookRef, BookView, Capture, CreateView, Highlight, HighlightStore, Placement } from "../contract";
-import { isolateTouch } from "../ui";
+import { isolateTouch, logError } from "../ui";
 import { sha256Hex } from "./hash";
 import { newHighlight } from "./highlight";
 
@@ -22,6 +22,8 @@ export interface ReaderOptions {
 const SCALES = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3];
 /** How long Highlight stays after the selection is gone. A tap on it can be what cleared the selection. */
 const GRACE = 600;
+/** After this long without an answer, the bar says what is going on. */
+const SLOW = 500;
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error)) || "unknown error";
 const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
@@ -38,6 +40,8 @@ export class Reader {
   private view: BookView | null = null;
   private opened: Promise<void> | null = null;
   private destroyed = false;
+  /** How long opening took, in milliseconds. */
+  private opening: number | null = null;
 
   private highlights: Highlight[] = [];
   private placements = new Map<string, Placement>();
@@ -102,6 +106,7 @@ export class Reader {
   private async load(): Promise<void> {
     const { store, name } = this.options;
     this.say("Opening…");
+    const started = performance.now();
     try {
       const data = await this.options.read();
       // Before opening: a view may hand the data over to a worker, which leaves nothing here.
@@ -112,6 +117,7 @@ export class Reader {
       this.undo.push(this.view.onSelection(capture => this.onSelection(capture)));
       const { title } = await this.view.open(data);
       if (this.destroyed) return;
+      this.opening = performance.now() - started;
       // The path as it is now: the file may have been renamed since.
       this.book = { path: this.options.path, sha256, title: title.trim() || name };
     } catch (error) {
@@ -119,7 +125,7 @@ export class Reader {
       this.view?.destroy();
       this.view = null;
       this.container.replaceChildren();
-      this.fail(`This book couldn't be opened: ${reason(error)}`);
+      this.fail("This book couldn't be opened", error);
       return;
     }
     this.say("");
@@ -165,7 +171,7 @@ export class Reader {
         this.highlights = highlights;
         this.problems = problems;
       } catch (error) {
-        this.fail(`The highlights couldn't be loaded: ${reason(error)}`);
+        this.fail("The highlights couldn't be loaded", error);
         return;
       }
       await this.show();
@@ -178,7 +184,7 @@ export class Reader {
       const placements = await this.view.setHighlights(this.highlights);
       this.placements = new Map(placements.map(placement => [placement.id, placement]));
     } catch (error) {
-      if (!this.destroyed) this.fail(`The highlights couldn't be shown: ${reason(error)}`);
+      if (!this.destroyed) this.fail("The highlights couldn't be shown", error);
       return;
     }
     this.render();
@@ -218,14 +224,15 @@ export class Reader {
     this.saving = true;
     this.showButton();
     const highlight = newHighlight(capture);
+    // The first highlight of a book waits until all notes have been searched, which can take long in a large vault.
+    const slow = setTimeout(() => this.say("Saving…"), SLOW);
     try {
-      await this.inTurn(() => this.options.store.add(this.book ?? book, highlight));
+      await this.inTurn(() => this.options.store.add(this.book ?? book, highlight)).finally(() => clearTimeout(slow));
     } catch (error) {
       this.saving = false;
       this.unsaved = this.capture === capture;
       this.showButton();
-      if (!this.destroyed) this.fail(`The highlight was NOT saved: ${reason(error)}`);
-      else this.options.notify(`The highlight was NOT saved: ${reason(error)}`);
+      this.fail("The highlight was NOT saved", error);
       return;
     }
     this.options.added(book.sha256).push(highlight.id);
@@ -243,28 +250,27 @@ export class Reader {
     await this.reload();
   }
 
-  /** The id that removeLast would remove. */
-  private lastAdded(): string | undefined {
-    return this.book ? this.options.added(this.book.sha256).at(-1) : undefined;
-  }
-
   canRemoveLast(): boolean {
-    return this.lastAdded() !== undefined;
+    return !!this.book && this.options.added(this.book.sha256).length > 0;
   }
 
   /** Removes the highlight added last since the plugin started. For testing. */
   async removeLast(): Promise<void> {
     const { book } = this;
-    const id = this.lastAdded();
-    if (!book || id === undefined) return;
+    if (!book) return;
     try {
-      await this.inTurn(() => this.options.store.remove(this.book ?? book, id));
+      // Which one is the last is known only once those before it are gone.
+      await this.inTurn(async () => {
+        const added = this.options.added(book.sha256);
+        const id = added.at(-1);
+        if (id === undefined) return;
+        await this.options.store.remove(this.book ?? book, id);
+        if (added.includes(id)) added.splice(added.indexOf(id), 1);
+      });
     } catch (error) {
-      this.fail(`The highlight couldn't be removed: ${reason(error)}`);
+      this.fail("The highlight couldn't be removed", error);
       return;
     }
-    const added = this.options.added(book.sha256);
-    if (added.includes(id)) added.splice(added.indexOf(id), 1);
     this.error = "";
     await this.reload();
   }
@@ -285,7 +291,7 @@ export class Reader {
       try {
         await this.options.store.searched();
       } catch (error) {
-        if (!this.destroyed) this.fail(`The highlight couldn't be looked for: ${reason(error)}`);
+        if (!this.destroyed) this.fail("The highlight couldn't be looked for", error);
         return;
       }
       await this.reload();
@@ -302,7 +308,7 @@ export class Reader {
     try {
       await this.view.goTo(at);
     } catch (error) {
-      this.fail(`The highlight couldn't be opened: ${reason(error)}`);
+      this.fail("The highlight couldn't be opened", error);
     }
   }
 
@@ -313,14 +319,16 @@ export class Reader {
     try {
       await this.view.setScale(SCALES[next]!);
     } catch (error) {
-      if (!this.destroyed) this.fail(`The size couldn't be changed: ${reason(error)}`);
+      if (!this.destroyed) this.fail("The size couldn't be changed", error);
     }
   }
 
-  private fail(message: string) {
-    this.error = message;
+  /** Shows what went wrong. Also if the book was closed meanwhile, over whatever is on screen then. */
+  private fail(what: string, error: unknown) {
+    logError(what, error);
+    this.error = `${what}: ${reason(error)}`;
     this.render();
-    this.options.notify(message);
+    this.options.notify(this.error);
   }
 
   /** Shows the error, or else what the owner should know about the highlights. */
@@ -328,7 +336,7 @@ export class Reader {
     if (this.destroyed) return;
     const words: string[] = [];
     if (this.error) words.push(this.error);
-    const unplaced = this.highlights.filter(({ id }) => (this.placements.get(id)?.state ?? "unplaced") === "unplaced").length;
+    const { unplaced } = this.numbers();
     if (unplaced) words.push(count(unplaced, "highlight", "highlights") + " couldn't be placed in the book.");
     if (this.problems.length) {
       words.push(count(this.problems.length, "highlight", "highlights") + " in the book's notes couldn't be read.");
@@ -336,6 +344,16 @@ export class Reader {
     this.say(words.join(" "));
     this.message.classList.toggle("is-error", !!this.error);
     this.message.title = this.problems.join("\n");
+  }
+
+  /** For the test report. Only numbers. */
+  numbers() {
+    const states = this.highlights.map(({ id }) => this.placements.get(id)?.state ?? "unplaced");
+    const of = (wanted: Placement["state"]) => states.filter(state => state === wanted).length;
+    return {
+      zoom: SCALES[this.scale]!, opening: this.opening, exact: of("exact"), moved: of("moved"), unplaced: of("unplaced"),
+      unreadable: this.problems.length, width: this.container.clientWidth, height: this.container.clientHeight,
+    };
   }
 
   private say(text: string) {

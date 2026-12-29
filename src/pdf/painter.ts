@@ -92,6 +92,17 @@ export class Painter {
     target.proxy.cleanup();
   }
 
+  /** Draws everything again, and tries what failed. What is there stays until then. */
+  redraw() {
+    // No screen has this density, so all of it is out of date.
+    if (this.job) this.job.drawn.density = NaN;
+    for (const target of this.targets) {
+      target.failed = 0;
+      for (const drawn of [target.canvas, target.detail]) if (drawn) drawn.density = NaN;
+    }
+    this.next();
+  }
+
   destroy() {
     this.stopped = true;
     this.cancel();
@@ -244,6 +255,8 @@ export class Painter {
       left: area.left + "px", top: area.top + "px", width: area.right - area.left + "px",
       height: area.bottom - area.top + "px", zIndex: kind === "detail" ? "1" : "0",
     });
+    // The browser had taken it back. It is empty now.
+    canvas.addEventListener("contextrestored", () => this.redraw());
     const drawn: Drawn = { canvas, area, density, width: target.width };
     const job: Job = this.job = { target, kind, drawn, task: null, cancelled: false };
     this.running = this.draw(job).then(() => null, (error: unknown) => error ?? new Error("Drawing failed")).then(error => {

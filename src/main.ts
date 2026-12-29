@@ -1,9 +1,11 @@
-import { loadPdfJs, Notice, Plugin, TFile, type WorkspaceLeaf } from "obsidian";
+import { apiVersion, loadPdfJs, Notice, Platform, Plugin, TFile, type WorkspaceLeaf } from "obsidian";
 import { createEpubView } from "./epub";
 import { createStore } from "./notes/store";
 import { createPdfView } from "./pdf";
 import { BookFinder } from "./shell/findBook";
+import { testReport } from "./shell/report";
 import { EXTENSIONS, ReaderView, VIEW_TYPE } from "./shell/view";
+import { lastErrors, logError, touchUsed } from "./ui";
 
 const isBook = (file: unknown): file is TFile => file instanceof TFile && EXTENSIONS.includes(file.extension.toLowerCase());
 
@@ -55,16 +57,48 @@ export default class VaultEbookReader extends Plugin {
         return true;
       },
     });
+    this.addCommand({ id: "copy-test-report", name: "Copy test report", callback: () => void this.copyReport() });
+    // What nothing of ours has caught. Obsidian runs a plugin under this name.
+    const isOurs = (error: unknown) => error instanceof Error && !!error.stack?.includes(`plugin:${this.manifest.id}`);
+    this.registerDomEvent(window, "error", ({ error }) => { if (isOurs(error)) logError("uncaught", error); });
+    this.registerDomEvent(window, "unhandledrejection", ({ reason }) => { if (isOurs(reason)) logError("uncaught", reason); });
     this.registerObsidianProtocolHandler("vault-ebook-reader", ({ book, highlight }) => {
       this.app.workspace.onLayoutReady(() => void this.openLink(book, highlight));
     });
   }
 
+  private async copyReport() {
+    const { workspace } = this.app;
+    const view = workspace.getActiveViewOfType(ReaderView)
+      ?? workspace.getLeavesOfType(VIEW_TYPE).map(leaf => leaf.view).find(view => view instanceof ReaderView);
+    const book = view instanceof ReaderView && view.file && view.reader
+      ? { format: view.file.extension.toLowerCase(), size: view.file.stat.size, ...view.reader.numbers() } : null;
+    const text = testReport({
+      plugin: this.manifest.version, obsidian: apiVersion, platform: Platform,
+      window: view?.containerEl.ownerDocument.defaultView ?? window, book, touch: touchUsed(), errors: lastErrors(),
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      new Notice("The test report is copied. It names no books, files or quotes.");
+    } catch (error) {
+      logError("the report can't be copied", error);
+      new Notice("The test report couldn't be copied. Tap somewhere in Obsidian, then try again.", 10000);
+    }
+  }
+
+  /** Brings a tab to the front, for the keyboard and for commands too: revealing alone doesn't make it the active one. */
+  private async reveal(leaf: WorkspaceLeaf) {
+    const { workspace } = this.app;
+    await workspace.revealLeaf(leaf);
+    workspace.setActiveLeaf(leaf, { focus: true });
+  }
+
   private async open(file: TFile, leaf: WorkspaceLeaf): Promise<ReaderView | null> {
     try {
       await leaf.setViewState({ type: VIEW_TYPE, state: { file: file.path }, active: true });
-      await this.app.workspace.revealLeaf(leaf);
+      await this.reveal(leaf);
     } catch (error) {
+      logError("a tab can't show the book", error);
       new Notice(`${file.name} couldn't be opened: ${error instanceof Error ? error.message : String(error)}`, 10000);
     }
     return leaf.view instanceof ReaderView ? leaf.view : null;
@@ -81,7 +115,7 @@ export default class VaultEbookReader extends Plugin {
     for (const leaf of workspace.getLeavesOfType(VIEW_TYPE)) {
       if (leaf.view instanceof ReaderView && leaf.view.reader?.book?.sha256 === book) {
         view = leaf.view;
-        await workspace.revealLeaf(leaf);
+        await this.reveal(leaf);
         break;
       }
     }

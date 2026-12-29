@@ -5,6 +5,7 @@ import type { Contributor, LocalizedText } from "../../vendor/foliate-js/epub.js
 import { parse } from "../../vendor/foliate-js/epubcfi.js";
 import { parseChapter, resolvePath, type Archive } from "./archive";
 import { pieceAt, readContent, type Content } from "./content";
+import { logError } from "../ui";
 import { chapterStep, fromCfi, toCfi } from "./position";
 import { hiddenBy, Styles, type StyleSet } from "./styles";
 
@@ -161,7 +162,7 @@ export class Library {
       doc = parseChapter(await this.file(chapter), id);
     } catch (error) {
       if (!this.closed) this.unread.add(chapter);
-      console.warn(`Vault Ebook Reader: ${id} can't be read.`, error);
+      logError(`chapter ${chapter + 1} can't be read`, error);
       throw new Error(UNREAD);
     }
     // Nothing folds here (see content.ts), so the book's rules for what is open apply.

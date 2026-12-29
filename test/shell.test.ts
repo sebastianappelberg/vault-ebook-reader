@@ -216,6 +216,22 @@ describe("Highlight", () => {
     expect(s.message()).toBe("");
   });
 
+  it("says that it is saving when that takes long", async () => {
+    const { reader, select, button, store, message } = setup();
+    await reader.open();
+    let done = () => {};
+    store.add.mockImplementationOnce(() => new Promise(resolve => { done = resolve; }));
+    select(CAPTURE);
+    button.click();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(message()).toBe("");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(message()).toBe("Saving…");
+    done();
+    await settle();
+    expect(message()).toBe("");
+  });
+
   it("leaves alone what was selected while saving", async () => {
     const s = setup();
     await s.reader.open();
@@ -305,6 +321,20 @@ describe("the highlights", () => {
     await settle();
     await removing;
     expect(s.shown()).toEqual([highlight.id]);
+  });
+
+  it("are all removed when the command is given again before the first is gone", async () => {
+    const { reader, select, button, store, ids } = setup();
+    await reader.open();
+    for (let i = 0; i < 2; i++) {
+      select(CAPTURE);
+      button.click();
+      await settle();
+    }
+    expect(ids).toHaveLength(2);
+    await Promise.all([reader.removeLast(), reader.removeLast(), reader.removeLast()]);
+    expect(new Set(store.remove.mock.calls.map(([, id]) => id)).size).toBe(2);
+    expect(reader.canRemoveLast()).toBe(false);
   });
 
   it("can be removed, last one first", async () => {

@@ -4,7 +4,7 @@
 // place in the scroll. Positions count in the text of the file, so they don't depend on any of this.
 import { findQuote, indexText, sameText, type TextIndex } from "../anchor";
 import type { Anchor, BookView, Capture, CreateView, Highlight, Placement } from "../contract";
-import { createHighlightLayer, type HighlightLayer } from "../ui";
+import { createHighlightLayer, logError, type HighlightLayer } from "../ui";
 import { createMeasure, printedWidths } from "./fonts";
 import { layoutPage, whereIs, type PageContent } from "./layout";
 import { Painter, type Target } from "./painter";
@@ -62,7 +62,7 @@ function readable(error: any): Error {
     InvalidPDFException: "The file is damaged, or it isn't a PDF.",
     FormatError: "The file is damaged.",
   };
-  return new Error(reasons[error?.name] ?? `The PDF can't be read (${error?.message || error || "unknown reason"}).`);
+  return new Error(reasons[error?.name] ?? `The PDF can't be read (${error?.message || error || "unknown reason"}).`, { cause: error });
 }
 
 // PDF.js has types only in pdfjs-dist, and Obsidian's copy is another version. Hence `any`.
@@ -94,6 +94,7 @@ class PdfView implements BookView {
   private tops: Float64Array = new Float64Array(1);
   private zoom = 1;
   private wide = 0;
+  private tall = 0;
   /** The place kept when anything changes size, as parts of a page. */
   private place = { page: 1, x: 0.5, y: 0 };
   /** Where a link leads, until its page is loaded or the reader scrolls. */
@@ -182,7 +183,7 @@ class PdfView implements BookView {
     clearTimeout(this.resting);
     this.resized.disconnect();
     this.scroller.removeEventListener("scroll", this.onScroll);
-    this.bound?.removeEventListener("selectionchange", this.onSelectionChange);
+    this.unbind();
     this.painter.destroy();
     this.slots.clear();
     this.failed.clear();
@@ -206,6 +207,7 @@ class PdfView implements BookView {
     if (!this.count || !wide) return;
     const first = !this.wide;
     this.wide = wide;
+    this.tall = this.scroller.clientHeight;
     this.tops = new Float64Array(this.count + 1);
     for (let i = 0; i < this.count; i++) this.tops[i + 1] = this.tops[i]! + Math.round(this.heightOf(i + 1)) + 2 * MARGIN;
     // The last page's text also answers for what is below it.
@@ -302,8 +304,28 @@ class PdfView implements BookView {
   private onResize() {
     if (this.destroyed || !this.count) return;
     this.bind();
+    const [page, was] = this.selectionStart() ?? [];
+    const seen = was && was.y > this.seen.top && was.y < this.seen.top + this.tall;
     this.arrange();
+    const now = seen && this.selectionStart()?.[1];
+    // Turning a phone can push the text that is being selected off the screen. Then that is the reading place.
+    if (now && (now.y < this.seen.top || now.y > this.seen.top + this.tall)) {
+      this.place = { page: page!, x: now.across, y: now.down };
+      this.restore();
+    }
     this.update();
+  }
+
+  /** The page on which the selection starts, and where: down the scroll, and as parts of the page. */
+  private selectionStart(): [number, { y: number; across: number; down: number }] | null {
+    const start = this.selection()?.start;
+    const slot = start && this.slots.get(start.page);
+    if (!slot) return null;
+    const { width, height, transform } = slot.proxy.getViewport({ scale: 1 });
+    const found = whereIs(slot.content, transform, start.char);
+    if (!found) return null;
+    const [across, down] = [found.x / width, found.y / height];
+    return [start.page, { y: this.tops[start.page - 1]! + MARGIN + down * this.heightOf(start.page), across, down }];
   }
 
   // Which pages are there
@@ -392,7 +414,9 @@ class PdfView implements BookView {
           const { width, height } = proxy.getViewport({ scale: 1 });
           state = { ratio: height / width, text: pageText(content.items) };
           loaded = { proxy, content };
-        } catch { /* it has failed */ }
+        } catch (error) { // state stays null: it has failed
+          if (!this.destroyed) logError(`page ${page} can't be loaded`, error);
+        }
         this.loading.delete(page);
         if (this.destroyed) throw new Error("The book was closed.");
         this.setPage(page, state);
@@ -477,6 +501,7 @@ class PdfView implements BookView {
     this.waiting.get(slot)?.();
     this.firstDrawn();
     slot.element.querySelector(".ver-pdf-failed")?.remove();
+    if (error) logError(`page ${slot.number} can't be drawn`, error);
     if (error && !slot.canvas) this.say(slot, "This page couldn't be drawn.");
   }
 
@@ -649,10 +674,21 @@ class PdfView implements BookView {
   private bind() {
     const doc = this.scroller.ownerDocument;
     if (doc === this.bound) return;
-    this.bound?.removeEventListener("selectionchange", this.onSelectionChange);
+    this.unbind();
     this.bound = doc;
     doc.addEventListener("selectionchange", this.onSelectionChange);
+    doc.addEventListener("visibilitychange", this.onVisible);
   }
+
+  private unbind() {
+    this.bound?.removeEventListener("selectionchange", this.onSelectionChange);
+    this.bound?.removeEventListener("visibilitychange", this.onVisible);
+  }
+
+  /** The app is back. A phone can have emptied the canvases to save memory, and doesn't say so. */
+  private readonly onVisible = () => {
+    if (this.bound?.visibilityState === "visible") this.painter.redraw();
+  };
 
   private readonly onSelectionChange = () => {
     clearTimeout(this.settling);
