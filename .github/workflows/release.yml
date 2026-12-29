@@ -1,6 +1,7 @@
 # Publishes main.js, manifest.json and styles.css as a GitHub release, which is
 # what BRAT and Obsidian install from. The release tag must equal the version
-# in manifest.json (no "v" prefix).
+# in manifest.json (no "v" prefix). The test books go along, to be downloaded by hand; BRAT and
+# Obsidian take only those three files.
 #
 # Runs by itself when the Test workflow passes on main, and publishes the commit that was
 # tested if its manifest version has no release yet; otherwise it does nothing. It can also be
@@ -52,16 +53,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Without the real book views there is nothing to release yet. They delete this file.
-          if [ -e src/placeholder.ts ]; then
-            if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
-              echo "::notice::Nothing to release: the book views are still placeholders (src/placeholder.ts exists)."
-              echo "release=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "::error::Not releasing: the book views are still placeholders. Releases work once src/placeholder.ts is deleted."
-            exit 1
-          fi
           version=$(node -p "require('./manifest.json').version")
           # Published assets are what BRAT has installed; they are never replaced. The list includes drafts.
           drafts=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$version\") | .draft")
@@ -102,6 +93,9 @@ jobs:
       - run: npm test
         if: steps.version.outputs.release == 'true'
       - run: npm run build
+        if: steps.version.outputs.release == 'true'
+      # The same book for every device that highlighting is tried on.
+      - run: npm run fixtures && mv test/fixtures/large.pdf large-test-book.pdf
         if: steps.version.outputs.release == 'true'
 
       - name: Pin the tag to this commit
@@ -144,10 +138,11 @@ jobs:
           }
           # Only 201 Created means the file was stored: anything else (a redirect, say, which curl
           # doesn't follow and calls success) stops the run before the draft is published.
-          for file in main.js manifest.json styles.css; do
+          for file in main.js manifest.json styles.css large-test-book.pdf \
+            test/fixtures/{sample.epub,sample.pdf,jekyll-and-hyde.epub,federal-register.pdf}; do
             status=$(curl -sS -X POST -o /dev/null -w '%{http_code}' \
               -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
-              --data-binary "@$file" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$file") || status="no answer"
+              --data-binary "@$file" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=${file##*/}") || status="no answer"
             if [ "$status" != "201" ]; then
               echo "::error::Uploading $file to the draft of release $VERSION got $status, not 201, so the draft is incomplete. Delete that draft on the Releases page, then re-run this run's failed job."
               exit 1

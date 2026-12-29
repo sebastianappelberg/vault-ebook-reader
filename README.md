@@ -12,9 +12,33 @@ An Obsidian plugin for reading and annotating EPUBs and PDFs.
 
 The plugin never changes a book file and never uses the network.
 
-## Install with BRAT
+If something goes wrong, run the command **Copy test report** and paste the text into your message. It has versions, sizes, counts and the last errors, but no titles, file names, quotes or paths. Nothing is sent anywhere.
 
-Add `sebastianappelberg/vault-ebook-reader` in [BRAT](https://github.com/TfTHacker/obsidian42-brat). It needs Obsidian 1.7.2 or later, and iOS 16.4 or later on an iPhone.
+## Install
+
+It needs Obsidian 1.7.2 or later, and iOS 16.4 or later on an iPhone. BRAT itself needs Obsidian 1.11.4 or later, so update Obsidian first.
+
+### With BRAT, the same on Windows, Android and iPhone
+
+[BRAT](https://github.com/TfTHacker/obsidian42-brat) installs plugins that aren't in Obsidian's list yet, and updates them.
+
+1. In Obsidian, open **Settings → Community plugins**. Turn community plugins on if they are off.
+2. Choose **Browse**, search for **BRAT**, install it and enable it.
+3. Open the command palette and run **BRAT: Plugins: Add a beta plugin for testing (with or without version)**.
+4. As the repository, enter `sebastianappelberg/vault-ebook-reader`. Under **Select a version**, choose **Latest version**.
+5. Leave **Enable after installing the plugin** on, and choose **Add plugin**.
+
+Do this on each device, unless your sync also carries plugins. To update later, run **BRAT: Plugins: Check for updates to all beta plugins and UPDATE**.
+
+### By hand
+
+1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/sebastianappelberg/vault-ebook-reader/releases/latest).
+2. Put them into the folder `.obsidian/plugins/vault-ebook-reader` of your vault. Windows shows that folder as any other. On Android, the file manager has to show hidden files. The iPhone's Files app can't show it, so use BRAT there.
+3. Restart Obsidian, and enable **Vault Ebook Reader** under **Settings → Community plugins**.
+
+### Test books
+
+Each release also has the books that the plugin is tested with, so that you can try the same ones on every device. Put them anywhere in the vault. `large-test-book.pdf` has 320 pages and 33 MB. `sample.epub` and `sample.pdf` are full of difficult cases. `jekyll-and-hyde.epub` and `federal-register.pdf` are real.
 
 ## Develop
 

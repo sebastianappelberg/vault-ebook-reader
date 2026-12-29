@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -27,7 +27,7 @@ function publish(uploadStatus: string): { ok: boolean; calls: string; output: st
     );
     writeFileSync(
       join(dir, "curl"),
-      `#!/bin/sh\necho "curl" >> "${dir}/calls"\ncase "$*" in *manifest.json*) printf "${uploadStatus}"; exit 0;; esac\nprintf 201\n`,
+      `#!/bin/sh\necho "curl $*" >> "${dir}/calls"\ncase "$*" in *manifest.json*) printf "${uploadStatus}"; exit 0;; esac\nprintf 201\n`,
     );
     writeFileSync(join(dir, "calls"), "");
     chmodSync(join(dir, "gh"), 0o755);
@@ -46,9 +46,8 @@ function publish(uploadStatus: string): { ok: boolean; calls: string; output: st
 
 /**
  * Runs the version check in a clone whose manifest says 1.2.3, with main at `latest`. `drafts` is what GitHub lists for 1.2.3.
- * With `placeholder`, the commit has src/placeholder.ts, and main has deleted it since.
  */
-function check(event: string, drafts: string, latest = "1.2.3", placeholder = false): { ok: boolean; result: string; output: string; calls: string } {
+function check(event: string, drafts: string, latest = "1.2.3"): { ok: boolean; result: string; output: string; calls: string } {
   const dir = mkdtempSync(join(tmpdir(), "release-check-"));
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, stdio: "pipe" });
@@ -61,13 +60,8 @@ function check(event: string, drafts: string, latest = "1.2.3", placeholder = fa
       git(origin, "commit", "--allow-empty", "-m", version);
     };
     execFileSync("git", ["init", "-q", "-b", "main", origin]);
-    if (placeholder) {
-      mkdirSync(join(origin, "src"));
-      writeFileSync(join(origin, "src/placeholder.ts"), "");
-    }
     commit("1.2.3");
     git(dir, "clone", "-q", origin, clone);
-    rmSync(join(origin, "src"), { recursive: true, force: true });
     commit(latest);
     writeFileSync(join(dir, "step.sh"), stepScript("Check the version can be released from this commit"));
     writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "gh $*" >> "${dir}/calls"\nprintf '${drafts}'\n`);
@@ -95,6 +89,11 @@ describe.skipIf(process.platform === "win32")("release workflow publish step", (
     const run = publish("201");
     expect(run.ok).toBe(true);
     expect(run.calls).toContain("-X PATCH repos/o/r/releases/77 -F draft=false");
+    expect([...run.calls.matchAll(/--data-binary @(\S+) \S+assets\?name=(\S+)/g)].map(([, file, name]) => [file, name])).toEqual([
+      ["main.js", "main.js"], ["manifest.json", "manifest.json"], ["styles.css", "styles.css"],
+      ["large-test-book.pdf", "large-test-book.pdf"],
+      ...["sample.epub", "sample.pdf", "jekyll-and-hyde.epub", "federal-register.pdf"].map(name => ["test/fixtures/" + name, name]),
+    ]);
   });
 
   it("never publishes a draft whose upload was redirected or failed", () => {
@@ -127,15 +126,6 @@ describe.skipIf(process.platform === "win32")("release workflow version check", 
     const run = check("workflow_run", "", "1.2.4");
     expect(run).toMatchObject({ ok: true, result: "release=false\n" });
     expect(run.output).toContain("main is at 1.2.4 now");
-  });
-
-  it("releases nothing while the book views are placeholders, and refuses it by hand", () => {
-    const automatic = check("workflow_run", "", "1.2.3", true);
-    expect(automatic).toMatchObject({ ok: true, result: "release=false\n", calls: "" });
-    expect(automatic.output).toMatch(/^::notice::.*placeholder/);
-    const manual = check("workflow_dispatch", "", "1.2.3", true);
-    expect(manual).toMatchObject({ ok: false, result: "", calls: "" });
-    expect(manual.output).toMatch(/^::error::.*src\/placeholder\.ts/);
   });
 
   it("refuses a version with a leftover draft", () => {

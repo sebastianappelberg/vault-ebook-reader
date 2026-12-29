@@ -2,6 +2,7 @@
 import { sha1 } from "@noble/hashes/legacy.js";
 import { utf8ToBytes } from "@noble/hashes/utils.js";
 import { EPUB, type Section } from "../../vendor/foliate-js/epub.js";
+import { logError } from "../ui";
 import { BlobReader, BlobWriter, configure, TextWriter, ZipReader } from "../../vendor/foliate-js/zip.js";
 
 // Its workers would have to be loaded from separate files, which a plugin doesn't have.
@@ -46,7 +47,7 @@ export async function openArchive(data: ArrayBuffer): Promise<Archive> {
     getSize: path => files.get(path)?.uncompressedSize ?? 0,
     sha1: async value => sha1(utf8ToBytes(value)),
   }).init().catch((error: unknown) => {
-    console.warn("Vault Ebook Reader:", error);
+    logError("the package of the EPUB can't be read", error);
     throw new Error("the EPUB is damaged: its table of files can't be read");
   });
   if (!epub.sections.length) throw new Error("the EPUB has no chapters");

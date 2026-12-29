@@ -110,7 +110,7 @@ describe("drawing within the memory limit", () => {
         const canvas = {
           get width() { return w; }, set width(value) { w = value; note(); },
           get height() { return h; }, set height(value) { h = value; note(); },
-          style: { cssText: "" }, remove() {}, before() {}, getContext: () => ({ drawImage() {}, fillText() {} }),
+          style: { cssText: "" }, remove() {}, before() {}, addEventListener() {}, getContext: () => ({ drawImage() {}, fillText() {} }),
         };
         made.push(canvas);
         return canvas;
@@ -149,6 +149,20 @@ describe("drawing within the memory limit", () => {
     for (const target of targets) resize(target, 3790, 2094);
     await settle();
     for (const { canvas } of targets) expect([canvas!.canvas.width, canvas!.canvas.height]).toEqual([3790, 2094]);
+  });
+
+  it("draws everything again when the app comes back, also what had failed", async () => {
+    const { targets, settle, painter } = setUp(3, 900, 1200);
+    await settle();
+    const before = targets.map(({ canvas }) => canvas!.canvas);
+    targets[1]!.failed = 900;
+    painter.redraw();
+    await settle(3);
+    targets.forEach(({ canvas, failed }, i) => {
+      expect(canvas!.canvas).not.toBe(before[i]);
+      expect(canvas!.canvas.width).toBe(900);
+      expect(failed).toBe(0);
+    });
   });
 
   it("shares it when more pages come on screen, and gives it back when they leave", async () => {

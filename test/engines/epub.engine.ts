@@ -504,6 +504,26 @@ describe.each(ENGINES)("%s", engine => {
       clean(book);
     });
 
+    it("keeps the selected text on screen when a phone is turned", async () => {
+      const book = await openBook(engine, EPUB.file, { viewport: { width: 390, height: 750 } });
+      // Near the end of the screen, where turning pushes it off.
+      const quote = EPUB.acrossChapters.to;
+      await book.locate(quote);
+      await book.page.evaluate(() => { document.querySelector("iframe")!.contentDocument!.scrollingElement!.scrollTop -= 230; });
+      await book.page.evaluate(quote => window.testing.selectByScript(quote), quote);
+      await expect.poll(() => book.capture().then(capture => capture?.quote)).toBe(quote);
+      await book.page.waitForTimeout(300);
+      for (const [width, height] of [[750, 300], [390, 750]] as const) {
+        await book.page.setViewportSize({ width, height });
+        await expect.poll(async () => {
+          const [box] = await book.textRects(quote);
+          return !!box && box.top > 0 && box.bottom < height - 64;
+        }, { timeout: 5000 }).toBe(true);
+        expect((await book.capture())!.quote).toBe(quote);
+      }
+      expect(book.errors).toEqual([]);
+    });
+
     it("doesn't move the page between pressing and letting go", async () => {
       const book = await openMade(engine, { chapters: Array.from({ length: 6 }, (_, i) => long(`Part${i + 1}`, i)) });
       await book.locate("Part5, paragraph 28.");

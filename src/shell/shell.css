@@ -52,6 +52,29 @@ body:not(.is-mobile) .ver-bar {
   padding-bottom: calc(var(--size-4-2) + max(var(--view-bottom-spacing, 0px), var(--safe-area-inset-bottom, 0px)));
 }
 
+/* On its side, an iPhone's camera is on the right as often as on the left. Obsidian leaves room on the left only. */
+.is-mobile:not(.is-android) .workspace-leaf-content .view-content.ver-reader {
+  padding-right: var(--safe-area-inset-right, 0px);
+}
+
+/* A phone on its side: one row for all buttons, or there is hardly a line of the book left. */
+@media (max-height: 480px) {
+  .workspace-leaf-content .view-content.ver-reader {
+    display: grid;
+    grid-template: "book book" minmax(0, 1fr) "size bar" auto / auto minmax(0, 1fr);
+  }
+
+  .ver-book { grid-area: book; }
+  .ver-bar { grid-area: bar; }
+
+  .ver-toolbar {
+    grid-area: size;
+    padding-block: var(--size-4-2);
+    border-top: 1px solid var(--background-modifier-border);
+    border-bottom: 0;
+  }
+}
+
 .ver-message {
   flex: 1;
   min-width: 0;

@@ -18,8 +18,8 @@ const ALLOWED: [part: string, allowed: RegExp][] = [
   ["src/contract.ts", /^$/],
   ["src/anchor/", /^$/],
   ["src/ui/", /^src\/contract$/],
-  ["src/epub/", /^(src\/(contract|anchor|ui|placeholder)(\/|$)|vendor\/foliate-js\/|@noble\/hashes\/)/],
-  ["src/pdf/", /^src\/(contract|anchor|ui|placeholder)(\/|$)/],
+  ["src/epub/", /^(src\/(contract|anchor|ui)(\/|$)|vendor\/foliate-js\/|@noble\/hashes\/)/],
+  ["src/pdf/", /^src\/(contract|anchor|ui)(\/|$)/],
   ["src/notes/store.ts", /^(obsidian$|src\/(contract|notes)(\/|$))/],
   ["src/notes/", /^src\/contract$/],
   ["src/", /^(obsidian$|@noble\/hashes\/|src\/)/], // so no Node, no Electron
@@ -42,13 +42,6 @@ it("the source never uses the network", () => {
 it("src/contract.ts is the one in docs/design.md", () => {
   const design = readFileSync("docs/design.md", "utf8").match(/```ts\n([^]*?)```/)![1];
   expect(readFileSync("src/contract.ts", "utf8").endsWith(design!)).toBe(true);
-});
-
-it("the owner is told that highlights aren't saved, for as long as that is so", () => {
-  const placeholder = readFileSync("src/notes/store.ts", "utf8").startsWith("// PLACEHOLDER");
-  for (const text of [readFileSync("README.md", "utf8"), json("manifest.json").description, json("package.json").description]) {
-    expect(/highlights are not saved yet/i.test(text)).toBe(placeholder);
-  }
 });
 
 it("the versions agree, and the plugin runs on mobile", () => {

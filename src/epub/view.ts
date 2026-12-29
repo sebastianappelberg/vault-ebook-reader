@@ -1,7 +1,7 @@
 // The whole book as one scroll, in a frame of its own. Chapters are in the page only while they are near.
 import { describeQuote } from "../anchor";
 import type { Anchor, BookView, Capture, Highlight, Placement } from "../contract";
-import { createHighlightLayer, type HighlightLayer } from "../ui";
+import { createHighlightLayer, logError, noteTouch, type HighlightLayer } from "../ui";
 import { openArchive, resolvePath } from "./archive";
 import { copyContent, offsetOf, pieceAt, shownText } from "./content";
 import { Library, type Source, type Span, type Spot } from "./library";
@@ -75,6 +75,8 @@ export class EpubView implements BookView {
   private readonly listeners = new Set<(capture: Capture | null) => void>();
   private settling: ReturnType<typeof setTimeout> | undefined;
   private selected = false;
+  /** Some of the selected text was on screen, when that was last looked at. */
+  private selectionSeen = false;
 
   private shown: { highlight: Highlight; span: Span }[] = [];
   private newest = 0;
@@ -135,7 +137,7 @@ export class EpubView implements BookView {
       try {
         this.attach();
       } catch (error) {
-        console.warn("Vault Ebook Reader: the page can't be set up.", error);
+        logError("the page of the EPUB can't be set up", error);
         this.whenReady(error); // or open() would wait for ever
       }
     });
@@ -168,6 +170,7 @@ export class EpubView implements BookView {
     on(doc, "load", event => { this.changed(); this.redraw(event.target); }, { capture: true });
     on(this.win, "resize", () => this.changed());
     on(doc, "selectionchange", () => this.selectionChanged());
+    on(doc, "touchstart", noteTouch);
     for (const type of ["touchstart", "touchend", "touchcancel"]) {
       on(doc, type, (event: TouchEvent) => {
         this.touching = event.touches.length > 0;
@@ -303,7 +306,7 @@ export class EpubView implements BookView {
       loaded = { source, root, nodes, words, pictures, layer: createHighlightLayer(element), urls: [], drawn: "", failed: false };
     } catch (error) {
       if (page !== this.page || this.destroyed) return;
-      console.warn("Vault Ebook Reader: a chapter can't be shown.", error);
+      logError(`chapter ${index + 1} can't be shown`, error);
     }
     this.scrolled(); // if the browser hasn't told of it yet
     if (!loaded) {
@@ -387,7 +390,7 @@ export class EpubView implements BookView {
     for (const chapter of this.chapters) {
       if (chapter.loaded && this.distance(chapter) > far && !range?.intersectsNode(chapter.element)) this.free(chapter);
     }
-    this.pump().catch((error: unknown) => { console.warn("Vault Ebook Reader:", error); });
+    this.pump().catch((error: unknown) => { logError("chapters can't be loaded", error); });
   }
 
   private distance({ element }: Chapter): number {
@@ -440,6 +443,7 @@ export class EpubView implements BookView {
       });
       // Not relative to the page: the browser may have scrolled by itself when the page became shorter.
       this.scrollBy(this.topOf(this.place) - this.place.y);
+      this.keepSelection();
       this.refine();
       this.drawAll();
       this.update();
@@ -503,6 +507,7 @@ export class EpubView implements BookView {
     this.lastScroll = Date.now();
     this.changed();
     this.remember();
+    this.selectionSeen = this.seesSelection();
     this.update();
     if (this.isStuck()) this.settle();
     else this.settleSoon();
@@ -744,7 +749,7 @@ export class EpubView implements BookView {
     const index = this.library!.chapterAt(target.path);
     if (index < 0) return;
     // A chapter that can't be read is still gone to: its message says so.
-    this.showId(index, target.hash).catch((error: unknown) => { if (!this.destroyed) console.warn("Vault Ebook Reader:", error); });
+    this.showId(index, target.hash).catch((error: unknown) => { if (!this.destroyed) logError("a link in the book can't be followed", error); });
   }
 
   // Selection
@@ -754,6 +759,20 @@ export class EpubView implements BookView {
     const selection = this.doc?.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return null;
     return selection.getRangeAt(0);
+  }
+
+  private seesSelection(): boolean {
+    const box = this.selection()?.getBoundingClientRect();
+    return !!box?.height && box.bottom > 0 && box.top < this.win.innerHeight;
+  }
+
+  /** Turning a phone can push the text that is being selected off the screen, below what comes first on it. */
+  private keepSelection() {
+    if (!this.selectionSeen || this.seesSelection()) return;
+    const box = this.selection()?.getClientRects()[0];
+    if (!box) return;
+    this.scrollBy(box.top - this.win.innerHeight / 3);
+    this.remember();
   }
 
   private selectedSpan(): Span | null {
@@ -851,6 +870,7 @@ export class EpubView implements BookView {
   private selectionChanged() {
     clearTimeout(this.settling);
     this.settling = setTimeout(() => {
+      this.selectionSeen = this.seesSelection();
       this.tell(this.capture());
       if (!this.selected) this.settleSoon();
     }, 100);

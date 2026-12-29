@@ -833,6 +833,45 @@ describe.each(ENGINES)("%s", engine => {
     clean();
   });
 
+  it("keeps the selected text on screen when a phone is turned", async () => {
+    book = await openBook(engine, PDF.file, PHONE);
+    const quote = PDF.acrossPages.to;
+    await book.locate(quote);
+    // Near the end of the screen, where turning pushes it off.
+    await book.page.evaluate(() => { document.querySelector(".ver-pdf")!.scrollTop -= 250; });
+    await book.page.evaluate(quote => window.testing.selectByScript(quote), quote);
+    await poll(() => book.capture().then(capture => capture?.quote)).toBe(quote);
+    for (const [width, height] of [[750, 390], [390, 750]] as const) {
+      await book.page.setViewportSize({ width, height });
+      await poll(async () => {
+        const [box] = await book.textRects(quote);
+        return !!box && box.top > 0 && box.bottom < height - 64;
+      }).toBe(true);
+      expect((await book.capture())!.quote).toBe(quote);
+    }
+    clean();
+  });
+
+  it("draws the pages again when the app comes back with its canvases emptied", async () => {
+    book = await openBook(engine, PDF.file, PHONE);
+    await show(1);
+    /** The darkest pixel of the first page: white or nothing if it is empty. */
+    const isPrinted = () => book.page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>('[data-page="1"] canvas')!;
+      const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+      return data.some((value, i) => i % 4 === 0 && value < 100) && data.some((value, i) => i % 4 === 0 && value > 200);
+    });
+    await poll(isPrinted).toBe(true);
+    await book.page.evaluate(() => {
+      for (const canvas of document.querySelectorAll("canvas")) canvas.getContext("2d")!.fillRect(0, 0, canvas.width, canvas.height);
+      for (const canvas of document.querySelectorAll("canvas")) canvas.width += 0;
+    });
+    expect(await isPrinted()).toBe(false);
+    await book.page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await poll(isPrinted).toBe(true);
+    clean();
+  });
+
   it("goes to the start of right-to-left text when zoomed", async () => {
     // Letters that stand for Hebrew ones, as a file has them: from left to right as they are printed.
     const words = "abcde fghij klmno pqrst uvwxy ".repeat(3).trim();
