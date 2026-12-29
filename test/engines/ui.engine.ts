@@ -71,6 +71,35 @@ describe.each(ENGINES)("%s", engine => {
     for (const { top, bottom } of lines) expect(bottom - top).toBeLessThan(45);
   });
 
+  it.each(["ltr", "rtl"])("ends a line at its words, not at the spaces before and after them, in %s", async dir => {
+    const { page } = await openPage(engine);
+    const { lines, left, right } = await page.evaluate(dir => {
+      document.querySelector("#book")!.innerHTML = `<p id="ends" dir="${dir}" style="font: 20px serif; white-space: pre"><s>  </s><b>one</b><s> </s><b>two</b><s>  </s></p>`;
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector("#ends")!);
+      const words = [...document.querySelectorAll("#ends b")].map(word => word.getBoundingClientRect());
+      return { lines: window.harness.ui.lineRects(range), left: Math.min(...words.map(({ left }) => left)), right: Math.max(...words.map(({ right }) => right)) };
+    }, dir);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.left).toBeCloseTo(left, 1);
+    expect(lines[0]!.right).toBeCloseTo(right, 1);
+  });
+
+  it.each(["normal", "pre-wrap"])("leaves no hole where a piece is only a space, and marks no blank line, with white-space: %s", async space => {
+    const { page } = await openPage(engine);
+    const { lines, left, right } = await page.evaluate(space => {
+      document.querySelector("#book")!.innerHTML = `<div id="spaces" style="font: 20px serif; width: 400px; text-align: justify; text-align-last: justify; white-space: ${space}"><p><b>one</b> <i>two</i>&nbsp;<u>three</u><s> </s><b>four</b></p>   \n   <p>five</p></div>`;
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector("#spaces")!);
+      const lines = window.harness.ui.lineRects(range);
+      const words = document.querySelectorAll("#spaces b");
+      return { lines, left: words[0]!.getBoundingClientRect().left, right: words[1]!.getBoundingClientRect().right };
+    }, space);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]!.left).toBeCloseTo(left, 0);
+    expect(lines[0]!.right).toBeCloseTo(right, 0);
+  });
+
   it("covers only the selected part", async () => {
     const { page } = await openPage(engine);
     const [line, word, count] = await page.evaluate(html => {

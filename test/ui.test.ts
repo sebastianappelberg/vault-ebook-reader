@@ -54,6 +54,44 @@ describe("mergeLines", () => {
     expect(mergeLines(pieces, { gap: 1 })).toEqual([box(0, 0, 110, 10), box(130, 4, 230, 14)]);
   });
 
+  it("doesn't join two lines of a column through a line of the next column", () => {
+    // The right column's line is a little taller, and has the middles of both left ones within its height.
+    const left = [box(0, 0, 60, 20), box(60, 0, 100, 20), box(0, 18, 50, 38), box(50, 18, 100, 38)];
+    const right = [box(110, 6, 210, 32)];
+    for (const pieces of [[...left, ...right], [...right, ...left].reverse()]) {
+      const lines = mergeLines(pieces, { gap: 0.25 });
+      expect(lines).toEqual([box(0, 0, 100, 19), box(110, 6, 210, 32), box(0, 19, 100, 38)]);
+      expect(mergeLines(pieces.map(({ left, top, right, bottom }) => box(top, left, bottom, right)), { vertical: true })).toHaveLength(3);
+    }
+  });
+
+  // The taller line on either side, near enough to be joined, and the others whole or in pieces.
+  it.each<[string, Box[], Box[]]>([
+    ["whole", [box(0, 6, 100, 32)], [box(106, 0, 206, 20), box(106, 18, 206, 38)]],
+    ["in pieces", [box(0, 6, 40, 32), box(44, 6, 100, 32)],
+      [box(106, 0, 140, 20), box(143, 0, 206, 20), box(106, 18, 120, 38), box(122, 18, 206, 38)]],
+    ["with a first word that has nothing above it", [box(0, 6, 100, 32)],
+      [box(126, 0, 206, 20), box(106, 18, 122, 38), box(125, 18, 206, 38)]],
+    ["with a superscript in the taller line", [box(0, 6, 40, 32), box(40, 3, 48, 17), box(48, 6, 100, 32)],
+      [box(106, 0, 206, 20), box(106, 18, 206, 38)]],
+  ])("keeps two lines apart that are both near a taller one: %s", (_, tall, column) => {
+    const mirror = ({ left, top, right, bottom }: Box) => box(206 - right, top, 206 - left, bottom);
+    const turn = ({ left, top, right, bottom }: Box) => box(top, left, bottom, right);
+    const order = (boxes: Box[]) => boxes.sort((a, b) => a.top - b.top || a.left - b.left);
+    const first = Math.min(...column.filter(({ top }) => top === 0).map(({ left }) => left));
+    const expected = [box(first, 0, 206, 19), box(0, Math.min(...tall.map(({ top }) => top)), 100, 32), box(106, 19, 206, 38)];
+    for (const pieces of [[...tall, ...column], [...column, ...tall].reverse()]) {
+      expect(mergeLines(pieces)).toEqual(expected);
+      expect(order(mergeLines(pieces.map(mirror)))).toEqual(order(expected.map(mirror)));
+      expect(order(mergeLines(pieces.map(turn), { vertical: true }))).toEqual(order(expected.map(turn)));
+    }
+  });
+
+  it("keeps a line whole that starts with a superscript", () => {
+    expect(mergeLines([box(0, 0, 6, 12), box(6, 3, 100, 26), box(100, 14, 106, 28), box(106, 3, 200, 26)]))
+      .toEqual([box(0, 0, 200, 28)]);
+  });
+
   it("doesn't join lines through a large initial", () => {
     const lines = mergeLines([box(0, 0, 30, 60), box(30, 0, 200, 20), box(30, 20, 200, 40), box(30, 40, 200, 60), box(0, 60, 200, 80)]);
     expect(lines).toHaveLength(5);

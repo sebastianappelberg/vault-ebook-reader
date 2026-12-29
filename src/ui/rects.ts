@@ -19,15 +19,18 @@ const flip = ({ left, top, right, bottom }: Box): Box => ({ left: top, top: left
 
 /** The rectangles of a selected or highlighted text. */
 export function lineRects(range: Range, options: LineOptions = {}): Box[] {
-  return mergeLines(textRects(range), options);
+  return joinPieces(textRects(range), options);
 }
 
+/** `blank`: only spaces. It fills the line between two words, but adds nothing at the ends or alone. */
+interface Piece extends Box { blank?: boolean }
+
 /** One rectangle per piece of text. Range.getClientRects alone would add the boxes of whole paragraphs. */
-function textRects(range: Range): Box[] {
+function textRects(range: Range): Piece[] {
   const root = range.commonAncestorContainer;
   const doc = root.ownerDocument ?? (root as Document);
   const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
-  const boxes: Box[] = [];
+  const boxes: Piece[] = [];
   const part = doc.createRange();
   let node: Node | null = root.nodeType === 3 ? root : walker.nextNode();
   for (; node; node = walker.nextNode()) {
@@ -38,20 +41,24 @@ function textRects(range: Range): Box[] {
     const text = (node as Text).data;
     const from = node === range.startContainer ? range.startOffset : 0;
     const to = node === range.endContainer ? range.endOffset : text.length;
-    if (!text.slice(from, to).trim()) continue; // the line breaks between paragraphs
+    const blank = !text.slice(from, to).trim();
     part.setStart(node, from);
     part.setEnd(node, to);
-    for (const { left, top, right, bottom } of part.getClientRects()) boxes.push({ left, top, right, bottom });
+    for (const { left, top, right, bottom } of part.getClientRects()) boxes.push({ left, top, right, bottom, blank });
   }
   return boxes;
 }
 
 /** Joins the pieces of each line. The result has no overlaps, so it can be drawn see-through. */
-export function mergeLines(boxes: readonly Box[], { gap = 0.25, vertical = false }: LineOptions = {}): Box[] {
-  if (vertical) return mergeLines(boxes.map(flip), { gap }).map(flip);
+export function mergeLines(boxes: readonly Box[], options: LineOptions = {}): Box[] {
+  return joinPieces(boxes, options);
+}
+
+function joinPieces(boxes: readonly Piece[], { gap = 0.25, vertical = false }: LineOptions): Box[] {
+  if (vertical) return joinPieces(boxes.map(box => ({ ...flip(box), blank: box.blank })), { gap }).map(flip);
 
   // Which line a piece belongs to can't depend on its order: right-to-left text comes in another one.
-  const lines: { main: Box; boxes: Box[] }[] = [];
+  const lines: { main: Box; boxes: Piece[] }[] = [];
   const pieces = boxes.filter(box => width(box) > 0 && height(box) > 0);
   // The tallest first, so that superscripts join the line they belong to.
   for (const box of [...pieces].sort((a, b) => height(b) - height(a))) {
@@ -72,19 +79,56 @@ export function mergeLines(boxes: readonly Box[], { gap = 0.25, vertical = false
     else lines.push({ main: box, boxes: [box] });
   }
 
-  const merged: Box[] = [];
-  for (const { main, boxes: parts } of lines) {
+  const runs = lines.flatMap(({ main, boxes: parts }) => {
     parts.sort((a, b) => a.left - b.left);
-    let current: Box | undefined;
-    for (const part of parts) {
-      if (current && part.left - current.right <= gap * height(main)) {
-        current.top = Math.min(current.top, part.top);
-        current.right = Math.max(current.right, part.right);
-        current.bottom = Math.max(current.bottom, part.bottom);
-      } else merged.push(current = { ...part });
-    }
+    const space = gap * height(main);
+    // A line can be level with two lines of the column beside it, and belongs to neither of them then.
+    const stacks = parts.flatMap((a, i) => parts.slice(i + 1).filter(b => areStacked(a, b)).map(b => [a, b] as const));
+    const beside = new Set(parts.filter(part => stacks.some(stack =>
+      stack.every(other => height(part) >= height(other) && areLevel(part, other)))));
+    if (!beside.size) return findRuns(parts, space);
+    // So the lines of that column are put together first, and only what is in none of them can join it.
+    const others = findRuns(parts.filter(part => !beside.has(part)), space);
+    const rows = others.filter(run => others.some(other => areStacked(cover(run), cover(other))));
+    const inRows = new Set(rows.flat());
+    return [...rows, ...findRuns(parts.filter(part => !inRows.has(part)), space)];
+  });
+  return separate(runs.map(run => run.filter(({ blank }) => !blank)).filter(run => run.length).map(cover));
+}
+
+/** Pieces, sorted from left to right, that go on at one height with no more than `space` between them. */
+function findRuns(parts: readonly Piece[], space: number): Piece[][] {
+  const runs: { parts: Piece[]; right: number; tallest: Piece }[] = [];
+  for (const part of parts) {
+    const run = runs.findLast(({ right, tallest }) => part.left - right <= space && areLevel(tallest, part));
+    if (run) {
+      run.parts.push(part);
+      run.right = Math.max(run.right, part.right);
+      if (height(part) > height(run.tallest)) run.tallest = part;
+    } else runs.push({ parts: [part], right: part.right, tallest: part });
   }
-  return separate(merged);
+  return runs.map(({ parts }) => parts);
+}
+
+function cover(boxes: readonly Box[]): Box {
+  return {
+    left: Math.min(...boxes.map(({ left }) => left)),
+    top: Math.min(...boxes.map(({ top }) => top)),
+    right: Math.max(...boxes.map(({ right }) => right)),
+    bottom: Math.max(...boxes.map(({ bottom }) => bottom)),
+  };
+}
+
+/** Whether two pieces can be in one line: the middle of the less tall one is within the other. */
+function areLevel(a: Box, b: Box): boolean {
+  const [tall, low] = height(a) < height(b) ? [b, a] : [a, b];
+  const middle = (low.top + low.bottom) / 2;
+  return middle >= tall.top && middle <= tall.bottom;
+}
+
+/** Whether one is above the other, as two lines of a column are. */
+function areStacked(a: Box, b: Box): boolean {
+  return a.left < b.right && b.left < a.right && !areLevel(a, b);
 }
 
 /**

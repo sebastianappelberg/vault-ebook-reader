@@ -29,6 +29,13 @@ export class EPUB {
   });
   init(): Promise<this>;
   sections: Section[];
+  resources: {
+    /** The package document. */
+    opf: Document;
+    spine: { idref: string; linear: string | null; properties?: string[] }[];
+    /** The position of each item of the spine, also of those that `sections` leaves out. */
+    cfis: string[];
+  };
   toc?: TocItem[] | null;
   dir: string | null;
   metadata: {
