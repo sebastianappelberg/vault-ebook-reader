@@ -5,6 +5,7 @@ import type { BookView, Capture, Highlight, Placement } from "../../src/contract
 import { createEpubView } from "../../src/epub";
 import { createPdfView } from "../../src/pdf";
 import { newHighlight } from "../../src/shell/highlight";
+import { Reader } from "../../src/shell/reader";
 import * as ui from "../../src/ui";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "lib/pdfjs/build/pdf.worker.mjs";
@@ -39,6 +40,23 @@ const harness = {
     const highlight = newHighlight(capture);
     harness.view!.clearSelection();
     return { highlight, placements: await harness.show([...shown, highlight]) };
+  },
+
+  /** Opens a PDF in the real shell, with highlights that are in its notes. `notices` gets what it tells the owner. */
+  async openReader(data: ArrayBuffer, highlights: Highlight[], notices: string[]): Promise<Reader> {
+    // Inside the elements that Obsidian has around it, for the shell's styles.
+    const book = document.querySelector<HTMLElement>("#book")!;
+    book.className = "workspace-leaf-content";
+    const root = book.appendChild(document.createElement("div"));
+    root.className = "view-content";
+    root.style.height = "100%";
+    const reader = new Reader({
+      root, path: "a.pdf", name: "a", read: async () => data,
+      store: { load: async () => ({ highlights, problems: [] }), add: async () => {}, remove: async () => {}, onChange: () => () => {} },
+      createView: () => createPdfView(pdfjs), notify: message => notices.push(message), added: () => [],
+    });
+    await reader.open();
+    return reader;
   },
 
   /** Replaces all highlights. */

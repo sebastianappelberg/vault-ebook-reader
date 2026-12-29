@@ -115,7 +115,7 @@ book-sha256: 3b1f…
 
 - **EPUB:** an EPUB CFI (`epubcfi(/6/8!/4/2/1:15)`) for each end, computed against the chapter as it is in the book file, not our rendered copy. The two ends may be in different chapters.
 - **PDF:** `page=12&char=345` for each end. The page is 1-based, and the character counts UTF-16 units in that page's text: the `str` of the text items joined, with `\n` where an item has `hasEOL`. The two ends may be on different pages.
-- **Placing:** read the text at the stored position; if it equals the quote ignoring whitespace, it is exact. Otherwise search for the quote, using `before`, `after` and `pos` to choose between repeats. Otherwise it is unplaced. The search covers the whole book without rendering it. It ignores differences in whitespace, soft hyphens and Unicode composition (NFC).
+- **Placing:** read the text at the stored position; if it equals the quote ignoring whitespace, it is exact. Otherwise search for the quote, using `before`, `after` and `pos` to choose between repeats. Otherwise it is unplaced. The search covers the whole book without rendering it. It ignores differences in whitespace, soft hyphens and Unicode composition (NFC). A view never changes a placement by itself: what `setHighlights` resolved with stays true until it is called again, which places everything afresh. If a page or chapter that couldn't be read is read later, it shows the highlights already placed on it, and unplaced ones stay unplaced until then.
 - A moved or unplaced highlight isn't rewritten in the note in stage 0; it is only shown and counted.
 
 ## Views

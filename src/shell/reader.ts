@@ -269,17 +269,26 @@ export class Reader {
     await this.reload();
   }
 
+  private placeOf(id: string): Anchor | null {
+    const placement = this.placements.get(id);
+    if (placement?.state === "moved") return placement.at;
+    return placement?.state === "exact" ? this.highlights.find(highlight => highlight.id === id)?.at ?? null : null;
+  }
+
   /** Scrolls to a highlight, once the book is open. */
   async goToHighlight(id: string): Promise<void> {
     await this.open();
     await this.jobs;
+    let at = this.placeOf(id);
+    // A page that couldn't be read then may be readable now. The view only looks again when it is asked.
+    if (!at && this.highlights.some(highlight => highlight.id === id)) {
+      await this.inTurn(() => this.show());
+      at = this.placeOf(id);
+    }
     if (!this.view || this.destroyed) return; // the reason is on screen
-    const highlight = this.highlights.find(highlight => highlight.id === id);
-    if (!highlight) return this.options.notify("This highlight isn't in the book's note any more.");
-    const placement = this.placements.get(id);
-    let at: Anchor | null = null;
-    if (placement?.state === "exact") at = highlight.at;
-    else if (placement?.state === "moved") at = placement.at;
+    if (!this.highlights.some(highlight => highlight.id === id)) {
+      return this.options.notify("This highlight isn't in the book's note any more.");
+    }
     if (!at) return this.options.notify("This highlight couldn't be placed in the book.");
     try {
       await this.view.goTo(at);

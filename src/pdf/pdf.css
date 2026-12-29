@@ -1,0 +1,124 @@
+.ver-pdf {
+  position: absolute;
+  inset: 0;
+  overflow-x: auto;
+  overflow-y: scroll;
+  overflow-anchor: none; /* we keep the place ourselves, as WebKit doesn't */
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y; /* no pinch: the shell has buttons for the size */
+  background: var(--background-secondary, #e4e4e4);
+}
+
+.ver-pdf-pages {
+  position: relative;
+  min-width: 100%;
+}
+
+/* A page and the space around it, so that every point belongs to a page. */
+.ver-pdf-slot {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  overflow: clip;
+  contain: layout style;
+}
+
+.ver-pdf-page {
+  position: absolute;
+  isolation: isolate;
+  background: #fff; /* also in dark mode */
+  color-scheme: only light;
+  box-shadow: 0 0 3px rgb(0 0 0 / 35%);
+}
+
+.ver-pdf-page canvas {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ver-pdf-failed {
+  position: absolute;
+  inset: 40% 0 auto;
+  color: #555;
+  text-align: center;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Laid out once, larger than it is shown, and scaled to the page. */
+.ver-pdf-text {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+}
+
+/*
+ * One line of text. The padding fills the part of the page that belongs to it. Not see-through by `opacity`:
+ * WebKit hides the handles of a selection in text that is.
+ */
+.ver-pdf-line {
+  position: absolute;
+  box-sizing: content-box;
+  margin: 0;
+  overflow: clip;
+  color: transparent;
+  caret-color: transparent;
+  cursor: text;
+  direction: ltr;
+  font-family: sans-serif;
+  font-style: normal;
+  font-weight: normal;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  font-feature-settings: normal;
+  letter-spacing: 0;
+  line-height: 0;
+  text-align: left;
+  text-indent: 0;
+  text-rendering: geometricPrecision;
+  text-shadow: none;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  text-transform: none;
+  white-space: pre;
+  word-spacing: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Gives the line its height and its baseline, whatever font the device uses. */
+.ver-pdf-line::before {
+  content: "";
+  display: inline-block;
+  width: 0;
+  height: var(--ver-height);
+  vertical-align: var(--ver-below);
+}
+
+.ver-pdf-line span {
+  color: transparent;
+  line-height: 0;
+}
+
+.ver-pdf-line .ver-pdf-whole {
+  display: inline-block;
+  transform-origin: 0 0;
+  unicode-bidi: isolate;
+}
+
+.ver-pdf-line::selection,
+.ver-pdf-line span::selection {
+  background: rgb(0 90 255 / 28%);
+  color: transparent;
+}
+
+.ver-pdf-line br::selection {
+  background: transparent;
+}

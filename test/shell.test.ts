@@ -346,6 +346,21 @@ describe("a link to a highlight", () => {
     expect(s.notify).toHaveBeenLastCalledWith("This highlight isn't in the book's note any more.");
     expect(s.view.goTo).toHaveBeenCalledTimes(2);
   });
+
+  it("tries to place it again, as its page may be readable by now", async () => {
+    const s = setup();
+    const lost = newHighlight(CAPTURE);
+    const at = { start: "20", end: "29" };
+    s.store.load.mockResolvedValue({ highlights: [lost], problems: [] });
+    s.view.setHighlights.mockResolvedValueOnce([{ id: lost.id, state: "unplaced" }]);
+    s.view.setHighlights.mockResolvedValue([{ id: lost.id, state: "moved", at, pos: 0.5 }]);
+    await s.reader.open();
+    expect(s.message()).toBe("1 highlight couldn't be placed in the book.");
+    await s.reader.goToHighlight(lost.id);
+    expect(s.view.goTo).toHaveBeenLastCalledWith(at);
+    expect(s.message()).toBe("");
+    expect(s.notify).not.toHaveBeenCalled();
+  });
 });
 
 it("changes the scale in steps, within limits", async () => {
