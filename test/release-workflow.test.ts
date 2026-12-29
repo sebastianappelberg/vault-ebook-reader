@@ -45,9 +45,9 @@ function publish(uploadStatus: string): { ok: boolean; calls: string; output: st
 }
 
 /**
- * Runs the version check in a clone whose manifest says 1.2.3, with main at `latest`. `drafts` is what GitHub lists for 1.2.3.
+ * Runs the version check in a clone whose manifest says 1.2.3, with main at a later commit if `later` gives its version. `drafts` is what GitHub lists for 1.2.3.
  */
-function check(event: string, drafts: string, latest = "1.2.3"): { ok: boolean; result: string; output: string; calls: string } {
+function check(event: string, drafts: string, later?: string): { ok: boolean; result: string; output: string; calls: string } {
   const dir = mkdtempSync(join(tmpdir(), "release-check-"));
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, stdio: "pipe" });
@@ -62,13 +62,14 @@ function check(event: string, drafts: string, latest = "1.2.3"): { ok: boolean; 
     execFileSync("git", ["init", "-q", "-b", "main", origin]);
     commit("1.2.3");
     git(dir, "clone", "-q", origin, clone);
-    commit(latest);
+    if (later) commit(later);
+    const SHA = git(clone, "rev-parse", "HEAD").toString().trim();
     writeFileSync(join(dir, "step.sh"), stepScript("Check the version can be released from this commit"));
     writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "gh $*" >> "${dir}/calls"\nprintf '${drafts}'\n`);
     chmodSync(join(dir, "gh"), 0o755);
     writeFileSync(join(dir, "calls"), "");
     writeFileSync(join(dir, "out"), "");
-    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: join(dir, "out") };
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", GITHUB_EVENT_NAME: event, SHA, GITHUB_OUTPUT: join(dir, "out") };
     let ok = true;
     let output: string;
     try {
@@ -122,10 +123,10 @@ describe.skipIf(process.platform === "win32")("release workflow version check", 
     expect(check("workflow_dispatch", "false\\n")).toMatchObject({ ok: false, result: "" });
   });
 
-  it("does nothing by itself for a version main has moved past", () => {
-    const run = check("workflow_run", "", "1.2.4");
+  it.each(["1.2.3", "1.2.4"])("does nothing by itself for a commit main has moved past, to version %s", later => {
+    const run = check("workflow_run", "", later);
     expect(run).toMatchObject({ ok: true, result: "release=false\n" });
-    expect(run.output).toContain("main is at 1.2.4 now");
+    expect(run.output).toContain("::notice::Not releasing");
   });
 
   it("refuses a version with a leftover draft", () => {

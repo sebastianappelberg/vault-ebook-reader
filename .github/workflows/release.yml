@@ -4,9 +4,10 @@
 # Obsidian take only those three files.
 #
 # Runs by itself when the Test workflow passes on main, and publishes the commit that was
-# tested if its manifest version has no release yet; otherwise it does nothing. It can also be
-# run by hand, without waiting for Test: it then releases the commit it runs on. A version that
-# already has a release is never published again, so published assets never change.
+# tested if it is still the latest on main and its manifest version has no release yet; otherwise
+# it does nothing. It can also be run by hand, without waiting for Test: it then releases the commit
+# it runs on. A version that already has a release is never published again, so published assets
+# never change.
 name: Release
 
 on:
@@ -65,12 +66,12 @@ jobs:
             echo "::error::Release $version is already published. Bump the version (npm version x.y.z) to release again."
             exit 1
           fi
-          # Testing an old commit again must not publish a version main has moved past.
+          # Testing an old commit again must not publish it, not even if main has the same version.
           if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
             git fetch --quiet --depth=1 origin main
-            latest=$(git show FETCH_HEAD:manifest.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")
-            if [ "$latest" != "$version" ]; then
-              echo "::notice::Not releasing $version: main is at $latest now."
+            latest=$(git rev-parse FETCH_HEAD)
+            if [ "$latest" != "$SHA" ]; then
+              echo "::notice::Not releasing $SHA: main is at $latest now, which is released once its own Test passes."
               echo "release=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi

@@ -39,7 +39,7 @@ This repository is public. Commit only generated or public-domain books, and no 
 - `lineRects(range, { gap, vertical })` gives one rectangle per line, in the coordinates of the range's window. For PDF text layers use a `gap` of about 1, as they have no text between words. `mergeLines` does the same for rectangles you already have.
 - `createHighlightLayer(parent, { blend })` draws them. `parent` must be positioned and move with the text. Every rectangle carries `data-highlight`, which the tests look for, so both views must draw with it. Use `blend: "multiply"` where the page is always white.
 - `isolateTouch(element)`: the shell has done this for the container already.
-- `logError(where, error)` notes an error for **Copy test report**, and shows it in the console. Use it for every error that is caught. The report must be safe to publish: `where` may only have fixed words and numbers, and `redact` cuts names out of the error's message. If you write a message with a name in it, add it to `test/report.test.ts`.
+- `logError(where, error)` notes an error for **Copy test report**, and shows it in the console. Use it for every error that is caught. The report must be safe to publish: `where` may only have fixed words and numbers, and an error's message is left out, as it can hold any name. What is kept is its kind, the system's code, places in the code and its `cause`: give that to an error you make from another.
 
 `src/epub/archive.ts`: `openEpub(data)` gives a foliate-js `EPUB`, reading the zip without workers.
 

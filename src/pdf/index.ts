@@ -62,7 +62,7 @@ function readable(error: any): Error {
     InvalidPDFException: "The file is damaged, or it isn't a PDF.",
     FormatError: "The file is damaged.",
   };
-  return new Error(reasons[error?.name] ?? `The PDF can't be read (${error?.message || error || "unknown reason"}).`);
+  return new Error(reasons[error?.name] ?? `The PDF can't be read (${error?.message || error || "unknown reason"}).`, { cause: error });
 }
 
 // PDF.js has types only in pdfjs-dist, and Obsidian's copy is another version. Hence `any`.

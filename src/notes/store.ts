@@ -160,7 +160,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       for (let folder; (folder = folders.pop()) !== undefined;) {
         const place = folder;
         const found = await unlessGone(place, () => vault.adapter.list(place))
-          .catch(error => { throw new Error(`the folder ${place} can't be read: ${reason(error)}`); });
+          .catch(error => { throw new Error(`the folder ${place} can't be read: ${reason(error)}`, { cause: error }); });
         if (!found) complete = false;
         paths.push(...found?.files.filter(path => visible(path) && /\.md$/i.test(path)) ?? []);
         folders.push(...found?.folders.filter(visible) ?? []);

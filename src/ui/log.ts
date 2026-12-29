@@ -1,22 +1,20 @@
-// What went wrong lately, for the test report that the owner copies. It must be safe to publish, so an error's
-// own words are kept only as far as they can't name a book, a note or a folder.
+// What went wrong lately, for the test report that the owner copies. It must be safe to publish. An error's message
+// can hold the name of a book, a note or a file in any form, so it stays out: it is on screen and in the console.
 
 const KEPT = 20;
 const kept: string[] = [];
 
-/** Errors of the engine itself. Their messages quote code, not data. */
-const isEngine = (error: Error) => ["TypeError", "ReferenceError", "RangeError"].includes(error.name);
-
-/** A message without what can be a name or a path. Rather too much is cut than too little. */
-export function redact(message: string, quotesCode = false): string {
-  return message
-    // Up to the last file, as names can have spaces and quotes in them.
-    .replace(/^[^]*\.(md|epub|pdf|x?html?|opf|ncx|css|svg|xml)\b/i, "…")
-    .replace(/\b(folder) [^]*( can't be)/i, "$1 …$2")
-    .replace(/["“”«»][^]*["“”«»]/, "…")
-    .replace(quotesCode ? /'[^']*[^\w.$()[\]'][^']*'/g : /(?<!\w)'[^]*'/, "…")
-    .replace(/\S*[\\/](?:[^]*[\\/])?\S*/, "…")
-    .slice(0, 200);
+/** The kind of an error, the system's code, where in the code it happened, and the same of its cause. */
+function describe(error: unknown): string {
+  if (!error || typeof error !== "object") return typeof error;
+  const { name, code, stack, cause } = error as Record<string, unknown>;
+  const kind = /^[A-Za-z]*(Error|Exception)$/.exec(String(name))?.[0] ?? "Error";
+  const known = /^E[A-Z0-9]+$/.exec(String(code))?.[0];
+  // Only these files, as the stack of Chromium begins with the message.
+  const places = [...String(stack).matchAll(/(plugin:vault-ebook-reader|\/app\.js|\/pdf(?:\.worker)?\.min\.m?js):(\d+:\d+)/g)]
+    .slice(0, 4).map(([, file, at]) => `${file!.startsWith("/") ? file!.slice(1) : "main.js"}:${at}`);
+  return kind + (known ? ` ${known}` : "") + (places.length ? ` (${places.join(", ")})` : "")
+    + (cause && cause !== error ? `, from ${describe(cause)}` : "");
 }
 
 /**
@@ -24,15 +22,7 @@ export function redact(message: string, quotesCode = false): string {
  */
 export function logError(where: string, error: unknown) {
   console.warn(`Vault Ebook Reader: ${where}.`, error);
-  let what: string = typeof error;
-  let place = "";
-  if (error && typeof error === "object") {
-    const { name = "Error", message = "", stack = "", code } = error as Error & { code?: unknown };
-    what = `${name}${typeof code === "string" ? " " + code : ""}: ${redact(String(message), isEngine(error as Error))}`;
-    const at = /plugin:vault-ebook-reader:(\d+:\d+)/.exec(String(stack));
-    if (at) place = ` (main.js:${at[1]})`;
-  }
-  kept.push(`${new Date().toISOString().slice(11, 19)} ${where}: ${what}${place}`);
+  kept.push(`${new Date().toISOString().slice(11, 19)} ${where}: ${describe(error)}`);
   if (kept.length > KEPT) kept.shift();
 }
 

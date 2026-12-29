@@ -1,41 +1,58 @@
 // @vitest-environment jsdom
 // The test report, which the owner may paste anywhere: it must not name what is read.
+import { strToU8, zipSync } from "fflate";
 import { expect, it, vi } from "vitest";
+import { openArchive } from "../src/epub/archive";
 import { engineOf, testReport } from "../src/shell/report";
 import { lastErrors, logError } from "../src/ui";
-import { redact } from "../src/ui/log";
 
-it.each([
-  ["EACCES: permission denied, open '/storage/emulated/0/My Vault/Book notes/Bob's Diary.md'"],
-  ["Book notes/My Secret Diary.md can't be read: EIO: i/o error"],
-  ["its id is there more than once, in Secret/A.md and Diary B.md. Delete the other copies of it, or links to it, by hand"],
-  ["the folder My Secret Diary can't be read: no access"],
-  ["the folder Private/My Secret Diary can't be read: no access"],
-  ["ENOENT: no such file or directory, stat 'C:\\Users\\Bob\\Secret Diary\\x'"],
-  ["File does not exist: C:\\Users\\Bob\\Secret Diary\\x"],
-  ['Unexpected token "Secret Diary" in JSON'],
-  ["“Secret Diary” isn't valid"],
-  ["Failed to load capacitor://localhost/_capacitor_file_/Secret%20Diary.epub?1"],
-])("cuts names out of an error: %s", message => {
-  for (const quotesCode of [false, true]) expect(redact(message, quotesCode)).not.toMatch(/secret|diary|bob|vault|private/i);
-});
-
-it("keeps what helps to find a fault", () => {
-  expect(redact("the file isn't an EPUB, or it is damaged")).toBe("the file isn't an EPUB, or it is damaged");
-  expect(redact("Cannot read properties of null (reading 'width')", true)).toBe("Cannot read properties of null (reading 'width')");
-  expect(redact("EACCES: permission denied, open '/a/b.md'")).not.toBe("");
-});
-
-it("keeps the last 20 errors, with the place in main.js", () => {
+const logged = (error: unknown) => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  for (let i = 0; i < 25; i++) logError(`page ${i} can't be drawn`, new TypeError("x is null"));
-  const error = Object.assign(new Error("denied, open '/v/Secret.md'"), { code: "EACCES" });
-  error.stack = "Error\n    at a.b (plugin:vault-ebook-reader:12:3456)\n    at /home/bob/x";
   logError("The highlight was NOT saved", error);
-  expect(warn).toHaveBeenCalledTimes(26);
+  expect(warn).toHaveBeenCalledOnce(); // with all of it, on the owner's own screen
+  warn.mockRestore();
+  return lastErrors().at(-1)!.replace(/^\d\d:\d\d:\d\d The highlight was NOT saved: /, "");
+};
+
+it("names no file of a damaged EPUB", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const data = zipSync({
+    "META-INF/container.xml": strToU8(`<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+      <rootfile full-path="My Secret Diary.package" media-type="application/oebps-package+xml"/></rootfiles></container>`),
+    "My Secret Diary.package": strToU8("<package><metadata></package>"),
+  });
+  await expect(openArchive(new Uint8Array(data).buffer)).rejects.toThrow("the EPUB is damaged");
+  expect(String(warn.mock.calls[0]![1])).toContain("My Secret Diary.package"); // so the name was there to be told
+  expect(lastErrors().at(-1)).toMatch(/^\d\d:\d\d:\d\d the package of the EPUB can't be read: Error$/);
+  warn.mockRestore();
+});
+
+it("keeps nothing of an error that can be a name", () => {
+  const secret = "My Secret Diary.package";
+  expect(logged(new Error(secret))).toBe("Error");
+  expect(logged(new TypeError(`"${secret}" cannot be parsed as a URL.`))).toBe("TypeError");
+  expect(logged(new Error(`the folder ${secret} can't be read`, { cause: Object.assign(new Error(secret), { code: "EACCES" }) }))).toBe("Error, from Error EACCES");
+  expect(logged({ name: secret, message: secret, code: secret, stack: `at /home/${secret}:1:2` })).toBe("Error");
+  expect(logged(secret)).toBe("string");
+  expect(logged(null)).toBe("object");
+});
+
+it("keeps the places in the code", () => {
+  const error = new RangeError("Secret");
+  error.stack = `RangeError: Secret
+    at a.b (plugin:vault-ebook-reader:12:3456)
+    at c (app://obsidian.md/lib/pdfjs/pdf.min.mjs:1:20)
+    at d (app://obsidian.md/app.js:3:40)
+    at /home/bob/Secret.js:5:6`;
+  expect(logged(error)).toBe("RangeError (main.js:12:3456, pdf.min.mjs:1:20, app.js:3:40)");
+});
+
+it("keeps the last 20 errors", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  for (let i = 0; i < 25; i++) logError(`page ${i} can't be drawn`, null);
+  warn.mockRestore();
   expect(lastErrors()).toHaveLength(20);
-  expect(lastErrors()[0]).toMatch(/^\d\d:\d\d:\d\d page 6 can't be drawn: TypeError: x is null$/);
-  expect(lastErrors().at(-1)).toMatch(/ The highlight was NOT saved: Error EACCES: …'? \(main\.js:12:3456\)$/);
+  expect(lastErrors()[0]).toMatch(/ page 5 can't be drawn: object$/);
 });
 
 it.each([
@@ -55,7 +72,7 @@ it("reads like this", () => {
       screen: { width: 390, height: 844 }, innerWidth: 390, innerHeight: 844, devicePixelRatio: 3,
     } as Window,
     book: { format: "pdf", size: 32_100_000, zoom: 1.15, opening: 1234, exact: 3, moved: 1, unplaced: 2, unreadable: 0, width: 390, height: 540 },
-    errors: ["12:00:00 page 4 can't be drawn: Error: no memory"],
+    errors: ["12:00:00 page 4 can't be drawn: Error (main.js:1:2)"],
   };
   expect(testReport(facts)).toBe(`Vault Ebook Reader 0.0.1, Obsidian 1.16.2
 Platform: iOS app, phone layout, iOS 17.5
@@ -66,7 +83,7 @@ Book: PDF, 32.1 MB, opened in 1.2 s
 Zoom: 115 %, book area 390 × 540
 Highlights: 4 placed (1 of them found again by their text), 2 unplaced, 0 unreadable
 Last errors: 1
-12:00:00 page 4 can't be drawn: Error: no memory
+12:00:00 page 4 can't be drawn: Error (main.js:1:2)
 `);
   expect(testReport({ ...facts, book: null, errors: [] })).toMatch(/\nBook: none open\nLast errors: none\n$/);
 });
