@@ -52,7 +52,7 @@ const harness = {
     root.style.height = "100%";
     const reader = new Reader({
       root, path: "a.pdf", name: "a", read: async () => data,
-      store: { load: async () => ({ highlights, problems: [] }), add: async () => {}, remove: async () => {}, onChange: () => () => {} },
+      store: { load: async () => ({ highlights, problems: [] }), add: async () => {}, remove: async () => {}, searched: async () => {}, onChange: () => () => {} },
       createView: () => createPdfView(pdfjs), notify: message => notices.push(message), added: () => [],
     });
     await reader.open();

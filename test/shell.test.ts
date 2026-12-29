@@ -31,6 +31,7 @@ function setup(options: Partial<ReaderOptions> = {}) {
     load: vi.fn<HighlightStore["load"]>(async () => ({ highlights: [...saved], problems: [] as string[] })),
     add: vi.fn<HighlightStore["add"]>(async (_book, highlight) => { saved = [...saved, highlight]; changed(); }),
     remove: vi.fn<HighlightStore["remove"]>(async (_book, id) => { saved = saved.filter(h => h.id !== id); changed(); }),
+    searched: vi.fn<HighlightStore["searched"]>(async () => {}),
     onChange: vi.fn<HighlightStore["onChange"]>((_book: BookRef, listener) => { changed = listener; return unsubscribe; }),
   };
   const notify = vi.fn<(message: string) => void>();
@@ -345,6 +346,30 @@ describe("a link to a highlight", () => {
     await s.reader.goToHighlight("unknown");
     expect(s.notify).toHaveBeenLastCalledWith("This highlight isn't in the book's note any more.");
     expect(s.view.goTo).toHaveBeenCalledTimes(2);
+    expect(s.message()).not.toContain("Looking");
+  });
+
+  it("waits for the search if its note isn't known yet", async () => {
+    const s = setup();
+    const highlight = newHighlight(CAPTURE);
+    let found = () => {};
+    s.store.searched.mockReturnValue(new Promise(resolve => { found = resolve; }));
+    const jump = s.reader.goToHighlight(highlight.id);
+    await vi.waitFor(() => expect(s.message()).toBe("Looking for the highlight…"));
+    s.store.load.mockResolvedValue({ highlights: [highlight], problems: [] });
+    found();
+    await jump;
+    expect(s.view.goTo).toHaveBeenLastCalledWith(CAPTURE.at);
+    expect(s.notify).not.toHaveBeenCalled();
+    expect(s.message()).toBe("");
+  });
+
+  it("says so if the search fails", async () => {
+    const s = setup();
+    s.store.searched.mockRejectedValue(new Error("the folder x can't be read"));
+    await s.reader.goToHighlight("unknown");
+    expect(s.notify).toHaveBeenCalledTimes(1);
+    expect(s.message()).toBe("The highlight couldn't be looked for: the folder x can't be read");
   });
 
   it("tries to place it again, as its page may be readable by now", async () => {

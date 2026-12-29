@@ -61,7 +61,8 @@ it("says so when a file isn't a book", async () => {
 });
 
 it("opens a link to a highlight, in a book that is closed and has been moved", async () => {
-  app = await openApp({ books: [EPUB.file, PDF.file] });
+  // The book's note links to the book, so Obsidian would ask whether to update the link, and wait.
+  app = await openApp({ books: [EPUB.file, PDF.file], files: { ".obsidian/app.json": `{"alwaysUpdateLinks":true}` } });
   await app.openBook("Books/" + EPUB.file, UNIQUE);
   const id = await app.highlight(UNIQUE);
   await app.run(`${VIEW}.forEach(leaf => leaf.detach());

@@ -2,7 +2,7 @@
 
 An Obsidian plugin for reading and annotating EPUBs and PDFs.
 
-**Highlights are not saved yet.** This build keeps them in memory only: they are gone when Obsidian closes or restarts, or the plugin is turned off. Later builds will save them as Markdown notes in your vault.
+**Highlights are saved as Markdown in your vault**, one note per book, in the folder `Book notes`. You can read them without the plugin, write anything you like between them, and rename or move the note: it is recognised by its `book-sha256` property. Leave the hidden `%% … %%` line under each highlight as it is, as it holds the place in the book. A highlight whose line is damaged stays in the note, and the reader tells you about it. Removing a highlight never removes anything you wrote: if you edited its quote or comment, that text stays in the note.
 
 **This is an early test build.** It exists to find out whether highlighting by touch works well enough on Windows, Android and iPhone. It shows EPUBs as one continuous scroll and PDFs as their real pages, highlights the text you select, and little else. Try it in a vault you can afford to lose, or keep a backup.
 

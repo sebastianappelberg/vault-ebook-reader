@@ -3,7 +3,7 @@
   "name": "Vault Ebook Reader",
   "version": "0.0.1",
   "minAppVersion": "1.7.2",
-  "description": "Early test of highlighting in EPUBs and PDFs. Highlights are not saved yet: they are gone when Obsidian closes.",
+  "description": "Early test of highlighting in EPUBs and PDFs.",
   "author": "Sebastian Appelberg",
   "isDesktopOnly": false
 }

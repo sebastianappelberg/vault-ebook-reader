@@ -1,0 +1,12 @@
+/* The callout of a highlight in a book's note. Not through --callout-color: its form differs between versions of Obsidian. */
+.callout[data-callout="quote"][data-callout-metadata~="yellow"] {
+  border: 0 solid rgb(224, 172, 0);
+  border-inline-start-width: 4px;
+  background-color: rgba(255, 208, 0, 0.18);
+}
+.callout[data-callout="quote"][data-callout-metadata~="yellow"] > .callout-title {
+  color: var(--text-normal);
+}
+.callout[data-callout="quote"][data-callout-metadata~="yellow"] > .callout-title .callout-icon {
+  color: rgb(224, 172, 0);
+}

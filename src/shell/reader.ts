@@ -279,16 +279,25 @@ export class Reader {
   async goToHighlight(id: string): Promise<void> {
     await this.open();
     await this.jobs;
+    const isKnown = () => this.highlights.some(highlight => highlight.id === id);
+    if (this.view && !this.destroyed && !isKnown()) { // its note may not have been found yet
+      this.say("Looking for the highlight…");
+      try {
+        await this.options.store.searched();
+      } catch (error) {
+        if (!this.destroyed) this.fail(`The highlight couldn't be looked for: ${reason(error)}`);
+        return;
+      }
+      await this.reload();
+    }
     let at = this.placeOf(id);
     // A page that couldn't be read then may be readable now. The view only looks again when it is asked.
-    if (!at && this.highlights.some(highlight => highlight.id === id)) {
+    if (!at && isKnown()) {
       await this.inTurn(() => this.show());
       at = this.placeOf(id);
     }
     if (!this.view || this.destroyed) return; // the reason is on screen
-    if (!this.highlights.some(highlight => highlight.id === id)) {
-      return this.options.notify("This highlight isn't in the book's note any more.");
-    }
+    if (!isKnown()) return this.options.notify("This highlight isn't in the book's note any more.");
     if (!at) return this.options.notify("This highlight couldn't be placed in the book.");
     try {
       await this.view.goTo(at);

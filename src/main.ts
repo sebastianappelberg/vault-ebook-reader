@@ -13,7 +13,7 @@ export default class VaultEbookReader extends Plugin {
 
   override onload() {
     this.finder = new BookFinder(this.app);
-    const store = createStore(this.app);
+    const store = createStore(this.app, event => this.registerEvent(event));
     const added = (sha256: string) => {
       let ids = this.added.get(sha256);
       if (!ids) this.added.set(sha256, ids = []);

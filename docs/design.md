@@ -73,6 +73,8 @@ export interface HighlightStore {
   load(book: BookRef): Promise<{ highlights: Highlight[]; problems: string[] }>;
   add(book: BookRef, highlight: Highlight): Promise<void>;   // creates the note if needed; resolves once written
   remove(book: BookRef, id: string): Promise<void>;          // removes only that entry
+  /** Resolves once the whole vault has been searched. Until then `load` may not know every note of a book. */
+  searched(): Promise<void>;
   /** Another device's sync, or an edit by hand, changed this book's notes. */
   onChange(book: BookRef, listener: () => void): () => void;
 }
@@ -95,21 +97,69 @@ book-sha256: 3b1f…
 > My comment on it.
 
 [Open in book](obsidian://vault-ebook-reader?book=3b1f…&highlight=h7k2m9x0qa)
-%% {"id":"h7k2m9x0qa","at":["<start>","<end>"],"pos":0.4213,"before":"…","after":"…","created":"2026-12-28T20:00:00Z"} %%
+%% {"id":"h7k2m9x0qa","at":["<start>","<end>"],"pos":0.4213,"before":"…","after":"…","created":"2026-12-28T20:00:00Z","sum":"12jg6w1","self":"19m9kh0"} %%
 ```
 
-- **An entry** is the quote callout, the link line and the `%% {json} %%` line. The JSON line is what makes it an entry. It is one line, and `%` inside it is written `\u0025`, so nothing in a book can end the comment early.
+- **An entry** is the quote callout, the link line and the `%% {json} %%` line. The JSON line is what makes it an entry. It is one line that starts with `%%`.
+- **Escapes in the JSON:** inside its strings, `%`, `[`, `]`, `#`, `<`, `` ` ``, `~` and `$` are written as `\u0025` and so on. `%%` would end the comment early, Obsidian indexes links and tags even inside comments, and three backticks or tildes would count as a code block when removing.
 - **The quote** is the callout's title line, always one line; paragraphs are joined by a space. Markdown characters are backslash-escaped so it displays as written, and unescaped when read. The lines below are the comment, as raw Markdown.
 - **Colour** comes from `|yellow`. An unknown or missing colour reads as yellow and is not rewritten.
 - **`at` is null** for an unplaced highlight. `source` is `{"from":"readera","id":"…"}` for imported ones. Stage 3 needs nothing else.
+- **`sum`** is a checksum (32-bit FNV-1a, base 36) of the callout's lines, the empty line and the link line as the plugin wrote them, joined by `\n` whatever the note's line endings are. Whoever rewrites an entry must write it anew.
+- **`self`**, always the last key, is the same checksum of the JSON without it. It tells whether anything on the JSON line was edited, which `sum` doesn't cover.
+- **`chapter`** is there only if the highlight's chapter differs from the heading it is under, such as for an unplaced one. It wins over the heading, and can be null.
 - **Unknown JSON keys and frontmatter keys are kept** whenever an entry is rewritten.
 - `status` and `favorite` are added by a later stage; stage 0 doesn't write them.
-- **Order:** a new entry goes after the last one with a `pos` not above its own, under a `##` heading for its chapter, which is added if the neighbouring entry's heading differs. No chapter: no heading. Unplaced entries go under `## Not placed in the book` at the end.
-- **Never rewritten:** any text outside the entry being changed, byte for byte, including line endings, and a note whose frontmatter the owner has edited. All writes go through `vault.process`, so they work from the latest text and don't race a sync or the editor. If the text in an open editor hasn't been saved yet it must survive too.
-- **Damaged entries** (bad JSON, missing callout) stay in the note untouched and are reported as problems. If the JSON is good but the callout was edited by hand, the callout wins for quote, comment and colour.
-- **The same id twice** (after a merge): shown once, both kept in the note.
-- **Finding the note:** by `book-sha256`, never by name, so renaming or moving the note or the book doesn't matter. Don't rely on the metadata cache being ready: a book opened right after start, or a note that has just synced, must still be found, and a second note must not be created.
-- The link leaves out the vault name because it can differ between devices.
+- **Order:** a new entry goes after the last one with a `pos` not above its own, under a `##` heading for its chapter, which is added if there is none at that place. Between two entries of another chapter, that chapter's heading is written again below the new entry. Unplaced entries go under `## Not placed in the book` at the end. Such a heading that has placed entries below it isn't used for a first one; a new one is added at the end.
+- **No chapter:** no heading, unless the entry would then be under another chapter's. Then it is `## No chapter`.
+- **The link** leaves out the vault name because it can differ between devices.
+
+### Reading
+
+- **Lines** end in LF, CRLF or a lone CR, mixed or not. A new entry uses the ending of the line above it.
+- **One scan over the whole note, from its first line.** Every line outside fenced code is treated the same, wherever it stands. Reading and removing don't know of properties, as their ends can be deleted or doubled.
+- **Fenced code** is found first, in one simple scan. A line that starts with three or more backticks or tildes, after any mix of spaces, `>` and list markers, opens a block. The next such line of the same character closes it, if it is at least as long and has nothing behind it. Otherwise the block runs to the end of the note, also when it was opened in a quote. No line in fenced code is read as the plugin's: no hash, link, callout or JSON line. The one exception is code in the comment of an entry, which is a part of its callout. The scan doesn't follow Markdown's nesting, so it can be wrong, and nothing is ever deleted on the strength of it: see Removing.
+- **JSON lines in a block that is never closed** are reported as problems, as such a fence is mostly an accident and hides what is below it.
+- Lenient about callouts edited by hand: the callout wins for quote, comment and colour. But only the callout directly above the link counts, with nothing but empty lines between. If its checksum fails, that is the last `> [!quote` at the outermost level above the link. What stands above it isn't part of the entry.
+- **The link of an entry** is the nearest line above its JSON line, outside fenced code and quotes, that has the link in the form the plugin writes, with the same id. There may be other text on its line. Nothing in between stops the search, be it headings or other JSON lines.
+- **Damaged entries** stay in the note untouched and are reported as problems, and never stop the rest of the note from being read: bad JSON, no link, other text between callout and link, a JSON line inside code, a quote or a list.
+- **The same id more than once** (after a merge, or copied by hand): shown once, all kept in the notes.
+
+### Changing
+
+- **Adding without an entry to follow** puts the new one below the properties, if they look intact: `---`, only lines that can be properties, `---`. If they don't, it goes to the end of the note. A new entry never goes into what the scan takes for code: if a block is never closed, the end of the note is right above it, or above the quote it is in. If the entry couldn't be read afterwards, as when its own comment opens a block and doesn't close it, adding fails and changes nothing. A quote right above the next entry stays with that one.
+- **Never rewritten:** any text outside the entry being changed, byte for byte, including line endings, and a note whose frontmatter the owner has edited.
+- **Removing** takes out callout, link and JSON line if the text directly above the JSON line still matches `sum`. Otherwise someone edited it. Then only the JSON line goes, and the link if its line is byte for byte the one generated for this book's hash and this id. A link to another book is never removed. Everything else stays as ordinary text, so a callout with an edited quote or comment stays. What the owner typed on the JSON's line, before or behind it, stays byte for byte, even if it is only a space.
+- **Only an untouched entry takes a separator along**, which is one with nothing edited on any of its lines: `sum` and `self` both match, and nothing else is on the JSON line. From any other, exactly the lines named above are cut out, each with its own line ending if it has one. No line ending or empty line before them goes, and none is put in, so an empty line can stay, and text below an edited quote can end up right under it.
+- **Adding and then removing gives back the same bytes**, except for headings that adding wrote, unless removing refuses. Adding writes one empty line along with an entry: above it, or below it if there is an empty line above already or it is the first thing in the note. Removing takes one out, above the entry or, at the start of the note, below it, unless two paragraphs or quotes, or a CR and an LF, would then become one. If none is there to keep them apart, one is left.
+- **Headings are never removed.** An empty one is used again by a later highlight of that chapter.
+- **Removing refuses if there is a code block above.** If any line above the entry contains three backticks or three tildes, wherever in the line, nothing changes. It doesn't matter whose line it is or whether the block seems closed. This is a plain search of the text, with no parsing. If callout and link aren't exactly as written, every line above the JSON line counts, the entry's own comment too. The message says so, and that the highlight can be deleted in the note by hand.
+- **Removing refuses if the id occurs anywhere else.** The entry is taken out of the text. If the literal text of its id is still in the rest of that note, or in any other note of the book, nothing changes: copies aren't interpreted, so it doesn't matter whether they are equal, damaged, in the properties, in code or only a link. This includes the entry's own link if it was edited and so has to stay. The message names the notes, so that the owner can delete the others by hand. This is checked on the current text, including unsaved text in open editors, before anything is written. The write then touches one note, and checks again inside `process`.
+- **Removing resolves only** after the entry was really taken out, or when a complete search with no changes during it shows that the id is nowhere. If the note isn't there any more, or Obsidian has reported a change of any note meanwhile, it searches again, up to ten times, and then fails. Waiting for reported changes to be read counts as one of these times, so notes that never stop changing can't hold up what comes after. Creating a note is bounded in the same way.
+- Removing also changes nothing and fails with a message if any note of the vault can't be read, or if the entry's JSON is damaged.
+- All writes go through `vault.process`, so they work from the latest text and don't race a sync. What was typed in an open editor and not saved yet is written in the same step, if the editor started from what is in the file; otherwise Obsidian merges it. This uses `lastSavedData` of Obsidian's editor, which isn't in its declared interface.
+
+### Finding the note
+
+- **A note is about a book** if, outside fenced code, it has a line that is exactly `book-sha256: <64 hex digits>`. Quotes and surrounding spaces are allowed, and the first such line counts. It doesn't matter whether text stands above the properties, whether any highlight is left, or where the note is. No other clue is used.
+- **One complete search per session:** the first time a book is opened, all the vault's notes are read once in the background, and which note is about which book is remembered. Vault events keep that up to date, by reading the changed file again. Obsidian's index and `Book notes/` only decide what is read first, so that known highlights show quickly. If the search finds more for an open book, its `onChange` listeners are called. A link to a highlight that isn't known yet waits for the search.
+- Adding to a note already found doesn't wait for the search. Creating a note, and removing, do.
+- **When a book's note goes missing**, for whatever reason (a delete event, a file that isn't there when it is read, or one that has become something else), the search no longer counts as complete. Creating and removing then wait for a new one. It reads every note in the list of files on the disk, not in Obsidian's, as Obsidian may not have reported yet where the note is now. A note that was really deleted, or renamed, costs one such search. If a folder can't be read for it, creating and removing fail with a message.
+- **A byte order mark** at the start isn't part of the first line. It stays where it is.
+- **Creating:** if the wanted name exists, in any capitals, that file is read at that moment. If it is this book's note, it is used. If it is anything else, an empty file included, the next number is tried. Nothing is remembered between attempts. If a note that may be the book's has been reported by the time the file would be created, it starts over.
+- A file that can't be read is reported and tried again each time. It blocks only removing, and creating a book's first note.
+
+### Out of scope
+
+- A file replaced by one with the same size and time before Obsidian reports it. The event that follows loads it again.
+- Obsidian not reporting a change at all.
+- Changes between the last check inside `process` and Obsidian's own write.
+- Two devices that each create a note while offline. Both notes are read.
+- A sync that moves or replaces a note in the very moment of a write. A second note for the book may appear then. That is accepted as long as both are read and no text is lost.
+- Fenced code in unusual nestings, where the simple scan can differ from Markdown. An example copied from a book note may then be shown as a highlight, a highlight may be hidden until the fence is fixed, or a new highlight may be written inside a code block. This is accepted for stage 0, as no existing text is ever changed or deleted by it.
+- Deliberate forgery of the plugin's own lines, such as an id written with Unicode escapes.
+
+In scope: anything the owner may plausibly type or edit in a note, a sync that arrives at any moment, and a failed read.
 
 ## Positions
 

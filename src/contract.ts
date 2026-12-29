@@ -54,6 +54,8 @@ export interface HighlightStore {
   load(book: BookRef): Promise<{ highlights: Highlight[]; problems: string[] }>;
   add(book: BookRef, highlight: Highlight): Promise<void>;   // creates the note if needed; resolves once written
   remove(book: BookRef, id: string): Promise<void>;          // removes only that entry
+  /** Resolves once the whole vault has been searched. Until then `load` may not know every note of a book. */
+  searched(): Promise<void>;
   /** Another device's sync, or an edit by hand, changed this book's notes. */
   onChange(book: BookRef, listener: () => void): () => void;
 }
