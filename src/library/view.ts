@@ -1,0 +1,138 @@
+// Obsidian's tab for the library, plus its ribbon icon and command.
+import { ItemView, Menu, Notice, TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
+import type { Services } from "../contract";
+import { logError } from "../ui";
+import { bookGeneration } from "./state";
+import { LIBRARY_VIEW_TYPE } from "./store";
+import { LibraryUI, type LibraryHost, type LibraryMenuItem } from "./ui";
+
+interface FileExplorerView {
+  revealInFolder?: (file: TFile) => void;
+}
+
+export class LibraryView extends ItemView {
+  override navigation = true;
+  private ui: LibraryUI | null = null;
+  private readonly services: Services;
+
+  constructor(leaf: WorkspaceLeaf, services: Services) {
+    super(leaf);
+    this.services = services;
+  }
+
+  override getViewType() { return LIBRARY_VIEW_TYPE; }
+  override getDisplayText() { return "Library"; }
+  override getIcon() { return "library"; }
+
+  override async onOpen() {
+    this.ui?.destroy();
+    const host: LibraryHost = {
+      services: this.services,
+      openNote: notePath => this.openNote(notePath),
+      revealInFiles: bookPath => this.revealInFiles(bookPath),
+      readBook: bookPath => this.readBook(bookPath),
+      fileStamp: bookPath => {
+        const file = this.app.vault.getFileByPath(bookPath);
+        return file instanceof TFile
+          ? { size: file.stat.size, mtime: file.stat.mtime, gen: bookGeneration(this.services.library, bookPath) }
+          : null;
+      },
+      notify: message => { new Notice(message, 8000); },
+      showMenu: (anchor, items) => this.showMenu(anchor, items),
+    };
+    this.ui = new LibraryUI(this.contentEl, host);
+  }
+
+  override async onClose() {
+    this.ui?.destroy();
+    this.ui = null;
+  }
+
+  private async openNote(notePath: string): Promise<void> {
+    const file = this.app.vault.getFileByPath(notePath);
+    if (!(file instanceof TFile)) {
+      new Notice(`Couldn't find note: ${notePath}`, 8000);
+      return;
+    }
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType("markdown").find(leaf => {
+      const state = leaf.getViewState().state;
+      return state?.["file"] === file.path;
+    });
+    const leaf = existing ?? workspace.getLeaf("tab");
+    await leaf.openFile(file, { active: true });
+    await workspace.revealLeaf(leaf);
+    workspace.setActiveLeaf(leaf, { focus: true });
+  }
+
+  private async revealInFiles(bookPath: string): Promise<void> {
+    const file = this.app.vault.getFileByPath(bookPath);
+    if (!(file instanceof TFile)) {
+      new Notice(`Couldn't find file: ${bookPath}`, 8000);
+      return;
+    }
+    const explorer = this.app.workspace.getLeavesOfType("file-explorer")[0];
+    if (!explorer) {
+      new Notice("The file list plugin isn't open.");
+      return;
+    }
+    await this.app.workspace.revealLeaf(explorer);
+    (explorer.view as FileExplorerView | undefined)?.revealInFolder?.(file);
+  }
+
+  private async readBook(bookPath: string): Promise<ArrayBuffer> {
+    const file = this.app.vault.getFileByPath(bookPath);
+    if (!(file instanceof TFile)) {
+      throw new Error(`${bookPath} isn't in the vault any more.`);
+    }
+    return this.app.vault.readBinary(file);
+  }
+
+  private showMenu(anchor: { x: number; y: number } | HTMLElement, items: LibraryMenuItem[]) {
+    const menu = new Menu();
+    for (const entry of items) {
+      menu.addItem(item => {
+        item.setTitle(entry.label);
+        if (entry.icon) item.setIcon(entry.icon);
+        if (entry.checked !== undefined) item.setChecked(entry.checked);
+        item.onClick(() => entry.onClick());
+      });
+    }
+    if ("getBoundingClientRect" in anchor) {
+      const rect = anchor.getBoundingClientRect();
+      menu.showAtPosition({ x: rect.left, y: rect.bottom });
+    } else {
+      menu.showAtPosition(anchor);
+    }
+  }
+}
+
+/** Adds the library's tab, icon and commands. Returns what opens it. */
+export function registerLibrary(plugin: Plugin, services: Services): () => Promise<void> {
+  plugin.registerView(LIBRARY_VIEW_TYPE, leaf => new LibraryView(leaf, services));
+
+  const openLibrary = async (): Promise<void> => {
+    const { workspace } = plugin.app;
+    try {
+      let leaf = workspace.getLeavesOfType(LIBRARY_VIEW_TYPE)[0];
+      if (!leaf) {
+        leaf = workspace.getLeaf("tab");
+        await leaf.setViewState({ type: LIBRARY_VIEW_TYPE, active: true });
+      }
+      await workspace.revealLeaf(leaf);
+      workspace.setActiveLeaf(leaf, { focus: true });
+    } catch (error) {
+      logError("the library tab can't be opened", error);
+      new Notice(`The library couldn't be opened: ${error instanceof Error ? error.message : String(error)}`, 8000);
+    }
+  };
+
+  plugin.addRibbonIcon("library", "Open library", () => void openLibrary());
+  plugin.addCommand({
+    id: "open-library",
+    name: "Open library",
+    callback: () => void openLibrary(),
+  });
+
+  return openLibrary;
+}

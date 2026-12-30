@@ -1,6 +1,21 @@
 import type { App, TFile } from "obsidian";
 import { formatOf, sha256Hex } from "../shared";
 
+/** The books that notes with this hash link to in their `book` property. Only a shortcut: it can be outdated. */
+export function linkedFromNotes(app: App, sha256: string): TFile[] {
+  const { metadataCache, vault } = app;
+  if (!metadataCache || typeof vault.getMarkdownFiles !== "function") return [];
+  const found = new Set<TFile>();
+  for (const note of vault.getMarkdownFiles()) {
+    const properties = metadataCache.getFileCache(note)?.frontmatter;
+    if (properties?.["book-sha256"] !== sha256) continue;
+    const link = /^\[\[([^\]|#]+)/.exec(String(properties["book"]))?.[1];
+    const file = link && metadataCache.getFirstLinkpathDest(link, note.path);
+    if (file && formatOf(file.extension)) found.add(file);
+  }
+  return [...found];
+}
+
 /** Finds books by their hash, wherever they are in the vault. Remembers the hashes it has worked out. */
 export class BookFinder {
   private readonly app: App;
@@ -11,7 +26,7 @@ export class BookFinder {
   }
 
   async find(sha256: string): Promise<TFile | null> {
-    const linked = this.linkedFromNotes(sha256);
+    const linked = linkedFromNotes(this.app, sha256);
     // Reading every book can take a while, so the ones a note names come first, then the small ones.
     const rest = this.app.vault.getFiles()
       .filter(file => formatOf(file.extension) && !linked.includes(file))
@@ -33,19 +48,5 @@ export class BookFinder {
     } catch {
       return null; // one unreadable book mustn't hide the others
     }
-  }
-
-  /** The books that notes with this hash link to in their `book` property. Only a shortcut: it can be outdated. */
-  private linkedFromNotes(sha256: string): TFile[] {
-    const { metadataCache, vault } = this.app;
-    const found = new Set<TFile>();
-    for (const note of vault.getMarkdownFiles()) {
-      const properties = metadataCache.getFileCache(note)?.frontmatter;
-      if (properties?.["book-sha256"] !== sha256) continue;
-      const link = /^\[\[([^\]|#]+)/.exec(String(properties["book"]))?.[1];
-      const file = link && metadataCache.getFirstLinkpathDest(link, note.path);
-      if (file && formatOf(file.extension)) found.add(file);
-    }
-    return [...found];
   }
 }
