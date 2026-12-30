@@ -130,3 +130,62 @@ it("scrolls by touch, opens no sidebar, and highlights although the tap clears t
   await app.until("the highlight", `return Object.keys(testing.highlights()).length === 1`);
   await app.screenshot("epub-phone");
 });
+
+it("supports appearance themes, search, mark, place, and keydown forwarding in Obsidian", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+
+  // Reach the live EpubView held by the reader leaf.
+  const place = await app.run<{ pos: number; chapter: string | null } | null>(`
+    return ${LEAF}.view.reader.view.place();
+  `);
+  expect(place).not.toBeNull();
+  expect(place!.pos).toBeGreaterThanOrEqual(0);
+  expect(place!.chapter).toBeTruthy();
+
+  // Search and mark without creating a data-highlight rectangle.
+  const found = await app.run<{ count: number; marked: number; highlights: number }>(`
+    const view = ${LEAF}.view.reader.view;
+    const hits = [];
+    for await (const hit of view.search(${JSON.stringify(UNIQUE.slice(0, 20))}, new AbortController().signal)) hits.push(hit);
+    if (hits[0]) view.mark(hits[0].at);
+    await new Promise(r => setTimeout(r, 150));
+    const doc = ${FRAME};
+    return {
+      count: hits.length,
+      marked: doc.querySelectorAll(".ver-mark").length,
+      highlights: doc.querySelectorAll("[data-highlight]").length,
+    };
+  `);
+  expect(found.count).toBe(1);
+  expect(found.marked).toBeGreaterThan(0);
+  expect(found.highlights).toBe(0);
+  await app.run(`${LEAF}.view.reader.view.mark(null)`);
+  await expect.poll(() => app.run<number>(`return ${FRAME}.querySelectorAll(".ver-mark").length`)).toBe(0);
+
+  // Appearance themes (sepia and console) update iframe colours.
+  const bg = () => app.run<string>(`return ${FRAME}.defaultView.getComputedStyle(${FRAME}.documentElement).backgroundColor`);
+  await app.run(`
+    const view = ${LEAF}.view.reader.view;
+    await view.setAppearance({ theme: "sepia", fontSize: 1.1, font: "", weight: null, lineSpacing: null, margin: 0.5, hyphenate: false, zoom: 1, crop: false, originalColors: false });
+  `);
+  await expect.poll(bg).toBe("rgb(244, 236, 216)");
+  await app.run(`
+    const view = ${LEAF}.view.reader.view;
+    await view.setAppearance({ theme: "console", fontSize: 1.1, font: "", weight: null, lineSpacing: null, margin: 0.5, hyphenate: false, zoom: 1, crop: false, originalColors: false });
+  `);
+  await expect.poll(bg).toBe("rgb(12, 15, 12)");
+
+  // Iframe keydown forwards to the container and propagates preventDefault.
+  const forwarded = await app.run<{ seen: string[]; cancelled: boolean }>(`
+    const container = ${LEAF}.view.contentEl.querySelector(".ver-book");
+    const seen = [];
+    const onKey = e => { seen.push(e.key); if (e.key === "Escape") e.preventDefault(); };
+    container.addEventListener("keydown", onKey);
+    const ev = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true });
+    ${FRAME}.body.dispatchEvent(ev);
+    container.removeEventListener("keydown", onKey);
+    return { seen, cancelled: ev.defaultPrevented };
+  `);
+  expect(forwarded).toEqual({ seen: ["Escape"], cancelled: true });
+});

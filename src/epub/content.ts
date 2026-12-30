@@ -42,6 +42,8 @@ export interface Content {
   starts: number[];
   /** Where each id is in the text. */
   ids: Map<string, number>;
+  /** Kept elements in walk order, matching `Copy.elements` 1-to-1. */
+  elements: Element[];
 }
 
 export interface Copy {
@@ -52,6 +54,8 @@ export interface Copy {
   images: { element: Element; path: string }[];
   /** For ids with a picture before any text: that picture. The offset of such an id is only that of the text after it. */
   pictures: Map<string, Element>;
+  /** Kept elements in walk order, matching `Content.elements` 1-to-1. */
+  elements: Element[];
 }
 
 interface CopyOptions {
@@ -76,10 +80,11 @@ function walk(source: Document, hidden: ReadonlySet<Element>, options: CopyOptio
   const nodes: Text[] = [];
   const starts: number[] = [];
   const ids = new Map<string, number>();
+  const elements: Element[] = [];
   const parts: string[] = [];
   let length = 0;
   let apart = false;
-  const copy: Copy | null = options && { root: options.doc.createElement("ver-html"), nodes: [], images: [], pictures: new Map() };
+  const copy: Copy | null = options && { root: options.doc.createElement("ver-html"), nodes: [], images: [], pictures: new Map(), elements: [] };
   /** Ids since the last text or picture. */
   let waiting: string[] = [];
 
@@ -120,8 +125,10 @@ function walk(source: Document, hidden: ReadonlySet<Element>, options: CopyOptio
       waiting.push(id);
     }
     let inner = to;
+    if (kind === "keep") elements.push(element);
     if (to && kind === "keep") {
       inner = copyElement(element, options!, copy!);
+      copy!.elements.push(inner);
       if (inner.localName === "table") {
         const around = options!.doc.createElement("ver-table");
         around.append(inner);
@@ -158,7 +165,7 @@ function walk(source: Document, hidden: ReadonlySet<Element>, options: CopyOptio
     }
     visit(body, to);
   } else if (documentElement.localName !== "html") visitElement(documentElement, to);
-  return { content: { text: parts.join(""), nodes, starts, ids }, copy };
+  return { content: { text: parts.join(""), nodes, starts, ids, elements }, copy };
 }
 
 type Kind = "keep" | "drop" | "unwrap";
@@ -226,6 +233,26 @@ function copyAttributes(from: Element | null, to: Element, { inlineStyle }: Copy
   }
 }
 
+/** Indices into `content.elements` for visual media (or leaf elements if the chapter has no media). */
+export function visualElements({ elements }: Content): number[] {
+  const media: number[] = [];
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i]!;
+    const name = el.localName.toLowerCase();
+    if (name === "img" || (name === "svg" && !el.parentElement?.closest("svg")) || !!pictureOf(el)) {
+      media.push(i);
+    }
+  }
+  if (media.length) return media;
+  const leaves: number[] = [];
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i]!;
+    const next = elements[i + 1];
+    if (!next || !el.contains(next)) leaves.push(i);
+  }
+  return leaves;
+}
+
 /** The number of the piece that this offset is in: the last that starts at or before it. */
 export function pieceAt(starts: readonly number[], offset: number): number {
   let low = 0;
@@ -243,7 +270,7 @@ export function pieceAt(starts: readonly number[], offset: number): number {
  * next one starts, or for the end of a range, where the one before ends.
  */
 export function offsetOf(nodes: readonly Text[], { starts }: Content, container: Node, offset: number, atEnd = false): number {
-  const place = container.ownerDocument!.createRange();
+  const place = (container.ownerDocument ?? (container as Document)).createRange();
   place.setStart(container, offset);
   // How many pieces start before the place.
   let low = 0;
@@ -270,6 +297,36 @@ export function shownText(nodes: readonly Text[], { starts }: Content, start: nu
     parts.push(nodes[i]!.data.slice(Math.max(0, from), end - starts[i]!));
   }
   return parts.join("");
+}
+
+/** Lines of a chapter's text as the page shows them: one line per block break, <br>, or newline in preformatted text. */
+export function shownLines(nodes: readonly Text[], { starts }: Content, start: number, end: number): string[] {
+  const known = new Map<Element, boolean>();
+  const lines: string[] = [];
+  let current = "";
+  const flush = () => {
+    const cleaned = current.replace(/\s+/g, " ").trim();
+    if (cleaned) lines.push(cleaned);
+    current = "";
+  };
+  for (let i = pieceAt(starts, start); i < nodes.length && starts[i]! < end; i++) {
+    const node = nodes[i]!;
+    const from = start - starts[i]!;
+    if (i > 0 && from <= 0 && isApart(nodes[i - 1]!, node, known)) flush();
+    const slice = node.data.slice(Math.max(0, from), end - starts[i]!);
+    const parent = node.parentElement;
+    const preserve = !!parent && /^pre|break-spaces/.test(parent.ownerDocument.defaultView!.getComputedStyle(parent).whiteSpace);
+    if (preserve && /[\r\n]/.test(slice)) {
+      const parts = slice.split(/\r?\n|\r/);
+      current += parts[0]!;
+      for (let p = 1; p < parts.length; p++) {
+        flush();
+        current = parts[p]!;
+      }
+    } else current += slice;
+  }
+  flush();
+  return lines;
 }
 
 /** Whether something between two pieces of text puts them on different lines, or in different cells. */

@@ -35,6 +35,7 @@ export class EPUB {
     spine: { idref: string; linear: string | null; properties?: string[] }[];
     /** The position of each item of the spine, also of those that `sections` leaves out. */
     cfis: string[];
+    cover?: { href: string; mediaType?: string } | null;
   };
   toc?: TocItem[] | null;
   dir: string | null;
@@ -49,6 +50,7 @@ export class EPUB {
   transformTarget: EventTarget;
   resolveCFI(cfi: string): { index: number; anchor(doc: Document): Range };
   resolveHref(href: string): { index: number; anchor(doc: Document): Element | null | 0 } | null;
+  getCover(): Promise<Blob | null>;
   isExternal(uri: string): boolean;
   destroy(): void;
 }

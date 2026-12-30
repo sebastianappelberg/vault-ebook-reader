@@ -19,12 +19,37 @@ html {
 }
 html, body { background: var(--ver-background, #fff); color: var(--ver-text, #000) }
 body { margin: 0; display: flow-root }
+body > main { position: relative; padding-top: var(--ver-room-top, 0px); padding-bottom: var(--ver-room-bottom, 0px) }
 .ver-chapter {
   position: relative; display: flow-root; box-sizing: border-box; overflow-x: clip;
-  padding: 0 max(16px, calc(50% - 22rem));
+  padding: 0 var(--ver-pad-inline, max(16px, calc(50% - 22rem)));
 }
 ver-scope { display: block }
 .ver-failed { padding-block: 3em; font-style: italic; -webkit-user-select: none; user-select: none }
+.ver-marks {
+  position: absolute; inset: 0; margin: 0; padding: 0; border: 0; overflow: hidden; z-index: 2;
+  pointer-events: none; -webkit-user-select: none; user-select: none;
+}
+.ver-mark {
+  position: absolute; border-radius: 2px; background: rgba(61, 165, 255, 0.24);
+  outline: 2px solid var(--ver-link, #3da5ff);
+}
+.ver-handles {
+  position: absolute; inset: 0; pointer-events: none; z-index: 10;
+  -webkit-user-select: none; user-select: none;
+}
+.ver-handle {
+  position: absolute; width: 44px; height: 44px; pointer-events: auto; touch-action: none;
+  cursor: ew-resize; display: flex; align-items: center; justify-content: center;
+}
+.ver-handle-pin { width: 4px; height: 22px; border-radius: 2px; background: var(--ver-link, #3da5ff); position: relative }
+.ver-handle-pin::after {
+  content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--ver-link, #3da5ff); left: 50%; transform: translateX(-50%); bottom: -7px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.ver-handle[data-side="left"] .ver-handle-pin { transform: translateX(12px) }
+.ver-handle[data-side="right"] .ver-handle-pin { transform: translateX(-12px) }
 @layer ver {
   ver-html, ver-body {
     display: block !important; position: static !important; float: none !important; columns: auto !important;
@@ -49,13 +74,29 @@ ver-scope { display: block }
   a[data-href] { color: var(--ver-link, inherit); text-decoration: underline; cursor: pointer }
 }
 @layer ver {
-  .ver-dark ver-html, .ver-dark ver-html :not(svg, svg *) {
+  .ver-dark ver-html, .ver-dark ver-html :not(svg, svg *),
+  .ver-themed ver-html, .ver-themed ver-html :not(svg, svg *) {
     color: inherit !important; -webkit-text-fill-color: currentcolor !important; border-color: currentcolor !important;
     background-color: transparent !important; background-image: none !important; text-shadow: none !important;
   }
-  .ver-dark ver-html a[data-href] { color: var(--ver-link, inherit) !important }
+  .ver-dark ver-html a[data-href], .ver-themed ver-html a[data-href] { color: var(--ver-link, inherit) !important }
   /* Drawings and formulas are often black on nothing. */
   .ver-dark ver-html img, .ver-dark ver-html svg:not(:has(image)) { background-color: #fff !important; color: #000 !important }
+  .ver-custom-font ver-html, .ver-custom-font ver-html :not(code, pre, kbd, samp, tt, svg, svg *, math, math *) {
+    font-family: var(--ver-font) !important;
+  }
+  .ver-custom-weight ver-html, .ver-custom-weight ver-html :not(b, strong, h1, h2, h3, h4, h5, h6, th, svg, svg *, math, math *) {
+    font-weight: var(--ver-weight) !important;
+  }
+  .ver-custom-line ver-html, .ver-custom-line ver-html :not(sub, sup, svg, svg *, math, math *) {
+    line-height: var(--ver-line) !important;
+  }
+  .ver-hyphenate ver-html, .ver-hyphenate ver-html :not(code, pre, kbd, samp, tt, svg, svg *, math, math *) {
+    -webkit-hyphens: auto !important; hyphens: auto !important;
+  }
+  .ver-no-hyphenate ver-html, .ver-no-hyphenate ver-html :not(code, pre, kbd, samp, tt, svg, svg *, math, math *) {
+    -webkit-hyphens: none !important; hyphens: none !important;
+  }
 }
 `;
 

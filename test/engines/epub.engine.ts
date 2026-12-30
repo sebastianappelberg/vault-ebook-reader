@@ -92,13 +92,14 @@ describe.each(ENGINES)("%s", engine => {
       const { from, to } = EPUB.acrossChapters;
       for (const backwards of [false, true]) {
         const capture = await selectBetween(book, from, to, backwards);
-        expect(capture.quote).toBe(`${from} Nested Words ${to}`);
+        expect(capture.quote).toBe(`${from}\nNested Words\n${to}`);
         expect(capture.chapter).toBe("Plain Beginnings");
         expect(capture.at.start).toMatch(/^epubcfi\(\/6\/2.*!/);
         expect(capture.at.end).toMatch(/^epubcfi\(\/6\/4.*!/);
       }
       const capture = await selectBetween(book, UNIQUE, "without saying a word.");
-      expect(capture.quote).toBe(collapsed(await book.selectedText()));
+      expect(collapsed(capture.quote)).toBe(collapsed(await book.selectedText()));
+      expect(capture.quote).toContain("\n");
       clean(book);
     });
 
@@ -161,7 +162,7 @@ describe.each(ENGINES)("%s", engine => {
       expect(await captureOf("Third", "Third", 0)).toBeUndefined();
       // Whole blocks, which is what "select all" gives.
       await inFrame(book, doc => { doc.getSelection()!.selectAllChildren(doc.body); });
-      expect((await book.capture())?.quote).toBe("First words here. Second one. Third one.");
+      expect((await book.capture())?.quote).toBe("First words here.\nSecond one.\nThird one.");
       clean(book);
     });
 
@@ -215,15 +216,17 @@ describe.each(ENGINES)("%s", engine => {
       return (window as unknown as { harness: { view: { capture(): Capture } } }).harness.view.capture();
     }, [from, to]);
     const lines = await captureOf("First", "Second");
-    expect(lines).toMatchObject({ quote: "First Second", before: "Before the lines.", after: expect.stringMatching(/^Third Joinedup Once 漢kan字 a b c d H2O/) });
+    expect(lines).toMatchObject({ quote: "First\nSecond", before: "Before the lines.", after: expect.stringMatching(/^Third Joinedup Once 漢kan字 a b c d H2O/) });
     const all = await captureOf("Before", "part.");
-    expect(all.quote).toBe("Before the lines. First Second Third Joinedup Once 漢kan字 a b c d H2O left right x y xy e=m The end. Next part.");
+    expect(all.quote).toBe("Before the lines.\nFirst\nSecond\nThird\nJoinedup\nOnce 漢kan字 a\nb c\nd H2O\nleft\nright\nx\ny\nxy e=m The end.\nNext\npart.");
     expect(await captureOf("part.", "part.")).toMatchObject({ quote: "part.", before: expect.stringMatching(/ left right x y xy e=m The end\. Next$/) });
-    // Found again as they are, and by their words alone.
+    // Found again as they are, and by their words alone (both multi-line and 0.0.1 single-line).
     const highlights = [lines, all].map((capture, i): Highlight => ({ ...capture, id: `h${i}`, comment: "", color: "yellow", created: "" }));
     expect((await book.show(highlights)).map(({ state }) => state)).toEqual(["exact", "exact"]);
     const again = await book.show(highlights.map(highlight => ({ ...highlight, at: null })));
     expect(again).toMatchObject([lines, all].map(({ at }) => ({ state: "moved", at })));
+    const singleLine = await book.show(highlights.map(highlight => ({ ...highlight, quote: highlight.quote.replaceAll("\n", " "), at: null })));
+    expect(singleLine).toMatchObject([lines, all].map(({ at }) => ({ state: "moved", at })));
     clean(book);
   });
 
@@ -967,10 +970,10 @@ describe.each(ENGINES)("%s", engine => {
     for (const { left, top, bottom } of boxes) {
       for (let y = top + 4; y < bottom; y += 10) await book.page.mouse.click(left + 5, y);
     }
-    for (const [from, to, quote] of [["Before", "After", "Before Hidden stuff After"], ["Start", "Stop", "Start More Onwards Inner text Stop"]] as const) {
+    for (const [from, to, quote] of [["Before", "After", "Before\nHidden stuff\nAfter"], ["Start", "Stop", "Start\nMore Onwards\nInner text\nStop"]] as const) {
       const capture = await selectBetween(book, from, to);
       expect(capture.quote).toBe(quote);
-      expect(collapsed(await book.selectedText())).toBe(quote);
+      expect(collapsed(await book.selectedText())).toBe(collapsed(quote));
       const highlight: Highlight = { ...capture, id: from, comment: "", color: "yellow", created: "" };
       expect(await book.show([highlight])).toEqual([{ id: from, state: "exact" }]);
     }
@@ -987,8 +990,8 @@ describe.each(ENGINES)("%s", engine => {
       chapters: ["<details><summary>More</summary><p>Important text</p><div class='teaser'>Open me</div></details><p>After</p>"],
     });
     const capture = await selectBetween(book, "More", "After");
-    expect(capture.quote).toBe("More Important text After");
-    expect(collapsed(await book.selectedText())).toBe(capture.quote);
+    expect(capture.quote).toBe("More\nImportant text\nAfter");
+    expect(collapsed(await book.selectedText())).toBe(collapsed(capture.quote));
     expect(await inFrame(book, doc => doc.defaultView!.getComputedStyle(doc.querySelector("ver-details p")!).fontSize)).toBe("16px");
     clean(book);
   });
@@ -999,8 +1002,8 @@ describe.each(ENGINES)("%s", engine => {
       css: "details:not([open]) > p { display: none }", chapters: [`<p>Before</p>${part(1)}${part(2, ' open=""')}${part(3)}<p>After</p>`],
     });
     const capture = await selectBetween(book, "Before", "After");
-    expect(capture.quote).toBe("Before More1 Text1 More2 Text2 More3 Text3 After");
-    expect(collapsed(await book.selectedText())).toBe(capture.quote);
+    expect(capture.quote).toBe("Before\nMore1\nText1\nMore2\nText2\nMore3\nText3\nAfter");
+    expect(collapsed(await book.selectedText())).toBe(collapsed(capture.quote));
     clean(book);
   });
 
@@ -1172,6 +1175,1559 @@ describe.each(ENGINES)("%s", engine => {
     mkdirSync(join(import.meta.dirname, "../../test-results/engines"), { recursive: true });
     await book.page.screenshot({ path: join(import.meta.dirname, `../../test-results/engines/epub-${engine}.png`) });
     clean(book);
+  });
+
+  describe("full EPUB features", () => {
+    it("captures multi-line quotes across headings, paragraphs, list items and <br>, while collapsing wrapped source lines", async () => {
+      const book = await openMade(engine, {
+        chapters: [`<h2>Chapter Title</h2><p>Wrapped\nsource   text.</p><ul><li>First item</li><li>Second item</li></ul><p>Line one<br/>Line two</p><pre>Pre one\nPre two</pre>`],
+      });
+      await book.locate("Chapter Title");
+      const wrapped = await selectBetween(book, "Wrapped", "text.");
+      expect(wrapped.quote).toBe("Wrapped source text.");
+      const multi = await selectBetween(book, "Chapter Title", "Line two");
+      expect(multi.quote).toBe("Chapter Title\nWrapped source text.\nFirst item\nSecond item\nLine one\nLine two");
+      const pre = await selectBetween(book, "Pre one", "Pre two");
+      expect(pre.quote).toBe("Pre one\nPre two");
+      // Both multi-line and 0.0.1 single-line quotes place cleanly.
+      const base: Highlight = { ...multi, id: "m", comment: "", color: "yellow", created: "" };
+      const singleAt: Highlight = { ...base, id: "s1", quote: multi.quote.replaceAll("\n", " ") };
+      const singleNoAt: Highlight = { ...base, id: "s2", quote: multi.quote.replaceAll("\n", " "), at: null };
+      const placements = await book.show([base, singleAt, singleNoAt]);
+      expect(placements.map(p => p.state)).toEqual(["exact", "exact", "moved"]);
+      clean(book);
+    });
+
+    it("returns nested TOC items with resolved Point anchors and navigates to chapters and fragments", async () => {
+      const book = await openMade(engine, {
+        chapters: [
+          `<h1 id="c1">Chapter One</h1>` + long("One", 1) + `<h2 id="sec">Section Target</h2>` + long("OneB", 2),
+          `<h1 id="c2">Chapter Two</h1>` + long("Two", 3),
+        ],
+        files: {
+          "nav.xhtml": `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+<nav epub:type="toc"><ol>
+  <li><a href="text/c1.xhtml#c1">One</a><ol><li><a href="text/c1.xhtml#sec">Section Target</a></li></ol></li>
+  <li><a href="text/c2.xhtml">Two</a></li>
+  <li><a href="text/missing.xhtml">Missing</a></li>
+</ol></nav></body></html>`,
+        },
+      });
+      expect(book.info.toc).toHaveLength(3);
+      expect(book.info.toc[0]!.label).toBe("One");
+      expect(book.info.toc[0]!.at).toMatch(/^epubcfi\(/);
+      expect(book.info.toc[0]!.children).toHaveLength(1);
+      expect(book.info.toc[0]!.children[0]!.label).toBe("Section Target");
+      expect(book.info.toc[2]!.at).toBeNull();
+
+      await book.page.evaluate(at => window.harness.view!.goTo(at), book.info.toc[0]!.children[0]!.at!);
+      await expect.poll(() => inFrame(book, doc => doc.querySelector("#sec")?.getBoundingClientRect().top ?? -1)).toBeGreaterThan(0);
+      expect(await inFrame(book, doc => doc.querySelector("#sec")!.getBoundingClientRect().top)).toBeLessThan(900 / 3 + 20);
+
+      await book.page.evaluate(at => window.harness.view!.goTo(at), book.info.toc[1]!.at!);
+      await expect.poll(() => inFrame(book, doc => doc.querySelector("#c2")?.getBoundingClientRect().top ?? -1)).toBeGreaterThanOrEqual(0);
+      expect(await inFrame(book, doc => doc.querySelector("#c2")!.getBoundingClientRect().top)).toBeLessThan(120);
+      clean(book);
+    });
+
+    it("applies themes, font, weight, lineSpacing, margin, and hyphenate while keeping place and highlight alignment", async () => {
+      const book = await openMade(engine, {
+        chapters: [long("Styled", 1) + `<p>Antidisestablishmentarianism and extraordinary words sit here.</p>` + long("After", 2)],
+        css: `p { color: #111; background: #fff; font-family: serif; font-weight: 400; line-height: 1.2; }`,
+      });
+      await book.locate("Antidisestablishmentarianism");
+      const { highlight } = await book.highlight("extraordinary words sit here.");
+      await book.page.evaluate(() => window.harness.view!.clearSelection());
+
+      const readStyles = () => inFrame(book, doc => {
+        const win = doc.defaultView!;
+        const html = win.getComputedStyle(doc.documentElement);
+        const p = win.getComputedStyle([...doc.querySelectorAll("p")].find(el => el.textContent.includes("extraordinary"))!);
+        const ch = win.getComputedStyle(doc.querySelector(".ver-chapter")!);
+        return {
+          bg: html.backgroundColor, color: p.color, font: p.fontFamily,
+          weight: p.fontWeight, lineHeight: parseFloat(p.lineHeight),
+          fontSize: parseFloat(p.fontSize), padLeft: parseFloat(ch.paddingLeft),
+          hyphens: p.hyphens || (p as unknown as { webkitHyphens: string }).webkitHyphens,
+        };
+      });
+
+      const base = await readStyles();
+      const apply = (patch: Record<string, unknown>) => book.page.evaluate(patch =>
+        window.harness.view!.setAppearance({ ...window.harness.appearance, ...patch }), patch);
+
+      await apply({ theme: "sepia" });
+      await expect.poll(async () => (await readStyles()).bg).toBe("rgb(244, 236, 216)");
+      expect((await readStyles()).color).toBe("rgb(74, 58, 40)");
+
+      await apply({ theme: "console" });
+      await expect.poll(async () => (await readStyles()).bg).toBe("rgb(12, 15, 12)");
+      expect((await readStyles()).color).toBe("rgb(127, 216, 143)");
+
+      await apply({ theme: "obsidian", fontSize: 1.4, font: "monospace", weight: 700, lineSpacing: 2.2, margin: 1, hyphenate: true });
+      const custom = await readStyles();
+      expect(custom.font.toLowerCase()).toContain("monospace");
+      expect(Number(custom.weight)).toBe(700);
+      expect(custom.fontSize).toBeGreaterThan(base.fontSize * 1.3);
+      expect(custom.lineHeight).toBeGreaterThan(custom.fontSize * 2);
+      expect(custom.padLeft).toBeGreaterThan(base.padLeft);
+      expect(custom.hyphens).toBe("auto");
+      await expect.poll(() => misplaced(book, { [highlight.id]: "extraordinary words sit here." })).toEqual([]);
+
+      await apply({ margin: 0, hyphenate: false, lineSpacing: 1.1 });
+      const narrow = await readStyles();
+      expect(narrow.padLeft).toBeLessThan(base.padLeft);
+      expect(narrow.hyphens).toBe("none");
+      await expect.poll(() => misplaced(book, { [highlight.id]: "extraordinary words sit here." })).toEqual([]);
+      clean(book);
+    });
+
+    it("respects bar room from setRoom, reports place/onScroll/onPlace, and navigates with goTo(number)", async () => {
+      const book = await openPage(engine);
+      const beforeOpen = await book.page.evaluate(() => window.harness.create("epub").place());
+      expect(beforeOpen).toBeNull();
+
+      await book.page.evaluate(() => window.harness.ui.setRoom(document.querySelector<HTMLElement>("#book")!, { top: 64, bottom: 72 }));
+      const data = Buffer.from(makeEpub({
+        chapters: Array.from({ length: 6 }, (_, i) => long(`Chapter${i + 1}`, i + 1)),
+      })).toString("base64");
+      await book.page.evaluate(async data => {
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer;
+        const events: string[] = [];
+        (window as unknown as { events: string[] }).events = events;
+        const view = window.harness.view!;
+        view.onScroll(() => events.push("scroll"));
+        view.onPlace(p => events.push(`place:${p.pos.toFixed(3)}`));
+        await view.open(bytes, window.harness.appearance);
+      }, data);
+
+      const firstTop = await inFrame(book, doc => doc.querySelector("h2")!.getBoundingClientRect().top);
+      expect(firstTop).toBeGreaterThanOrEqual(64);
+      const startPlace = await book.page.evaluate(() => window.harness.view!.place());
+      expect(startPlace).not.toBeNull();
+      expect(startPlace!.pos).toBeGreaterThanOrEqual(0);
+      expect(startPlace!.chapter).toBe("Part 1");
+
+      // Go to middle (0.5): target lands in upper third clear of bars.
+      await book.page.evaluate(() => window.harness.view!.goTo(0.5));
+      await expect.poll(() => book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeGreaterThan(0.35);
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeLessThan(0.65);
+
+      // Go to final paragraph via search: target lands in upper third clear of top bar.
+      const lastHit = await book.page.evaluate(async () => {
+        for await (const hit of window.harness.view!.search("Chapter6, paragraph 30.", new AbortController().signal)) return hit;
+        return null;
+      });
+      expect(lastHit).not.toBeNull();
+      await book.page.evaluate(at => window.harness.view!.goTo(at), lastHit!.at);
+      await expect.poll(() => inFrame(book, doc => {
+        const lastP = [...doc.querySelectorAll("p")].find(p => p.textContent?.includes("Chapter6, paragraph 30."));
+        return lastP ? { top: lastP.getBoundingClientRect().top, frameH: doc.defaultView!.innerHeight } : null;
+      })).not.toBeNull();
+      const placedLast = await inFrame(book, doc => {
+        const lastP = [...doc.querySelectorAll("p")].find(p => p.textContent?.includes("Chapter6, paragraph 30."))!;
+        return { top: lastP.getBoundingClientRect().top, frameH: doc.defaultView!.innerHeight };
+      });
+      const usable = placedLast.frameH - 64 - 72;
+      expect(placedLast.top).toBeGreaterThanOrEqual(64);
+      expect(placedLast.top).toBeLessThanOrEqual(64 + usable / 3);
+
+      // Go to end (1): bottom text clears bottom room and place stays near 1.
+      await book.page.evaluate(() => window.harness.view!.goTo(1));
+      await expect.poll(() => inFrame(book, doc => {
+        const lastP = [...doc.querySelectorAll("p")].at(-1);
+        return lastP ? doc.defaultView!.innerHeight - lastP.getBoundingClientRect().bottom : -1;
+      })).toBeGreaterThanOrEqual(70);
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeGreaterThan(0.85);
+
+      // Scroll away and back to start: onScroll fires before onPlace, and onPlace fires even back at start.
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      await book.page.evaluate(() => { (window as unknown as { events: string[] }).events.length = 0; });
+      await inFrame(book, doc => { doc.scrollingElement!.scrollTop = 400; });
+      await book.page.waitForTimeout(80);
+      await inFrame(book, doc => { doc.scrollingElement!.scrollTop = 0; });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { events: string[] }).events.filter(e => e.startsWith("place:")).length)).toBeGreaterThan(0);
+      const events = await book.page.evaluate(() => (window as unknown as { events: string[] }).events);
+      expect(events.indexOf("scroll")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("scroll")).toBeLessThan(events.findIndex(e => e.startsWith("place:")));
+      clean(book);
+    });
+
+    it("places a search hit on the final line of a single long chapter in the upper third and keeps place near 1", async () => {
+      const book = await openPage(engine);
+      await book.page.evaluate(() => window.harness.ui.setRoom(document.querySelector<HTMLElement>("#book")!, { top: 64, bottom: 72 }));
+      const data = Buffer.from(makeEpub({
+        chapters: [long("Only", 1) + `<p>Final sentinel line of the book.</p>`],
+      })).toString("base64");
+      await book.page.evaluate(async data => {
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer;
+        const view = window.harness.create("epub");
+        await view.open(bytes, window.harness.appearance);
+      }, data);
+
+      const hit = await book.page.evaluate(async () => {
+        for await (const found of window.harness.view!.search("Final sentinel line of the book.", new AbortController().signal)) return found;
+        return null;
+      });
+      expect(hit).not.toBeNull();
+      await book.page.evaluate(at => window.harness.view!.goTo(at), hit!.at);
+      await expect.poll(() => inFrame(book, doc => {
+        const lastP = [...doc.querySelectorAll("p")].at(-1);
+        return lastP ? { top: lastP.getBoundingClientRect().top, frameH: doc.defaultView!.innerHeight } : null;
+      })).not.toBeNull();
+      const placed = await inFrame(book, doc => {
+        const lastP = [...doc.querySelectorAll("p")].at(-1)!;
+        return { top: lastP.getBoundingClientRect().top, frameH: doc.defaultView!.innerHeight };
+      });
+      const usable = placed.frameH - 64 - 72;
+      expect(placed.top).toBeGreaterThanOrEqual(64);
+      expect(placed.top).toBeLessThanOrEqual(64 + usable / 3);
+
+      // Scrolling all the way into the trailing bottom space keeps place near 1 (never resets to 0).
+      await inFrame(book, doc => { doc.scrollingElement!.scrollTop = doc.scrollingElement!.scrollHeight; });
+      await book.page.waitForTimeout(200);
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeGreaterThan(0.85);
+      // Also verify when hidden while scrolled into trailing bottom space.
+      await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = "none"; });
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeGreaterThan(0.85);
+      await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = ""; });
+      clean(book);
+    });
+
+    it("applies room padding only to the reader's root main, not semantic main inside chapters", async () => {
+      const book = await openMade(engine, {
+        chapters: ["<main><p>Chapter one</p></main>", "<main><p>Chapter two</p></main>"],
+      });
+      await expect.poll(() => inFrame(book, doc => doc.querySelectorAll("ver-body main").length)).toBe(2);
+      const paddings = await inFrame(book, doc => {
+        doc.documentElement.style.setProperty("--ver-room-top", "64px");
+        doc.documentElement.style.setProperty("--ver-room-bottom", "600px");
+        const win = doc.defaultView!;
+        const root = win.getComputedStyle(doc.querySelector("body > main")!);
+        const chapters = [...doc.querySelectorAll("ver-body main")].map(el => {
+          const style = win.getComputedStyle(el);
+          return { top: style.paddingTop, bottom: style.paddingBottom };
+        });
+        return { rootTop: root.paddingTop, rootBottom: root.paddingBottom, chapters };
+      });
+      expect(paddings.rootTop).toBe("64px");
+      expect(paddings.rootBottom).toBe("600px");
+      expect(paddings.chapters).toEqual([
+        { top: "0px", bottom: "0px" },
+        { top: "0px", bottom: "0px" },
+      ]);
+      clean(book);
+    });
+
+    it("keeps the reading position clear of top bar room when room changes after opening via resize and setAppearance", async () => {
+      const book = await openMade(engine, {
+        chapters: Array.from({ length: 4 }, (_, i) => long(`Room${i + 1}`, i + 1)),
+      });
+      // Opened with default room (top: 0, bottom: 0).
+      expect(await inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeLessThan(1);
+      expect(await inFrame(book, doc => doc.querySelector("h2")!.getBoundingClientRect().top)).toBeLessThan(60);
+
+      // Increase top room after opening and trigger a resize.
+      await book.page.evaluate(() => window.harness.ui.setRoom(document.querySelector<HTMLElement>("#book")!, { top: 80, bottom: 72 }));
+      await book.page.setViewportSize({ width: 720, height: 700 });
+      await expect.poll(() => inFrame(book, doc => doc.querySelector("section.ver-chapter")!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(80);
+      expect(await inFrame(book, doc => doc.querySelector("h2")!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(80);
+      expect(await inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeLessThan(1);
+
+      // Decrease top room (entering fullscreen) and apply appearance.
+      await book.page.evaluate(async () => {
+        window.harness.ui.setRoom(document.querySelector<HTMLElement>("#book")!, { top: 0, bottom: 0 });
+        await window.harness.view!.setAppearance({ ...window.harness.appearance });
+      });
+      await expect.poll(() => inFrame(book, doc => doc.querySelector("h2")!.getBoundingClientRect().top)).toBeLessThan(60);
+      expect(await inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeLessThan(1);
+
+      // Scroll mid-book so a known paragraph sits near the top with room.top === 0, then settle.
+      await book.locate("Room2, paragraph 5.");
+      await book.page.evaluate(() => {
+        (window as unknown as { roomPlaces: number }).roomPlaces = 0;
+        window.harness.view!.onPlace(() => { (window as unknown as { roomPlaces: number }).roomPlaces++; });
+      });
+      await inFrame(book, doc => {
+        const p = [...doc.querySelectorAll("p")].find(el => el.textContent?.includes("Room2, paragraph 5."))!;
+        doc.scrollingElement!.scrollTop += p.getBoundingClientRect().top - 16;
+      });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { roomPlaces: number }).roomPlaces)).toBeGreaterThan(0);
+
+      // Increase top room and change fontSize; the paragraph must stay clear of the new 80px top bar.
+      await book.page.evaluate(async () => {
+        window.harness.ui.setRoom(document.querySelector<HTMLElement>("#book")!, { top: 80, bottom: 72 });
+        await window.harness.view!.setAppearance({ ...window.harness.appearance, fontSize: 1.15 });
+      });
+      await expect.poll(() => inFrame(book, doc => {
+        const p = [...doc.querySelectorAll("p")].find(el => el.textContent?.includes("Room2, paragraph 5."));
+        return p ? p.getBoundingClientRect().top : -1;
+      })).toBeGreaterThanOrEqual(80);
+      const midTop = await inFrame(book, doc => {
+        const p = [...doc.querySelectorAll("p")].find(el => el.textContent?.includes("Room2, paragraph 5."))!;
+        return p.getBoundingClientRect().top;
+      });
+      expect(midTop).toBeLessThan(240);
+      clean(book);
+    });
+
+    it("preserves end-of-book destination when goTo(1) completes while hidden and restores it when shown", async () => {
+      const book = await openMade(engine, {
+        chapters: [long("First", 1), long("Second", 2)],
+      });
+      await book.page.evaluate(() => {
+        const places: { at: string; pos: number; chapter: string | null }[] = [];
+        (window as unknown as { hiddenGoToPlaces: typeof places }).hiddenGoToPlaces = places;
+        window.harness.view!.onPlace(place => places.push(place));
+      });
+
+      await book.page.evaluate(async () => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "none";
+        await window.harness.view!.goTo(1);
+      });
+
+      const hiddenState = await book.page.evaluate(() => ({
+        emitted: (window as unknown as { hiddenGoToPlaces: { at: string; pos: number; chapter: string | null }[] }).hiddenGoToPlaces,
+        place: window.harness.view!.place(),
+      }));
+      expect(hiddenState.emitted.length).toBeGreaterThan(0);
+      const lastEmitted = hiddenState.emitted.at(-1)!;
+      expect(lastEmitted.pos).toBeGreaterThan(0.85);
+      expect(lastEmitted.chapter).toBe("Part 2");
+      expect(lastEmitted.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect(hiddenState.place!.pos).toBeGreaterThan(0.85);
+      expect(hiddenState.place!.chapter).toBe("Part 2");
+      expect(hiddenState.place!.at).toMatch(/^epubcfi\(\/6\/4/);
+
+      await book.page.evaluate(() => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "";
+      });
+      await expect.poll(() => inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeGreaterThan(500);
+      await expect.poll(() => book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeGreaterThan(0.85);
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.chapter)).toBe("Part 2");
+      await expect.poll(() => book.page.evaluate(() => window.testing.has("Second, paragraph 30."))).toBe(true);
+      clean(book);
+
+      // Empty final chapter while hidden must still report pos 1 at the last chapter.
+      const emptyEnd = await openMade(engine, {
+        chapters: [long("First", 1), ""],
+      });
+      await emptyEnd.page.evaluate(() => {
+        const places: { at: string; pos: number; chapter: string | null }[] = [];
+        (window as unknown as { hiddenEmptyEndPlaces: typeof places }).hiddenEmptyEndPlaces = places;
+        window.harness.view!.onPlace(place => places.push(place));
+      });
+      await emptyEnd.page.evaluate(async () => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "none";
+        await window.harness.view!.goTo(1);
+      });
+      const emptyHidden = await emptyEnd.page.evaluate(() => ({
+        emitted: (window as unknown as { hiddenEmptyEndPlaces: { at: string; pos: number; chapter: string | null }[] }).hiddenEmptyEndPlaces,
+        place: window.harness.view!.place(),
+      }));
+      expect(emptyHidden.emitted.length).toBeGreaterThan(0);
+      expect(emptyHidden.emitted.at(-1)!.pos).toBe(1);
+      expect(emptyHidden.emitted.at(-1)!.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect(emptyHidden.place!.pos).toBe(1);
+      expect(emptyHidden.place!.at).toMatch(/^epubcfi\(\/6\/4/);
+      clean(emptyEnd);
+    });
+
+    it("reports pos 1 at the end of an image-only final chapter when visible and across hidden-to-visible transitions", async () => {
+      // 1. Tall image-only final chapter.
+      const book = await openMade(engine, {
+        chapters: [long("First", 1), '<figure><img src="../images/end.png" width="400" height="600" alt="End"/></figure>'],
+        files: { "images/end.png": png(400, 600, [40, 120, 200]) },
+      });
+      await book.page.evaluate(() => {
+        const places: { at: string; pos: number; chapter: string | null }[] = [];
+        (window as unknown as { imgEndPlaces: typeof places }).imgEndPlaces = places;
+        window.harness.view!.onPlace(place => places.push(place));
+      });
+
+      await book.page.evaluate(() => window.harness.view!.goTo(1));
+      const visibleEnd = await book.page.evaluate(() => ({
+        emitted: (window as unknown as { imgEndPlaces: { at: string; pos: number; chapter: string | null }[] }).imgEndPlaces,
+        place: window.harness.view!.place(),
+      }));
+      expect(visibleEnd.emitted.length).toBeGreaterThan(0);
+      expect(visibleEnd.emitted.at(-1)!.pos).toBe(1);
+      expect(visibleEnd.emitted.at(-1)!.chapter).toBe("Part 2");
+      expect(visibleEnd.emitted.at(-1)!.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect(visibleEnd.place!.pos).toBe(1);
+      expect(visibleEnd.place!.chapter).toBe("Part 2");
+      expect(visibleEnd.place!.at).toMatch(/^epubcfi\(\/6\/4/);
+
+      await expect.poll(() => inFrame(book, doc => {
+        const img = doc.querySelector<HTMLImageElement>("img");
+        return !!img && img.complete && img.naturalHeight > 0;
+      })).toBe(true);
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBe(1);
+
+      // Start of the tall image-only final chapter must not report pos 1.
+      const ch2At = book.info!.toc[1]!.at;
+      expect(ch2At).not.toBeNull();
+      await book.page.evaluate(at => window.harness.view!.goTo(at), ch2At!);
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeLessThan(1);
+
+      // Hidden goTo(1) -> visible -> hidden must keep pos === 1 throughout.
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      await book.page.evaluate(async () => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "none";
+        (window as unknown as { imgEndPlaces: unknown[] }).imgEndPlaces.length = 0;
+        await window.harness.view!.goTo(1);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      });
+      const hiddenEnd = await book.page.evaluate(() => ({
+        emitted: (window as unknown as { imgEndPlaces: { at: string; pos: number; chapter: string | null }[] }).imgEndPlaces,
+        place: window.harness.view!.place(),
+      }));
+      expect(hiddenEnd.emitted.length).toBeGreaterThan(0);
+      expect(hiddenEnd.emitted.at(-1)!.pos).toBe(1);
+      expect(hiddenEnd.emitted.at(-1)!.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect(hiddenEnd.place!.pos).toBe(1);
+      expect(hiddenEnd.place!.at).toMatch(/^epubcfi\(\/6\/4/);
+
+      await book.page.evaluate(() => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "";
+      });
+      await expect.poll(() => inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeGreaterThan(200);
+      const restored = await book.page.evaluate(() => window.harness.view!.place()!);
+      expect(restored.pos).toBe(1);
+      expect(restored.chapter).toBe("Part 2");
+      expect(restored.at).toMatch(/^epubcfi\(\/6\/4/);
+
+      await book.page.evaluate(() => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "none";
+      });
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBe(1);
+      clean(book);
+
+      // 2. Short image-only final chapter.
+      const shortImg = await openMade(engine, {
+        chapters: [long("First", 1), '<figure><img src="../images/dot.png" width="80" height="80" alt="End"/></figure>'],
+        files: { "images/dot.png": png(80, 80, [40, 120, 200]) },
+      });
+      await shortImg.page.evaluate(() => {
+        const places: { at: string; pos: number; chapter: string | null }[] = [];
+        (window as unknown as { shortImgPlaces: typeof places }).shortImgPlaces = places;
+        window.harness.view!.onPlace(place => places.push(place));
+      });
+      await shortImg.page.evaluate(() => window.harness.view!.goTo(1));
+      const shortVisible = await shortImg.page.evaluate(() => ({
+        emitted: (window as unknown as { shortImgPlaces: { at: string; pos: number; chapter: string | null }[] }).shortImgPlaces,
+        place: window.harness.view!.place()!,
+      }));
+      expect(shortVisible.emitted.length).toBeGreaterThan(0);
+      expect(shortVisible.emitted.at(-1)!.pos).toBe(1);
+      expect(shortVisible.emitted.at(-1)!.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect(shortVisible.place.pos).toBe(1);
+      expect(shortVisible.place.at).toMatch(/^epubcfi\(\/6\/4/);
+
+      await shortImg.page.evaluate(() => window.harness.view!.goTo(0));
+      await shortImg.page.evaluate(async () => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "none";
+        await window.harness.view!.goTo(1);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      });
+      expect(await shortImg.page.evaluate(() => window.harness.view!.place()!.pos)).toBe(1);
+
+      await shortImg.page.evaluate(() => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "";
+      });
+      await expect.poll(() => inFrame(shortImg, doc => doc.scrollingElement!.scrollTop)).toBeGreaterThan(200);
+      const shortRestored = await shortImg.page.evaluate(() => window.harness.view!.place()!);
+      expect(shortRestored.pos).toBe(1);
+      expect(shortRestored.at).toMatch(/^epubcfi\(\/6\/4/);
+      clean(shortImg);
+    });
+
+    it("does not report pos 1 partway through a tall final-chapter image with whitespace or trailing text below the viewport", async () => {
+      // 1. Whitespace/indentation around a tall image in the final chapter.
+      const wsBook = await openMade(engine, {
+        chapters: [long("First", 1), `<div>\n  <img src="../images/tall.png" width="400" height="1200" alt="Tall"/>\n</div>`],
+        files: { "images/tall.png": png(400, 1200, [40, 120, 200]) },
+      });
+      await expect.poll(() => inFrame(wsBook, doc => doc.querySelectorAll("section").length)).toBe(2);
+      const wsCh2 = wsBook.info!.toc[1]!.at!;
+      await wsBook.page.evaluate(at => window.harness.view!.goTo(at), wsCh2);
+      await expect.poll(() => inFrame(wsBook, doc => {
+        const img = doc.querySelector<HTMLImageElement>("img");
+        return !!img && img.complete && img.naturalHeight > 0;
+      })).toBe(true);
+
+      const wsStart = await wsBook.page.evaluate(() => window.harness.view!.place()!);
+      expect(wsStart.pos).toBeLessThan(1);
+
+      // Scroll to the start of the final chapter (so chapter 1 is above the viewport and the tall image extends below it).
+      await inFrame(wsBook, doc => {
+        const ch2 = doc.querySelectorAll("section")[1]!;
+        doc.scrollingElement!.scrollTop += Math.ceil(ch2.getBoundingClientRect().top);
+      });
+      await wsBook.page.waitForTimeout(200);
+      const wsAtCh2 = await wsBook.page.evaluate(() => window.harness.view!.place()!);
+      expect(wsAtCh2.pos).toBeLessThan(1);
+      expect(wsAtCh2.at).toMatch(/^epubcfi\(\/6\/4/);
+      await wsBook.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = "none"; });
+      expect(await wsBook.page.evaluate(() => window.harness.view!.place()!.pos)).toBeLessThan(1);
+      await wsBook.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = ""; });
+
+      await inFrame(wsBook, doc => {
+        doc.scrollingElement!.scrollTop += 150;
+      });
+      await wsBook.page.waitForTimeout(200);
+      const wsMid = await wsBook.page.evaluate(() => window.harness.view!.place()!);
+      expect(wsMid.pos).toBeLessThan(1);
+      expect(wsMid.at).toMatch(/^epubcfi\(\/6\/4/);
+
+      await wsBook.page.evaluate(() => window.harness.view!.goTo(1));
+      expect(await wsBook.page.evaluate(() => window.harness.view!.place()!.pos)).toBe(1);
+      clean(wsBook);
+
+      // 2. Tall image followed by a readable paragraph below the viewport.
+      const textBook = await openMade(engine, {
+        chapters: [
+          long("First", 1),
+          `<figure><img src="../images/tall.png" width="400" height="1200" alt="Tall"/></figure><p>Unread trailing paragraph below the tall image.</p>`,
+        ],
+        files: { "images/tall.png": png(400, 1200, [80, 100, 180]) },
+      });
+      const textCh2 = textBook.info!.toc[1]!.at!;
+      await textBook.page.evaluate(at => window.harness.view!.goTo(at), textCh2);
+      await expect.poll(() => inFrame(textBook, doc => {
+        const img = doc.querySelector<HTMLImageElement>("img");
+        return !!img && img.complete && img.naturalHeight > 0;
+      })).toBe(true);
+
+      await inFrame(textBook, doc => {
+        const ch2 = doc.querySelectorAll("section")[1]!;
+        doc.scrollingElement!.scrollTop += Math.ceil(ch2.getBoundingClientRect().top) + 120;
+      });
+      await textBook.page.waitForTimeout(200);
+      const textMid = await textBook.page.evaluate(() => window.harness.view!.place()!);
+      expect(textMid.pos).toBeLessThan(1);
+      expect(textMid.at).toMatch(/^epubcfi\(\/6\/4/);
+      const textSpot = await textBook.page.evaluate(async at => {
+        const lib = (window.harness.view as unknown as { library: { spot(cfi: string): Promise<{ chapter: number; offset: number } | null> } }).library;
+        return lib.spot(at);
+      }, textMid.at);
+      expect(textSpot).toEqual({ chapter: 1, offset: 0 });
+
+      await textBook.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = "none"; });
+      expect(await textBook.page.evaluate(() => window.harness.view!.place()!.pos)).toBeLessThan(1);
+      await textBook.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = ""; });
+
+      // Reopening from the saved anchor must restore to the tall illustration with the unread paragraph still below the viewport.
+      await textBook.page.evaluate(() => window.harness.view!.goTo(0));
+      await textBook.page.evaluate(at => window.harness.view!.goTo(at), textMid.at);
+      const restoredTextBook = await inFrame(textBook, doc => {
+        const img = doc.querySelector("img")!;
+        const p = [...doc.querySelectorAll("p")].find(el => el.textContent?.includes("Unread trailing paragraph"))!;
+        return {
+          imgTop: img.getBoundingClientRect().top,
+          unreadTop: p.getBoundingClientRect().top,
+          height: doc.defaultView!.innerHeight,
+        };
+      });
+      expect(Math.abs(restoredTextBook.imgTop)).toBeLessThan(5);
+      expect(restoredTextBook.unreadTop).toBeGreaterThanOrEqual(restoredTextBook.height - 1);
+      expect(await textBook.page.evaluate(() => window.harness.view!.place()!.at)).toBe(textMid.at);
+      expect(await textBook.page.evaluate(() => window.harness.view!.place()!.pos)).toBeLessThan(1);
+      clean(textBook);
+    });
+
+    it("restores reading place to a tall mid-chapter illustration instead of jumping back or skipping ahead", async () => {
+      const book = await openMade(engine, {
+        chapters: [
+          long("First", 1),
+          long("Earlier", 2)
+            + `<figure><img src="../images/tall.png" width="400" height="1200" alt="Tall"/></figure>`
+            + `<p>Unread trailing paragraph below the tall image.</p>`,
+        ],
+        files: { "images/tall.png": png(400, 1200, [80, 100, 180]) },
+      });
+      const ch2At = book.info!.toc[1]!.at!;
+      await book.page.evaluate(at => window.harness.view!.goTo(at), ch2At);
+      await expect.poll(() => inFrame(book, doc => {
+        const img = doc.querySelector<HTMLImageElement>("img");
+        return !!img && img.complete && img.naturalHeight > 0;
+      })).toBe(true);
+
+      // Scroll so only the tall illustration fills the viewport (earlier text above, unread paragraph below).
+      await inFrame(book, doc => {
+        const img = doc.querySelector("img")!;
+        doc.scrollingElement!.scrollTop += Math.ceil(img.getBoundingClientRect().top) + 120;
+      });
+      await book.page.waitForTimeout(200);
+      const saved = await book.page.evaluate(() => window.harness.view!.place()!);
+      expect(saved.pos).toBeGreaterThan(0.5);
+      expect(saved.pos).toBeLessThan(1);
+      expect(saved.at).toMatch(/^epubcfi\(\/6\/4/);
+
+      await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = "none"; });
+      const hiddenPlace = await book.page.evaluate(() => window.harness.view!.place()!);
+      expect(hiddenPlace.at).toBe(saved.at);
+      expect(hiddenPlace.pos).toBeLessThan(1);
+      await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = ""; });
+
+      // Reopening from saved.at must land on the illustration, not back at chapter start or ahead at the trailing paragraph.
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      await book.page.evaluate(at => window.harness.view!.goTo(at), saved.at);
+      const geom = await inFrame(book, doc => {
+        const ch2 = doc.querySelectorAll("section")[1]!;
+        const img = ch2.querySelector("img")!;
+        const firstP = ch2.querySelector("p")!;
+        const unreadP = [...ch2.querySelectorAll("p")].find(el => el.textContent?.includes("Unread trailing paragraph"))!;
+        return {
+          imgTop: img.getBoundingClientRect().top,
+          firstTop: firstP.getBoundingClientRect().top,
+          unreadTop: unreadP.getBoundingClientRect().top,
+          height: doc.defaultView!.innerHeight,
+        };
+      });
+      expect(Math.abs(geom.imgTop)).toBeLessThan(5);
+      expect(geom.firstTop).toBeLessThan(-500);
+      expect(geom.unreadTop).toBeGreaterThanOrEqual(geom.height - 1);
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.at)).toBe(saved.at);
+      clean(book);
+    });
+
+    it("interpolates goTo/pointAt across a multi-illustration chapter and restores goTo(1) to the last illustration (F23, F24)", async () => {
+      const files: Record<string, Uint8Array> = {
+        "images/p1.png": png(400, 1200, [180, 60, 60]),
+        "images/p2.png": png(400, 1200, [60, 180, 60]),
+        "images/p3.png": png(400, 1200, [60, 60, 180]),
+        "images/p4.png": png(400, 1200, [180, 160, 60]),
+      };
+      const ch2 = [1, 2, 3, 4].map(n => `<figure><img src="../images/p${n}.png" width="400" height="1200" alt="Page ${n}"/></figure>`).join("");
+      const data = makeEpub({ chapters: [long("Intro", 1), ch2], files });
+      const book = await openMade(engine, data);
+      await book.page.evaluate(at => window.harness.view!.goTo(at), book.info!.toc[1]!.at!);
+      await expect.poll(() => inFrame(book, doc => {
+        const imgs = [...doc.querySelectorAll<HTMLImageElement>("img")];
+        return imgs.length === 4 && imgs.every(img => img.complete && img.naturalHeight > 0);
+      })).toBe(true);
+
+      // Force equal chapter weights so 0.6/0.8/0.95 all fall inside chapter 2.
+      await book.page.evaluate(() => {
+        const lib = (window.harness.view as unknown as { library: { before: number[]; total: number; size: () => number } }).library;
+        lib.before = [0, 1000];
+        lib.total = 2000;
+        lib.size = () => 1000;
+      });
+
+      const scrollAt = async (pos: number) => {
+        await book.page.evaluate(p => window.harness.view!.goTo(p), pos);
+        return inFrame(book, doc => doc.scrollingElement!.scrollTop);
+      };
+      const s60 = await scrollAt(0.6);
+      const s80 = await scrollAt(0.8);
+      const s95 = await scrollAt(0.95);
+      expect(s80).toBeGreaterThan(s60);
+      expect(s95).toBeGreaterThan(s80);
+
+      // Check openEpubFile.pointAt(0.95) on an image-only final chapter returns an element CFI (not chapter start !/0)).
+      const pointData = Buffer.from(makeEpub({ chapters: ["<p>Intro.</p>", ch2], files })).toString("base64");
+      const point95 = await book.page.evaluate(async b64 => {
+        const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+        const bf = await window.harness.openFile("epub", bytes);
+        try { return await bf.pointAt(0.95); } finally { bf.destroy(); }
+      }, pointData);
+      expect(point95).not.toBeNull();
+      expect(point95).not.toMatch(/!\/0\)$/);
+
+      // goTo(1) saves a CFI that restores back to the 4th illustration, not the 1st.
+      await book.page.evaluate(() => window.harness.view!.goTo(1));
+      const endPlace = await book.page.evaluate(() => window.harness.view!.place()!);
+      expect(endPlace.pos).toBe(1);
+      expect(endPlace.at).not.toMatch(/!\/0\)$/);
+
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      await book.page.evaluate(at => window.harness.view!.goTo(at), endPlace.at);
+      const restored = await inFrame(book, doc => {
+        const imgs = [...doc.querySelectorAll("section")[1]!.querySelectorAll("img")];
+        return {
+          img1Top: imgs[0]!.getBoundingClientRect().top,
+          img4Top: imgs[3]!.getBoundingClientRect().top,
+        };
+      });
+      expect(Math.abs(restored.img4Top)).toBeLessThan(5);
+      expect(restored.img1Top).toBeLessThan(-2000);
+      expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeGreaterThan(0.85);
+      clean(book);
+    });
+
+    it("keeps byte-weighted chapter target on goTo(number) when the target chapter fails to read", async () => {
+      // Persistent failure on a dominant first chapter: 0.8 must stay at chapter 0, not jump to chapter 2.
+      const huge = Array.from({ length: 12 }, (_, i) => long(`Huge${i + 1}`, 1)).join("");
+      const damaged = await openMade(engine, damage(makeEpub({
+        chapters: [huge, long("Mid", 2), long("End", 3)],
+      }), "text/c1.xhtml"));
+      const ratio0 = await damaged.page.evaluate(() => {
+        const lib = (window.harness.view as unknown as { library: { size(i: number): number; sections: unknown[] } }).library;
+        const sizes = lib.sections.map((_, i) => lib.size(i));
+        return sizes[0]! / sizes.reduce((a, b) => a + b, 0);
+      });
+      expect(ratio0).toBeGreaterThan(0.8);
+
+      await damaged.page.evaluate(() => window.harness.view!.goTo(1));
+      await expect.poll(() => inFrame(damaged, doc => doc.scrollingElement!.scrollTop)).toBeGreaterThan(500);
+      await damaged.page.evaluate(() => window.harness.view!.goTo(0.8));
+
+      const afterFail = await damaged.page.evaluate(() => ({
+        chapter: (window.harness.view as unknown as { kept: { spot: { chapter: number } } }).kept.spot.chapter,
+      }));
+      expect(afterFail.chapter).toBe(0);
+      const geom = await inFrame(damaged, doc => {
+        const section0 = doc.querySelectorAll("section")[0]!;
+        return {
+          failedCount: section0.querySelectorAll(".ver-failed").length,
+          top: section0.getBoundingClientRect().top,
+          innerHeight: doc.defaultView!.innerHeight,
+          scrollTop: doc.scrollingElement!.scrollTop,
+        };
+      });
+      expect(geom.failedCount).toBe(1);
+      expect(geom.top).toBeGreaterThanOrEqual(0);
+      expect(geom.top).toBeLessThan(geom.innerHeight);
+      expect(geom.scrollTop).toBeLessThan(100);
+      clean(damaged);
+
+      // Transient single failure on a dominant third chapter: keep it far outside prefetch on open(),
+      // verify it is uncached, confirm the first read fails and the retry succeeds, and check offset restoration.
+      const book = await openMade(engine, {
+        chapters: [
+          long("Open1", 1),
+          long("Open2", 2),
+          Array.from({ length: 24 }, (_, i) => long(`Big${i + 1}`, 3)).join(""),
+          "<p>Short four.</p>",
+          "<p>Short five.</p>",
+          "<p>Short six.</p>",
+        ],
+      });
+      const bounds = await book.page.evaluate(() => {
+        const lib = (window.harness.view as unknown as {
+          library: { size(i: number): number; sections: unknown[]; knownText(i: number): string | undefined; sources: Map<number, unknown> };
+          chapters: { loaded: unknown }[];
+        }).library;
+        const view = window.harness.view as unknown as { chapters: { loaded: unknown }[] };
+        const sizes = lib.sections.map((_, i) => lib.size(i));
+        const total = sizes.reduce((a, b) => a + b, 0);
+        const start = (sizes[0]! + sizes[1]!) / total;
+        const end = (sizes[0]! + sizes[1]! + sizes[2]!) / total;
+        return {
+          start,
+          end,
+          loaded: view.chapters[2]!.loaded !== null,
+          hasText: lib.knownText(2) !== undefined,
+          hasSource: lib.sources.has(2),
+        };
+      });
+      expect(bounds.start).toBeLessThan(0.8);
+      expect(bounds.end).toBeGreaterThan(0.8);
+      expect(bounds.loaded).toBe(false);
+      expect(bounds.hasText).toBe(false);
+      expect(bounds.hasSource).toBe(false);
+
+      const result = await book.page.evaluate(async () => {
+        const view = window.harness.view as unknown as {
+          library: { archive: { text(path: string): Promise<string | null> } };
+          kept: { spot: { chapter: number; offset: number } };
+          goTo(pos: number): Promise<void>;
+          place(): { at: string; pos: number; chapter: string | null } | null;
+        };
+        const { archive } = view.library;
+        const orig = archive.text.bind(archive);
+        let failedOnce = false;
+        let attempts = 0;
+        archive.text = path => {
+          if (path === "text/c3.xhtml") {
+            attempts++;
+            if (!failedOnce) {
+              failedOnce = true;
+              return Promise.reject(new Error("transient read failure"));
+            }
+          }
+          return orig(path);
+        };
+        await view.goTo(0.8);
+        return {
+          failedOnce,
+          attempts,
+          recovered: view.place()!,
+          spot: view.kept.spot,
+        };
+      });
+      expect(result.failedOnce).toBe(true);
+      expect(result.attempts).toBe(2);
+      expect(result.recovered.chapter).toBe("Part 3");
+      expect(result.recovered.pos).toBeGreaterThan(0.7);
+      expect(result.recovered.pos).toBeLessThan(0.9);
+      expect(result.spot.chapter).toBe(2);
+      expect(result.spot.offset).toBeGreaterThan(0);
+      expect(await inFrame(book, doc => doc.querySelectorAll(".ver-failed").length)).toBe(0);
+      clean(book);
+    });
+
+    it("interpolates an illustrated chapter on goTo(number) after a transient read failure (F25)", async () => {
+      const files: Record<string, Uint8Array> = {
+        "images/p1.png": png(400, 1600, [180, 60, 60]),
+        "images/p2.png": png(400, 1600, [60, 180, 60]),
+        "images/p3.png": png(400, 1600, [60, 60, 180]),
+        "images/p4.png": png(400, 1600, [180, 160, 60]),
+      };
+      const ch3 = [1, 2, 3, 4].map(n => `<figure><img src="../images/p${n}.png" width="400" height="1600" alt="Page ${n}"/></figure>`).join("");
+      const book = await openMade(engine, {
+        chapters: [long("Open1", 1), long("Open2", 2), ch3, long("Tail", 4)],
+        files,
+      });
+
+      const setup = await book.page.evaluate(() => {
+        const view = window.harness.view as unknown as {
+          library: {
+            size(i: number): number;
+            sections: unknown[];
+            knownText(i: number): string | undefined;
+            sources: Map<number, unknown>;
+          };
+          chapters: { loaded: unknown }[];
+        };
+        const lib = view.library;
+        const sizes = lib.sections.map((_, i) => lib.size(i));
+        const total = sizes.reduce((a, b) => a + b, 0);
+        const before2 = sizes[0]! + sizes[1]!;
+        const posLate = (before2 + 0.85 * sizes[2]!) / total;
+        return {
+          posLate,
+          loaded: view.chapters[2]!.loaded !== null,
+          hasText: lib.knownText(2) !== undefined,
+          hasSource: lib.sources.has(2),
+        };
+      });
+      expect(setup.loaded).toBe(false);
+      expect(setup.hasText).toBe(false);
+      expect(setup.hasSource).toBe(false);
+
+      const nav = await book.page.evaluate(async posLate => {
+        const view = window.harness.view as unknown as {
+          library: {
+            archive: { text(path: string): Promise<string | null> };
+            pointAt(pos: number): Promise<string | null>;
+          };
+          chapters: { element: HTMLElement }[];
+          kept: { spot: { chapter: number; offset: number }; element: Element | null; share: number; within: number };
+          goTo(pos: number): Promise<void>;
+        };
+        const { archive } = view.library;
+        const orig = archive.text.bind(archive);
+        let failedOnce = false;
+        let attempts = 0;
+        archive.text = path => {
+          if (path === "text/c3.xhtml") {
+            attempts++;
+            if (!failedOnce) {
+              failedOnce = true;
+              return Promise.reject(new Error("transient read failure"));
+            }
+          }
+          return orig(path);
+        };
+        await view.goTo(posLate);
+        const imgs = [...view.chapters[2]!.element.querySelectorAll("img")];
+        const expectedAt = await view.library.pointAt(posLate);
+        return {
+          failedOnce,
+          attempts,
+          chapter: view.kept.spot.chapter,
+          elementIsFourth: view.kept.element === imgs[3],
+          share: view.kept.share,
+          within: view.kept.within,
+          expectedAt,
+        };
+      }, setup.posLate);
+
+      expect(nav.failedOnce).toBe(true);
+      expect(nav.attempts).toBe(2);
+      expect(nav.chapter).toBe(2);
+      expect(nav.elementIsFourth).toBe(true);
+      expect(nav.share).toBeCloseTo(0.4, 5);
+      expect(nav.expectedAt).not.toBeNull();
+      expect(nav.expectedAt).not.toMatch(/!\/0\)$/);
+
+      await expect.poll(() => inFrame(book, doc => {
+        const imgs = [...doc.querySelectorAll("section")[2]!.querySelectorAll<HTMLImageElement>("img")];
+        return imgs.length === 4 && imgs.every(img => img.complete && img.naturalHeight > 0);
+      })).toBe(true);
+
+      await expect.poll(() => book.page.evaluate(() => {
+        const view = window.harness.view as unknown as {
+          kept: { spot: { chapter: number }; element: Element | null; share: number; within: number };
+          chapters: { element: HTMLElement }[];
+        };
+        const imgs = [...view.chapters[2]!.element.querySelectorAll("img")];
+        return {
+          elementIsFourth: view.kept.element === imgs[3],
+          within: view.kept.within,
+        };
+      })).toMatchObject({ elementIsFourth: true });
+      const afterLoad = await book.page.evaluate(() => {
+        const view = window.harness.view as unknown as { kept: { within: number; share: number } };
+        return { within: view.kept.within, share: view.kept.share };
+      });
+      expect(afterLoad.within).toBeCloseTo(0.85, 1);
+      expect(afterLoad.share).toBeCloseTo(0.4, 2);
+
+      const geom = await inFrame(book, doc => {
+        const imgs = [...doc.querySelectorAll("section")[2]!.querySelectorAll("img")];
+        return {
+          failedCount: doc.querySelectorAll(".ver-failed").length,
+          img1Top: imgs[0]!.getBoundingClientRect().top,
+          img4Top: imgs[3]!.getBoundingClientRect().top,
+          img4Bottom: imgs[3]!.getBoundingClientRect().bottom,
+        };
+      });
+      expect(geom.failedCount).toBe(0);
+      expect(geom.img1Top).toBeLessThan(-2000);
+      expect(geom.img4Top).toBeLessThanOrEqual(20);
+      expect(geom.img4Bottom).toBeGreaterThan(0);
+
+      const placed = await book.page.evaluate(() => window.harness.view!.place()!);
+      expect(placed.at).toBe(nav.expectedAt);
+      expect(placed.at).not.toMatch(/!\/0\)$/);
+      clean(book);
+    });
+
+    it("settles onPlace when layout height grows above an active selection and clears slack after selection ends", async () => {
+      const book = await openMade(engine, {
+        chapters: Array.from({ length: 6 }, (_, i) => long(`Part${i + 1}`, i)),
+      });
+      const quote = "Part4, paragraph 2.";
+      await book.locate("Part5, paragraph 28.");
+      await book.select(quote);
+      await book.page.evaluate(() => {
+        const events: string[] = [];
+        (window as unknown as { selEvents: string[] }).selEvents = events;
+        window.harness.view!.onScroll(() => events.push("scroll"));
+        window.harness.view!.onPlace(p => events.push(`place:${p.pos.toFixed(3)}`));
+      });
+
+      await inFrame(book, doc => {
+        doc.scrollingElement!.scrollTop += 20;
+        (doc.querySelector("ver-html") as HTMLElement).style.paddingTop = "300px";
+      });
+      await expect.poll(() => inFrame(book, doc => doc.querySelector("main")!.style.marginTop)).not.toBe("");
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { selEvents: string[] }).selEvents.some(e => e.startsWith("place:")))).toBe(true);
+      const events = await book.page.evaluate(() => (window as unknown as { selEvents: string[] }).selEvents);
+      expect(events.indexOf("scroll")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("scroll")).toBeLessThan(events.findIndex(e => e.startsWith("place:")));
+      // Selection is still active, so slack remains deferred until selection clears.
+      expect((await book.capture())?.quote).toBe(quote);
+      expect(await inFrame(book, doc => doc.querySelector("main")!.style.marginTop)).not.toBe("");
+
+      await book.page.evaluate(() => window.harness.view!.clearSelection());
+      await expect.poll(() => inFrame(book, doc => doc.querySelector("main")!.style.marginTop)).toBe("");
+      clean(book);
+    });
+
+    it("recovers a failed placeholder chapter when goTo targets a search hit in it", async () => {
+      const book = await openMade(engine, {
+        chapters: [long("Part1", 1), long("Part2", 2), `<p>Recovered target passage.</p>` + long("Part3", 3)],
+      });
+      await book.page.evaluate(() => {
+        const { archive } = (window.harness.view as unknown as {
+          library: { archive: { text(path: string): Promise<string | null>; origText?: (path: string) => Promise<string | null> } };
+        }).library;
+        archive.origText = archive.text.bind(archive);
+        archive.text = path => (path === "text/c3.xhtml" ? Promise.reject(new Error("no memory")) : archive.origText!(path));
+      });
+      await expect.poll(async () => {
+        await inFrame(book, doc => { doc.scrollingElement!.scrollTop = 1e6; });
+        return inFrame(book, doc => doc.querySelectorAll(".ver-failed").length);
+      }).toBe(1);
+
+      // Restore archive read for chapter 3; placeholder stays mounted until goTo() runs.
+      await book.page.evaluate(() => {
+        const { archive } = (window.harness.view as unknown as {
+          library: { archive: { text(path: string): Promise<string | null>; origText?: (path: string) => Promise<string | null> } };
+        }).library;
+        archive.text = archive.origText!;
+      });
+      const hit = await book.page.evaluate(async () => {
+        for await (const found of window.harness.view!.search("Recovered target passage.", new AbortController().signal)) return found;
+        return null;
+      });
+      expect(hit).not.toBeNull();
+      expect(await inFrame(book, doc => doc.querySelectorAll(".ver-failed").length)).toBe(1);
+
+      await book.page.evaluate(at => window.harness.view!.goTo(at), hit!.at);
+      await expect.poll(() => inFrame(book, doc => doc.querySelectorAll(".ver-failed").length)).toBe(0);
+      await expect.poll(() => book.page.evaluate(() => window.testing.has("Recovered target passage."))).toBe(true);
+      const rect = await inFrame(book, doc => {
+        const p = [...doc.querySelectorAll("p")].find(el => el.textContent?.includes("Recovered target passage."));
+        return p ? { top: p.getBoundingClientRect().top, frameH: doc.defaultView!.innerHeight } : null;
+      });
+      expect(rect).not.toBeNull();
+      expect(rect!.top).toBeGreaterThanOrEqual(0);
+      expect(rect!.top).toBeLessThanOrEqual(rect!.frameH / 3 + 20);
+      clean(book);
+    });
+
+    it("settles pending onPlace even if the tab is hidden before settlement and stays working when shown again", async () => {
+      const book = await openMade(engine, {
+        chapters: Array.from({ length: 4 }, (_, i) => long(`Hidden${i + 1}`, i + 1)),
+      });
+      await book.page.evaluate(() => {
+        const events: string[] = [];
+        (window as unknown as { hideEvents: string[] }).hideEvents = events;
+        window.harness.view!.onScroll(() => events.push("scroll"));
+        window.harness.view!.onPlace(p => events.push(`place:${p.pos.toFixed(3)}`));
+      });
+      // Scroll and hide immediately after onScroll fires (before the 150ms settlement timer).
+      await inFrame(book, doc => { doc.scrollingElement!.scrollTop = 500; });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { hideEvents: string[] }).hideEvents.includes("scroll"))).toBe(true);
+      await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = "none"; });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { hideEvents: string[] }).hideEvents.some(e => e.startsWith("place:")))).toBe(true);
+
+      // Show again and verify subsequent scroll still settles and emits onScroll -> onPlace.
+      await book.page.evaluate(() => {
+        document.querySelector<HTMLElement>("#book")!.style.display = "";
+        (window as unknown as { hideEvents: string[] }).hideEvents.length = 0;
+      });
+      await book.page.waitForTimeout(200);
+      await inFrame(book, doc => { doc.scrollingElement!.scrollTop += 400; });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { hideEvents: string[] }).hideEvents.some(e => e.startsWith("place:")))).toBe(true);
+      const after = await book.page.evaluate(() => (window as unknown as { hideEvents: string[] }).hideEvents);
+      expect(after.indexOf("scroll")).toBeGreaterThanOrEqual(0);
+      expect(after.indexOf("scroll")).toBeLessThan(after.findIndex(e => e.startsWith("place:")));
+
+      // Also cover hiding while a mouse button is down (touching = true).
+      await book.page.evaluate(() => { (window as unknown as { hideEvents: string[] }).hideEvents.length = 0; });
+      await inFrame(book, doc => {
+        doc.dispatchEvent(new MouseEvent("mousedown", { clientX: 20, clientY: 20, bubbles: true }));
+        doc.scrollingElement!.scrollTop += 300;
+      });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { hideEvents: string[] }).hideEvents.includes("scroll"))).toBe(true);
+      await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = "none"; });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { hideEvents: string[] }).hideEvents.some(e => e.startsWith("place:")))).toBe(true);
+      await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = ""; });
+      clean(book);
+    });
+
+    it("fires onTap (shortest wins on overlap, suppressed by selection/links), onJump on links, and forwards keydown", async () => {
+      const book = await openMade(engine, {
+        chapters: [`<p>Tap here. <a href="c2.xhtml#dest">Go next</a>. Overlapping target words here.</p>` + long("Pad", 1),
+          `<h2 id="dest">Destination</h2>` + long("Two", 2)],
+      });
+      await book.page.evaluate(() => {
+        const state = (window as unknown as { taps: unknown[]; jumps: unknown[]; keys: unknown[] });
+        state.taps = []; state.jumps = []; state.keys = [];
+        window.harness.view!.onTap(tap => state.taps.push(tap));
+        window.harness.view!.onJump(from => state.jumps.push(from));
+        document.querySelector("#book")!.addEventListener("keydown", (event: Event) => {
+          const ke = event as KeyboardEvent;
+          state.keys.push({ key: ke.key, ctrlKey: ke.ctrlKey, cancelable: ke.cancelable });
+          if (ke.key === "Escape") ke.preventDefault();
+        });
+      });
+
+      // Plain text tap
+      const plain = await book.locate("Tap here.");
+      await book.page.mouse.click(plain.start.x + 2, plain.start.y);
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { taps: unknown[] }).taps.length)).toBe(1);
+      expect(await book.page.evaluate(() => (window as unknown as { taps: { highlight: string | null; box: unknown }[] }).taps[0])).toMatchObject({ highlight: null, box: null });
+
+      // Overlapping highlights: shortest wins
+      const outer = (await book.highlight("Overlapping target words here.")).highlight;
+      const inner = (await book.highlight("target")).highlight;
+      await book.show([outer, inner]);
+      await book.page.evaluate(() => { (window as unknown as { taps: unknown[] }).taps = []; });
+      const targetRect = (await book.textRects("target"))[0]!;
+      await book.page.mouse.click((targetRect.left + targetRect.right) / 2, (targetRect.top + targetRect.bottom) / 2);
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { taps: unknown[] }).taps.length)).toBe(1);
+      const hitTap = await book.page.evaluate(() => (window as unknown as { taps: { highlight: string | null; x: number; y: number; box: { top: number; bottom: number } | null }[] }).taps[0]!);
+      expect(hitTap.highlight).toBe(inner.id);
+      expect(hitTap.box).not.toBeNull();
+      expect(hitTap.box!.bottom).toBeGreaterThan(hitTap.box!.top);
+
+      // Internal link fires onJump (not onTap)
+      await book.page.evaluate(() => { (window as unknown as { taps: unknown[] }).taps = []; });
+      const link = await book.locate("Go next");
+      await book.page.mouse.click(link.start.x + 3, link.start.y);
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { jumps: unknown[] }).jumps.length)).toBe(1);
+      expect(await book.page.evaluate(() => (window as unknown as { taps: unknown[] }).taps)).toEqual([]);
+      await expect.poll(() => inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeGreaterThan(500);
+      const from = await book.page.evaluate(() => (window as unknown as { jumps: { at: string }[] }).jumps[0]!);
+      await book.page.evaluate(at => window.harness.view!.goTo(at), from.at);
+      await expect.poll(() => inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeLessThan(120);
+
+      // Key forwarding & preventDefault propagation
+      const cancelled = await inFrame(book, doc => {
+        const esc = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true });
+        doc.body.dispatchEvent(esc);
+        const arrow = new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, cancelable: true, bubbles: true });
+        doc.body.dispatchEvent(arrow);
+        return { escCancelled: esc.defaultPrevented, arrowCancelled: arrow.defaultPrevented };
+      });
+      expect(cancelled).toEqual({ escCancelled: true, arrowCancelled: false });
+      expect(await book.page.evaluate(() => (window as unknown as { keys: unknown[] }).keys)).toEqual([
+        { key: "Escape", ctrlKey: false, cancelable: true },
+        { key: "ArrowDown", ctrlKey: true, cancelable: true },
+      ]);
+      clean(book);
+    });
+
+    it("searches across chapters (ignoring case/accents/whitespace, skipping damaged), aborts, and marks distinctly", async () => {
+      const book = await openMade(engine, {
+        chapters: [
+          `<p>Before the ${"caf\u00e9".normalize("NFD")} stood tall.</p>`,
+          `<p>Later   the CAFE\nclosed.</p>`,
+        ],
+      });
+      const hits = await book.page.evaluate(async () => {
+        const out = [];
+        for await (const hit of window.harness.view!.search("cafe", new AbortController().signal)) out.push(hit);
+        return out;
+      });
+      expect(hits).toHaveLength(2);
+      expect(hits[0]!.pos).toBeLessThan(hits[1]!.pos);
+
+      // mark() uses .ver-mark without data-highlight
+      await book.page.evaluate(at => window.harness.view!.mark(at), hits[0]!.at);
+      await expect.poll(() => inFrame(book, doc => doc.querySelectorAll(".ver-mark").length)).toBeGreaterThan(0);
+      expect(await book.highlights()).toEqual({});
+      expect(await inFrame(book, doc => doc.querySelectorAll(".ver-mark [data-highlight], .ver-mark[data-highlight]").length)).toBe(0);
+      await book.page.evaluate(() => window.harness.view!.mark(null));
+      await expect.poll(() => inFrame(book, doc => doc.querySelectorAll(".ver-mark").length)).toBe(0);
+
+      // Abort stops iteration
+      const aborted = await book.page.evaluate(async () => {
+        const c = new AbortController();
+        const found = [];
+        for await (const hit of window.harness.view!.search("cafe", c.signal)) {
+          found.push(hit);
+          c.abort();
+        }
+        return found.length;
+      });
+      expect(aborted).toBe(1);
+
+      // Never matches across damaged chapter
+      const broken = await openMade(engine, damage(makeEpub({
+        chapters: [`<p>First road ends</p>`, `<p>middle gap</p>`, `<p>last shore starts</p>`],
+      }), "text/c2.xhtml"));
+      const acrossHits = await broken.page.evaluate(async () => {
+        const out = [];
+        for await (const hit of window.harness.view!.search("ends last", new AbortController().signal)) out.push(hit);
+        return out;
+      });
+      expect(acrossHits).toEqual([]);
+      clean(broken);
+      clean(book);
+    });
+
+    it("adjusts a placed highlight with 44px+ handles, handles reversed drag, and cleans up on stop()", async () => {
+      const book = await openMade(engine, {
+        chapters: [`<p>Alpha beta gamma delta epsilon zeta eta theta.</p>`],
+      });
+      await expect(book.page.evaluate(() => window.harness.view!.adjust("missing", () => {})).then(() => "ok", e => String(e.message))).resolves.toMatch(/not|isn't/i);
+      const { highlight } = await book.highlight("gamma delta");
+      await book.page.evaluate(id => {
+        const drops: Capture[] = (window as unknown as { drops: Capture[] }).drops = [];
+        (window as unknown as { adj: { stop(): void } }).adj = window.harness.view!.adjust(id, c => drops.push(c));
+      }, highlight.id);
+
+      const sizes = await inFrame(book, doc => [...doc.querySelectorAll<HTMLElement>(".ver-handle")].map(h => {
+        const r = h.getBoundingClientRect();
+        return { which: h.dataset.handle, w: r.width, h: r.height, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }));
+      expect(sizes).toHaveLength(2);
+      for (const s of sizes) {
+        expect(s.w).toBeGreaterThanOrEqual(44);
+        expect(s.h).toBeGreaterThanOrEqual(44);
+      }
+      const endHandle = sizes.find(s => s.which === "end")!;
+      const zetaRect = (await book.textRects("zeta"))[0]!;
+      await book.drag({ x: endHandle.x, y: endHandle.y }, { x: zetaRect.right - 1, y: (zetaRect.top + zetaRect.bottom) / 2 });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { drops: Capture[] }).drops.length)).toBe(1);
+      const firstDrop = await book.page.evaluate(() => (window as unknown as { drops: Capture[] }).drops[0]!);
+      expect(firstDrop.quote).toContain("gamma");
+      expect(firstDrop.quote).toContain("zeta");
+
+      // Reversed drag: drag start handle past end of text to "theta"
+      const curStart = await inFrame(book, doc => {
+        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="start"]')!.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      const thetaRect = (await book.textRects("theta"))[0]!;
+      await book.drag(curStart, { x: thetaRect.right - 1, y: (thetaRect.top + thetaRect.bottom) / 2 });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { drops: Capture[] }).drops.length)).toBe(2);
+      const secondDrop = await book.page.evaluate(() => (window as unknown as { drops: Capture[] }).drops[1]!);
+      expect(secondDrop.quote).toContain("theta");
+
+      // Stop removes handles
+      await book.page.evaluate(() => (window as unknown as { adj: { stop(): void } }).adj.stop());
+      expect(await inFrame(book, doc => doc.querySelectorAll(".ver-handle").length)).toBe(0);
+      clean(book);
+    });
+
+    it("restores highlight preview and handles on pointercancel and touchcancel without calling the listener", async () => {
+      const book = await openMade(engine, {
+        chapters: [`<p>Alpha beta gamma delta epsilon zeta eta theta.</p>`],
+      });
+      const { highlight } = await book.highlight("gamma delta");
+      await book.page.evaluate(id => {
+        const drops: Capture[] = (window as unknown as { cancelDrops: Capture[] }).cancelDrops = [];
+        (window as unknown as { cancelAdj: { stop(): void } }).cancelAdj = window.harness.view!.adjust(id, c => drops.push(c));
+      }, highlight.id);
+
+      const snapshot = async () => {
+        const hl = (await book.highlights())[highlight.id]!;
+        const right = Math.max(...hl.map(r => r.right));
+        const endLeft = await inFrame(book, doc => doc.querySelector<HTMLElement>('.ver-handle[data-handle="end"]')!.getBoundingClientRect().left);
+        return { right, endLeft };
+      };
+      const before = await snapshot();
+      const zetaRect = (await book.textRects("zeta"))[0]!;
+      const zetaPoint = { x: zetaRect.right - 1, y: (zetaRect.top + zetaRect.bottom) / 2 };
+
+      // Pointer drag cancelled by pointercancel
+      await inFrame(book, (doc, target) => {
+        const win = doc.defaultView!;
+        const handle = doc.querySelector<HTMLElement>('.ver-handle[data-handle="end"]')!;
+        const r = handle.getBoundingClientRect();
+        const PE = (win as unknown as { PointerEvent: typeof PointerEvent }).PointerEvent;
+        handle.dispatchEvent(new PE("pointerdown", { pointerId: 7, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true }));
+        win.dispatchEvent(new PE("pointermove", { pointerId: 7, clientX: target.x, clientY: target.y, bubbles: true, cancelable: true }));
+      }, zetaPoint);
+      const duringPointer = await snapshot();
+      expect(duringPointer.right).toBeGreaterThan(before.right + 20);
+      await inFrame(book, doc => {
+        const win = doc.defaultView!;
+        const PE = (win as unknown as { PointerEvent: typeof PointerEvent }).PointerEvent;
+        win.dispatchEvent(new PE("pointercancel", { pointerId: 7, bubbles: true }));
+      });
+      const afterPointer = await snapshot();
+      expect(Math.abs(afterPointer.right - before.right)).toBeLessThan(1.5);
+      expect(Math.abs(afterPointer.endLeft - before.endLeft)).toBeLessThan(1.5);
+      expect(await book.page.evaluate(() => (window as unknown as { cancelDrops: Capture[] }).cancelDrops.length)).toBe(0);
+
+      // Synthetic touch drag cancelled by touchcancel
+      await inFrame(book, (doc, target) => {
+        const win = doc.defaultView!;
+        const handle = doc.querySelector<HTMLElement>('.ver-handle[data-handle="end"]')!;
+        const r = handle.getBoundingClientRect();
+        const makeTouchEvent = (type: string, x: number, y: number) => {
+          const ev = new win.Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperty(ev, "touches", { value: type === "touchcancel" ? [] : [{ clientX: x, clientY: y }] });
+          return ev;
+        };
+        handle.dispatchEvent(makeTouchEvent("touchstart", r.left + r.width / 2, r.top + r.height / 2));
+        win.dispatchEvent(makeTouchEvent("touchmove", target.x, target.y));
+      }, zetaPoint);
+      const duringTouch = await snapshot();
+      expect(duringTouch.right).toBeGreaterThan(before.right + 20);
+      await inFrame(book, doc => {
+        const win = doc.defaultView!;
+        const ev = new win.Event("touchcancel", { bubbles: true });
+        Object.defineProperty(ev, "touches", { value: [] });
+        win.dispatchEvent(ev);
+      });
+      const afterTouch = await snapshot();
+      expect(Math.abs(afterTouch.right - before.right)).toBeLessThan(1.5);
+      expect(Math.abs(afterTouch.endLeft - before.endLeft)).toBeLessThan(1.5);
+      expect(await book.page.evaluate(() => (window as unknown as { cancelDrops: Capture[] }).cancelDrops.length)).toBe(0);
+
+      // Subsequent drag of start handle to "beta" still ends at "delta" (not cancelled "zeta").
+      const startHandle = await inFrame(book, doc => {
+        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="start"]')!.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      const betaRect = (await book.textRects("beta"))[0]!;
+      await book.drag(startHandle, { x: betaRect.left + 1, y: (betaRect.top + betaRect.bottom) / 2 });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { cancelDrops: Capture[] }).cancelDrops.length)).toBe(1);
+      const drop = await book.page.evaluate(() => (window as unknown as { cancelDrops: Capture[] }).cancelDrops[0]!);
+      expect(drop.quote).toContain("beta");
+      expect(drop.quote).toContain("delta");
+      expect(drop.quote).not.toContain("zeta");
+
+      await book.page.evaluate(() => (window as unknown as { cancelAdj: { stop(): void } }).cancelAdj.stop());
+      clean(book);
+    });
+
+    it("keeps active adjustment preview across unrelated setHighlights reloads and stops if removed", async () => {
+      const book = await openMade(engine, {
+        chapters: [`<p>Alpha beta gamma delta epsilon zeta eta theta.</p>`],
+      });
+      const { highlight } = await book.highlight("gamma delta");
+      await book.page.evaluate(id => {
+        const drops: Capture[] = (window as unknown as { reloadDrops: Capture[] }).reloadDrops = [];
+        (window as unknown as { reloadAdj: { stop(): void } }).reloadAdj = window.harness.view!.adjust(id, c => drops.push(c));
+      }, highlight.id);
+
+      const endHandle = await inFrame(book, doc => {
+        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="end"]')!.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      const zetaRect = (await book.textRects("zeta"))[0]!;
+      await book.drag(endHandle, { x: zetaRect.right - 1, y: (zetaRect.top + zetaRect.bottom) / 2 });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { reloadDrops: Capture[] }).reloadDrops.length)).toBe(1);
+      const drop = await book.page.evaluate(() => (window as unknown as { reloadDrops: Capture[] }).reloadDrops[0]!);
+      expect(drop.quote).toContain("gamma");
+      expect(drop.quote).toContain("zeta");
+
+      const snapshot = async () => {
+        const hl = (await book.highlights())[highlight.id]!;
+        const right = Math.max(...hl.map(r => r.right));
+        const endLeft = await inFrame(book, doc => doc.querySelector<HTMLElement>('.ver-handle[data-handle="end"]')!.getBoundingClientRect().left);
+        return { right, endLeft };
+      };
+      const adjusted = await snapshot();
+
+      // Reload with unchanged persisted highlight: active preview and handles stay put.
+      await book.show([highlight]);
+      expect(await book.page.evaluate(() => (window as unknown as { reloadDrops: Capture[] }).reloadDrops.length)).toBe(1);
+      const afterReload = await snapshot();
+      expect(Math.abs(afterReload.right - adjusted.right)).toBeLessThan(1.5);
+      expect(Math.abs(afterReload.endLeft - adjusted.endLeft)).toBeLessThan(1.5);
+      expect(await inFrame(book, doc => doc.querySelectorAll(".ver-handle").length)).toBe(2);
+
+      // Removing the highlight stops adjustment and removes handles.
+      await book.show([]);
+      expect(await inFrame(book, doc => doc.querySelectorAll(".ver-handle").length)).toBe(0);
+      clean(book);
+    });
+
+    it("places and drags adjustment handles on the right/left visual edges for RTL passages", async () => {
+      const book = await openMade(engine, {
+        chapters: [`<p dir="rtl">אחד שתיים שלוש ארבע חמש שש</p>`],
+      });
+      const { highlight } = await book.highlight("שלוש ארבע");
+      await book.page.evaluate(id => {
+        const drops: Capture[] = (window as unknown as { rtlDrops: Capture[] }).rtlDrops = [];
+        (window as unknown as { rtlAdj: { stop(): void } }).rtlAdj = window.harness.view!.adjust(id, c => drops.push(c));
+      }, highlight.id);
+
+      const handles = () => inFrame(book, doc => {
+        const read = (which: "start" | "end") => {
+          const el = doc.querySelector<HTMLElement>(`.ver-handle[data-handle="${which}"]`)!;
+          const r = el.getBoundingClientRect();
+          return { side: el.dataset.side, left: r.left, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        };
+        return { start: read("start"), end: read("end") };
+      });
+      const initial = await handles();
+      expect(initial.start.side).toBe("right");
+      expect(initial.end.side).toBe("left");
+      expect(initial.start.left).toBeGreaterThan(initial.end.left);
+
+      // Drag start handle (visual right) rightward onto "שתיים" -> expands logical start, keeps end.
+      const word2 = (await book.textRects("שתיים"))[0]!;
+      await book.drag({ x: initial.start.x, y: initial.start.y }, { x: word2.right - 1, y: (word2.top + word2.bottom) / 2 });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { rtlDrops: Capture[] }).rtlDrops.length)).toBe(1);
+      expect(await book.page.evaluate(() => (window as unknown as { rtlDrops: Capture[] }).rtlDrops[0]!.quote)).toBe("שתיים שלוש ארבע");
+
+      // Drag end handle (visual left) leftward onto "חמש" -> expands logical end, keeps start.
+      const moved = await handles();
+      const word5 = (await book.textRects("חמש"))[0]!;
+      await book.drag({ x: moved.end.x, y: moved.end.y }, { x: word5.left + 1, y: (word5.top + word5.bottom) / 2 });
+      await expect.poll(() => book.page.evaluate(() => (window as unknown as { rtlDrops: Capture[] }).rtlDrops.length)).toBe(2);
+      expect(await book.page.evaluate(() => (window as unknown as { rtlDrops: Capture[] }).rtlDrops[1]!.quote)).toBe("שתיים שלוש ארבע חמש");
+
+      await book.page.evaluate(() => (window as unknown as { rtlAdj: { stop(): void } }).rtlAdj.stop());
+      expect(await inFrame(book, doc => doc.querySelectorAll(".ver-handle").length)).toBe(0);
+      clean(book);
+    });
+
+    it("cancels stale in-flight showId and goTo navigations when a newer navigation supersedes them", async () => {
+      const book = await openMade(engine, {
+        chapters: [
+          `<p><a href="c4.xhtml#dest4">Jump four</a></p>` + long("One", 1),
+          long("Two", 2),
+          long("Three", 3),
+          `<h2 id="dest4">Chapter Four</h2>` + long("Four", 4),
+          `<h2 id="dest5">Chapter Five</h2>` + long("Five", 5),
+        ],
+      });
+      await book.page.evaluate(() => {
+        const view = window.harness.view as unknown as {
+          library: { archive: { text(path: string): Promise<string | null> } };
+          onJump(listener: (from: { at: string; pos: number }) => void): () => void;
+          goTo(target: string | number): Promise<void>;
+          place(): { pos: number } | null;
+        };
+        const { archive } = view.library;
+        const origText = archive.text.bind(archive);
+        const requested: Record<string, boolean> = {};
+        const release: Record<string, () => void> = {};
+        const gates: Record<string, Promise<void>> = {};
+        for (const name of ["c4", "c5"]) {
+          gates[name] = new Promise<void>(resolve => { release[name] = resolve; });
+        }
+        archive.text = async path => {
+          const match = /^text\/(c[45])\.xhtml$/.exec(path);
+          if (match) {
+            requested[match[1]!] = true;
+            await gates[match[1]!];
+          }
+          return origText(path);
+        };
+        const jumps: { at: string; pos: number }[] = [];
+        view.onJump(from => jumps.push(from));
+        Object.assign(window, { navRace: { requested, release, jumps } });
+      });
+
+      try {
+        // Case A: link navigation (showId) superseded by goTo back to origin.
+        const link = await book.locate("Jump four");
+        await book.page.mouse.click(link.start.x + 3, link.start.y);
+        await expect.poll(() => book.page.evaluate(() => {
+          const r = (window as unknown as { navRace: { requested: Record<string, boolean>; jumps: unknown[] } }).navRace;
+          return r.jumps.length === 1 && !!r.requested.c4;
+        })).toBe(true);
+        await book.page.evaluate(async () => {
+          const r = (window as unknown as { navRace: { release: Record<string, () => void>; jumps: { at: string }[] } }).navRace;
+          await window.harness.view!.goTo(r.jumps[0]!.at);
+          r.release.c4!();
+        });
+        await book.page.waitForTimeout(250);
+        expect(await inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeLessThan(120);
+        expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeLessThan(0.2);
+
+        // Case B: goTo(chapter 5) superseded by goTo(0).
+        const ch5At = book.info.toc[4]!.at!;
+        await book.page.evaluate(at => {
+          (window as unknown as { __nav5: Promise<void> }).__nav5 = window.harness.view!.goTo(at);
+        }, ch5At);
+        await expect.poll(() => book.page.evaluate(() => !!(window as unknown as { navRace: { requested: Record<string, boolean> } }).navRace.requested.c5)).toBe(true);
+        await book.page.evaluate(async () => {
+          await window.harness.view!.goTo(0);
+          (window as unknown as { navRace: { release: Record<string, () => void> } }).navRace.release.c5!();
+          await (window as unknown as { __nav5: Promise<void> }).__nav5;
+        });
+        await book.page.waitForTimeout(250);
+        expect(await inFrame(book, doc => doc.scrollingElement!.scrollTop)).toBeLessThan(120);
+        expect(await book.page.evaluate(() => window.harness.view!.place()!.pos)).toBeLessThan(0.2);
+      } finally {
+        await book.page.evaluate(() => {
+          const r = (window as unknown as { navRace?: { release: Record<string, () => void> } }).navRace;
+          r?.release.c4?.();
+          r?.release.c5?.();
+        }).catch(() => {});
+      }
+      clean(book);
+    });
+
+    it("extracts and resizes raster and SVG covers via openEpubFile, and resolves pointAt", async () => {
+      const page = await openPage(engine);
+      // Real EPUB with viewBox-only SVG cover
+      const svgResult = await page.page.evaluate(async file => {
+        const bf = await window.harness.openFile("epub", await window.harness.read(file));
+        const info = await bf.info();
+        const cover = await bf.cover(180);
+        const point = await bf.pointAt(0.4);
+        let dims: { w: number; h: number } | null = null;
+        if (cover) {
+          const url = URL.createObjectURL(cover);
+          const img = new Image();
+          await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = rej; img.src = url; });
+          dims = { w: img.naturalWidth, h: img.naturalHeight };
+          URL.revokeObjectURL(url);
+        }
+        bf.destroy();
+        return { info, type: cover?.type ?? null, dims, point };
+      }, REAL_EPUB.file);
+      expect(svgResult.info.title.replaceAll("\u00a0", " ")).toBe("The Strange Case of Dr. Jekyll and Mr. Hyde");
+      expect(svgResult.type).toMatch(/^image\/(png|jpeg)$/);
+      expect(svgResult.dims).not.toBeNull();
+      expect(svgResult.dims!.w).toBeGreaterThan(0);
+      expect(svgResult.dims!.w).toBeLessThanOrEqual(180);
+      expect(svgResult.dims!.h).toBeGreaterThan(0);
+      expect(svgResult.point).toMatch(/^epubcfi\(/);
+
+      // Large PNG cover gets scaled down to <= maxWidth
+      const wideCoverData = await (async () => {
+        const { strFromU8, strToU8, unzipSync, zipSync } = await import("fflate");
+        const base = makeEpub({
+          chapters: [`<p>Hello</p>`],
+          files: { "cover.png": png(600, 900, [50, 120, 200]) },
+          metadata: `<meta name="cover" content="cover-img"/>`,
+        });
+        const files = unzipSync(base);
+        files["book.opf"] = strToU8(strFromU8(files["book.opf"]!).replace(
+          "</manifest>",
+          `<item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>`,
+        ));
+        return Buffer.from(zipSync(files)).toString("base64");
+      })();
+      const pngResult = await page.page.evaluate(async data => {
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer;
+        const bf = await window.harness.openFile("epub", bytes);
+        const cover = await bf.cover(150);
+        let dims: { w: number; h: number } | null = null;
+        if (cover) {
+          const url = URL.createObjectURL(cover);
+          const img = new Image();
+          await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = rej; img.src = url; });
+          dims = { w: img.naturalWidth, h: img.naturalHeight };
+          URL.revokeObjectURL(url);
+        }
+        bf.destroy();
+        return { type: cover?.type ?? null, dims };
+      }, wideCoverData);
+      expect(pngResult.type).toBe("image/png");
+      expect(pngResult.dims).toEqual({ w: 150, h: 225 });
+
+      // SVG cover with explicit width/height and NO viewBox must scale coordinates rather than crop.
+      const svgNoViewBoxData = await (async () => {
+        const { strFromU8, strToU8, unzipSync, zipSync } = await import("fflate");
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><rect x="0" y="0" width="600" height="900" fill="#ffffff"/><rect x="300" y="450" width="300" height="450" fill="#0000ff"/></svg>`;
+        const base = makeEpub({
+          chapters: [`<p>Hello</p>`],
+          files: { "cover.svg": strToU8(svg) },
+          metadata: `<meta name="cover" content="cover-svg"/>`,
+        });
+        const files = unzipSync(base);
+        files["book.opf"] = strToU8(strFromU8(files["book.opf"]!).replace(
+          "</manifest>",
+          `<item id="cover-svg" href="cover.svg" media-type="image/svg+xml" properties="cover-image"/></manifest>`,
+        ));
+        return Buffer.from(zipSync(files)).toString("base64");
+      })();
+      const svgScaleResult = await page.page.evaluate(async data => {
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer;
+        const bf = await window.harness.openFile("epub", bytes);
+        const cover = await bf.cover(150);
+        let dims: { w: number; h: number } | null = null;
+        let topLeft: number[] | null = null;
+        let bottomRight: number[] | null = null;
+        if (cover) {
+          const url = URL.createObjectURL(cover);
+          const img = new Image();
+          await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = rej; img.src = url; });
+          dims = { w: img.naturalWidth, h: img.naturalHeight };
+          const canvas = document.createElement("canvas");
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          const ctx = canvas.getContext("2d")!;
+          ctx.drawImage(img, 0, 0);
+          topLeft = [...ctx.getImageData(37, 56, 1, 1).data];
+          bottomRight = [...ctx.getImageData(112, 168, 1, 1).data];
+          URL.revokeObjectURL(url);
+        }
+        bf.destroy();
+        return { type: cover?.type ?? null, dims, topLeft, bottomRight };
+      }, svgNoViewBoxData);
+      expect(svgScaleResult.type).toBe("image/png");
+      expect(svgScaleResult.dims).toEqual({ w: 150, h: 225 });
+      expect(svgScaleResult.topLeft![0]).toBeGreaterThan(240);
+      expect(svgScaleResult.topLeft![1]).toBeGreaterThan(240);
+      expect(svgScaleResult.topLeft![2]).toBeGreaterThan(240);
+      expect(svgScaleResult.bottomRight![0]).toBeLessThan(20);
+      expect(svgScaleResult.bottomRight![1]).toBeLessThan(20);
+      expect(svgScaleResult.bottomRight![2]).toBeGreaterThan(235);
+      clean(page);
+    });
   });
 });
 

@@ -2,13 +2,18 @@
 // The EPUB view's parts that need no layout: chapters as text, safe copies, positions, styles, placing.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Highlight } from "../src/contract";
+import { openEpubFile } from "../src/epub";
+import { EpubView } from "../src/epub/view";
+import { DEFAULT_APPEARANCE } from "../src/shared";
 import { openArchive, parseChapter, resolvePath } from "../src/epub/archive";
 import { copyContent, readContent, type Content } from "../src/epub/content";
 import { Library } from "../src/epub/library";
-import { fromCfi, toCfi } from "../src/epub/position";
+import { PAGE } from "../src/epub/page";
+import { chapterCfi, chapterPoint, fromCfi, toCfi } from "../src/epub/position";
 import { scope, selectorsOf } from "../src/epub/styles";
 import { damage, makeEpub, TANGLED, withoutFile } from "./epub-books";
 import { EPUB, fixture, REAL_EPUB } from "./fixtures/books";
+import { png } from "./fixtures/epub";
 import { random } from "./fixtures/text";
 
 const none = new Set<Element>();
@@ -283,5 +288,951 @@ describe("a chapter that can't be read", () => {
     expect((await new Library(made).source(1)).content.text).toBe("");
     const missing = new Library({ ...made, text: async path => (path === "text/c2.xhtml" ? null : made.text(path)) });
     await expect(missing.source(1)).rejects.toThrow("can't be read");
+  });
+});
+
+describe("table of contents", () => {
+  it("resolves nested TOC entries and fragment anchors", async () => {
+    const epub = makeEpub({
+      chapters: [
+        `<h1 id="top">Opening</h1><p>First chapter.</p><h2 id="sub[1]">Section One</h2><p>Sub text.</p>`,
+        `<h1>Second</h1><p>Second chapter.</p>`,
+      ],
+      files: {
+        "nav.xhtml": `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+<nav epub:type="toc"><ol>
+  <li><a href="text/c1.xhtml#top">Opening</a><ol><li><a href="text/c1.xhtml#sub[1]">Section One</a></li></ol></li>
+  <li><a href="text/missing.xhtml">Nowhere</a></li>
+  <li><a href="text/c2.xhtml">Second</a></li>
+</ol></nav></body></html>`,
+      },
+    });
+    const library = new Library(await openArchive(buffer(epub)));
+    const toc = library.tocTree();
+    expect(toc).toHaveLength(3);
+    expect(toc[0]!.label).toBe("Opening");
+    expect(chapterPoint(toc[0]!.at!)).toEqual({ step: 2, id: "top" });
+    expect(toc[0]!.children).toHaveLength(1);
+    expect(toc[0]!.children[0]!.label).toBe("Section One");
+    expect(chapterPoint(toc[0]!.children[0]!.at!)).toEqual({ step: 2, id: "sub[1]" });
+    expect(toc[1]).toEqual({ label: "Nowhere", at: null, children: [] });
+    expect(chapterPoint(toc[2]!.at!)).toEqual({ step: 4, id: null });
+
+    const doc = parseChapter(await library.text(0).then(async () => (await (await openArchive(buffer(epub))).text("text/c1.xhtml"))!), "text/c1.xhtml");
+    const content = readContent(doc, none);
+    expect(fromCfi(doc, content, toc[0]!.children[0]!.at!)).toBe(content.ids.get("sub[1]"));
+    expect(chapterPoint(chapterCfi("epubcfi(/6/2)", "a,b;c=d"))).toEqual({ step: 2, id: "a,b;c=d" });
+    library.close();
+  });
+});
+
+describe("search", () => {
+  const collect = async (library: Library, query: string, controller = new AbortController()) => {
+    const hits = [];
+    for await (const hit of library.search(query, controller.signal)) hits.push(hit);
+    return hits;
+  };
+
+  it("ignores case, accents, NFC/NFD, whitespace, and soft hyphens in book order", async () => {
+    const epub = makeEpub({
+      chapters: [
+        `<p>Intro text before the cafe.</p><p>The ${"caf\u00e9".normalize("NFD")} was extra\u00adordinary.</p>`,
+        `<p>Later the   CAFE\nopened again.</p>`,
+      ],
+    });
+    const library = new Library(await openArchive(buffer(epub)));
+    const hits = await collect(library, "cafe");
+    expect(hits.map(hit => hit.match.normalize("NFC").toLowerCase())).toEqual(["cafe", "café", "cafe"]);
+    expect(hits[0]!.pos).toBeLessThan(hits[1]!.pos);
+    expect(hits[1]!.pos).toBeLessThan(hits[2]!.pos);
+    expect(hits[1]!.before).toBe("Intro text before the cafe. The");
+    expect(hits[1]!.after).toBe("was extraordinary.");
+    expect(hits[1]!.chapter).toBe("Part 1");
+    expect(hits[2]!.chapter).toBe("Part 2");
+
+    const soft = await collect(library, "extraordinary");
+    expect(soft).toHaveLength(1);
+    expect(soft[0]!.match).toBe("extraordinary");
+    expect(soft[0]!.at.start).toMatch(/^epubcfi\(/);
+    library.close();
+  });
+
+  it("matches across readable chapters, skips unreadable ones, and honours AbortSignal", async () => {
+    const archive = await openArchive(buffer(makeEpub({
+      chapters: [
+        `<p>The road ends</p>`,
+        `<p>in the middle</p>`,
+        `<p>at the sea. End phrase.</p>`,
+      ],
+    })));
+    const okLibrary = new Library(archive);
+    const cross = await collect(okLibrary, "ends in the middle at");
+    expect(cross).toHaveLength(1);
+    expect(cross[0]!.at.start).toMatch(/^epubcfi\(\/6\/2/);
+    expect(cross[0]!.at.end).toMatch(/^epubcfi\(\/6\/6/);
+    okLibrary.close();
+
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const brokenArchive = await openArchive(buffer(makeEpub({
+      chapters: [
+        `<p>The road ends</p>`,
+        `<p>in the middle</p>`,
+        `<p>at the sea.</p>`,
+      ],
+    })));
+    const brokenLibrary = new Library({
+      ...brokenArchive,
+      text: async path => {
+        if (path === "text/c2.xhtml") throw new Error("boom");
+        return brokenArchive.text(path);
+      },
+    });
+    expect(await collect(brokenLibrary, "ends at the")).toEqual([]);
+    expect((await collect(brokenLibrary, "at the sea")).map(h => h.match)).toEqual(["at the sea"]);
+    brokenLibrary.close();
+
+    const abortLib = new Library(await openArchive(buffer(makeEpub({
+      chapters: Array.from({ length: 10 }, (_, i) => `<p>Repeat word in chapter ${i + 1}.</p>`),
+    }))));
+    const controller = new AbortController();
+    const partial = [];
+    for await (const hit of abortLib.search("repeat word", controller.signal)) {
+      partial.push(hit);
+      controller.abort();
+    }
+    expect(partial).toHaveLength(1);
+    abortLib.close();
+  });
+
+  it("keeps UTF-16 offsets accurate after supplementary characters (emoji, astral symbols)", async () => {
+    const library = new Library(await openArchive(buffer(makeEpub({
+      chapters: [`<p>😀 cafe next 𝄞 😀 caf\u00e9 end</p>`],
+    }))));
+    const cafeHits = await collect(library, "cafe");
+    expect(cafeHits.map(hit => hit.match)).toEqual(["cafe", "café"]);
+    const ch0 = await library.text(0);
+    for (const hit of cafeHits) {
+      const start = await library.spot(hit.at.start);
+      const end = await library.spot(hit.at.end, true);
+      expect(start?.chapter).toBe(0);
+      expect(end?.chapter).toBe(0);
+      expect(ch0.slice(start!.offset, end!.offset)).toBe(hit.match);
+    }
+
+    const emojiCafe = await collect(library, "😀 cafe");
+    expect(emojiCafe.map(hit => hit.match)).toEqual(["😀 cafe", "😀 café"]);
+    expect((await library.spot(emojiCafe[0]!.at.start))?.offset).toBe(0);
+    expect((await library.spot(emojiCafe[0]!.at.end, true))?.offset).toBe(7);
+    expect(ch0.slice((await library.spot(emojiCafe[1]!.at.start))!.offset, (await library.spot(emojiCafe[1]!.at.end, true))!.offset)).toBe("😀 café");
+
+    const emojis = await collect(library, "😀");
+    expect(emojis.map(hit => hit.match)).toEqual(["😀", "😀"]);
+    library.close();
+  });
+
+  it("collapses whitespace across chapter boundaries including whitespace-only chapters", async () => {
+    const library = new Library(await openArchive(buffer(makeEpub({
+      chapters: [`<p>The road ends   </p>`, `<p>   last shore</p>`],
+    }))));
+    const hits = await collect(library, "ends last");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.match).toBe("ends last");
+    expect(hits[0]!.at.start).toMatch(/^epubcfi\(\/6\/2/);
+    expect(hits[0]!.at.end).toMatch(/^epubcfi\(\/6\/4/);
+    library.close();
+
+    const spaced = new Library(await openArchive(buffer(makeEpub({
+      chapters: [`<p>alpha </p>`, `<p>   </p>`, `<p> beta</p>`],
+    }))));
+    const spacedHits = await collect(spaced, "alpha beta");
+    expect(spacedHits).toHaveLength(1);
+    expect(spacedHits[0]!.match).toBe("alpha beta");
+    expect(spacedHits[0]!.at.start).toMatch(/^epubcfi\(\/6\/2/);
+    expect(spacedHits[0]!.at.end).toMatch(/^epubcfi\(\/6\/6/);
+    spaced.close();
+  });
+});
+
+describe("openEpubFile", () => {
+  it("reports metadata including language, resolves pointAt, places multi-line and single-line quotes, and handles covers", async () => {
+    const file = await openEpubFile(buffer(fixture(EPUB.file)));
+    expect(await file.info()).toEqual({ title: EPUB.title, author: EPUB.author, language: "en" });
+    expect(await file.cover(200)).toBeNull();
+    const mid = await file.pointAt(0.5);
+    expect(mid).toMatch(/^epubcfi\(/);
+
+    const epubWithCover = makeEpub({
+      chapters: [`<p>First paragraph.</p><p>Second paragraph.</p>`],
+      files: { "cover.png": png(120, 180, [40, 80, 160]) },
+      metadata: `<meta name="cover" content="cover-img"/>`,
+    });
+    // Add cover item to manifest
+    const { unzipSync, strFromU8, strToU8, zipSync } = await import("fflate");
+    const files = unzipSync(epubWithCover);
+    files["book.opf"] = strToU8(strFromU8(files["book.opf"]!).replace(
+      "</manifest>",
+      `<item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>`,
+    ));
+    const coverFile = await openEpubFile(buffer(zipSync(files)));
+    const cover = await coverFile.cover(200);
+    expect(cover).not.toBeNull();
+    expect(cover!.type).toBe("image/png");
+
+    const base: Highlight = { id: "h", quote: "", comment: "", color: "yellow", at: null, pos: null, before: "", after: "", chapter: null, created: "" };
+    const placed = await coverFile.place([
+      { ...base, id: "multi", quote: "First paragraph.\nSecond paragraph." },
+      { ...base, id: "single", quote: "First paragraph. Second paragraph." },
+    ]);
+    expect(placed.map(p => p.state)).toEqual(["moved", "moved"]);
+    coverFile.destroy();
+    expect(await coverFile.cover(200)).toBeNull();
+    expect(await coverFile.pointAt(0.5)).toBeNull();
+    file.destroy();
+  });
+});
+
+describe("numeric navigation", () => {
+  it("keeps byte-weighted chapter selection when the target chapter fails to read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const archive = await openArchive(buffer(makeEpub({
+      chapters: ["<p>One</p>", "<p>Two</p>", "<p>Three</p>"],
+    })));
+    const library = new Library({
+      ...archive,
+      chapters: archive.chapters.map((chapter, index) => ({ ...chapter, size: [900, 50, 50][index]! })),
+      text: async path => {
+        if (path === "text/c1.xhtml") throw new Error("read failed");
+        return archive.text(path);
+      },
+    });
+    expect(library.chapterFor(0.8)).toEqual({ chapter: 0, share: expect.closeTo(800 / 900, 5) });
+    expect(library.chapterFor(0.92)?.chapter).toBe(1);
+    expect(library.chapterFor(0.97)?.chapter).toBe(2);
+    expect(await library.spotAt(0.8)).toBeNull();
+    library.close();
+  });
+});
+
+describe("page layout styles", () => {
+  it("applies room padding only to the reader's root main, not semantic main inside chapters", () => {
+    const parsed = new DOMParser().parseFromString(PAGE, "text/html");
+    const prevHead = document.head.innerHTML;
+    const prevBody = document.body.innerHTML;
+    const prevStyle = document.documentElement.style.cssText;
+    try {
+      const style = parsed.head.querySelector("style");
+      document.head.replaceChildren(...(style ? [document.importNode(style, true)] : []));
+      document.body.replaceChildren(...[...parsed.body.childNodes].map(node => document.importNode(node, true)));
+      document.documentElement.style.setProperty("--ver-room-top", "48px");
+      document.documentElement.style.setProperty("--ver-room-bottom", "600px");
+
+      const rootMain = document.querySelector("body > main")!;
+      const section = document.createElement("section");
+      section.className = "ver-chapter";
+      const scopeEl = document.createElement("ver-scope");
+      scopeEl.append(copy("<main><p>Chapter one</p></main>").root);
+      section.append(scopeEl);
+      rootMain.append(section);
+
+      const rootStyle = window.getComputedStyle(rootMain);
+      expect(rootStyle.paddingTop).toBe("48px");
+      expect(rootStyle.paddingBottom).toBe("600px");
+
+      const chapterMain = document.querySelector("ver-body main");
+      expect(chapterMain).not.toBeNull();
+      const chapterStyle = window.getComputedStyle(chapterMain!);
+      expect(parseFloat(chapterStyle.paddingTop || "0")).toBe(0);
+      expect(parseFloat(chapterStyle.paddingBottom || "0")).toBe(0);
+    } finally {
+      document.head.innerHTML = prevHead;
+      document.body.innerHTML = prevBody;
+      document.documentElement.style.cssText = prevStyle;
+    }
+  });
+});
+
+describe("final chapter progress", () => {
+  it("does not report pos 1 at the start of a tall final-chapter image with whitespace or trailing text below the viewport", async () => {
+    const prevResizeObserver = globalThis.ResizeObserver;
+    class StubResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+
+    const mountView = async (finalBody: string, rangeRect?: () => DOMRect) => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const view = new EpubView(container);
+      const data = buffer(makeEpub({
+        chapters: ["<p>First chapter text.</p>", finalBody],
+        files: { "images/tall.png": png(400, 1200, [40, 120, 200]) },
+      }));
+      const openPromise = view.open(data, DEFAULT_APPEARANCE);
+
+      const frame = container.querySelector("iframe")!;
+      const win = frame.contentWindow!;
+      const doc = frame.contentDocument!;
+      (win as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+      doc.open();
+      doc.write(PAGE);
+      doc.close();
+      Object.defineProperty(frame, "offsetWidth", { configurable: true, get: () => visible ? 600 : 0 });
+      Object.defineProperty(frame, "offsetHeight", { configurable: true, get: () => visible ? 600 : 0 });
+      Object.defineProperty(win, "innerWidth", { configurable: true, get: () => 600 });
+      Object.defineProperty(win, "innerHeight", { configurable: true, get: () => 600 });
+      let visible = true;
+      let scrollTop = 1000;
+      const scroller = doc.scrollingElement ?? doc.documentElement;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 2650 });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 600 });
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: value => { scrollTop = value; },
+      });
+      (win as unknown as { Element: { prototype: { scrollBy?: () => void } } }).Element.prototype.scrollBy ??= () => {};
+      (doc as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => null;
+      if (rangeRect) {
+        const winRange = (win as unknown as { Range: typeof Range }).Range;
+        winRange.prototype.getBoundingClientRect = rangeRect;
+      }
+      frame.dispatchEvent(new Event("load"));
+      await openPromise;
+
+      const internal = view as unknown as {
+        library: Library;
+        chapters: { element: HTMLElement; loaded: unknown }[];
+        load(chapter: unknown): Promise<void>;
+        remember(): void;
+      };
+      // Force two equally weighted chapters so chapter 1 begins at pos 0.5.
+      const lib = internal.library as unknown as { before: number[]; total: number; size(i: number): number };
+      lib.before = [0, 1000];
+      lib.total = 2000;
+      lib.size = () => 1000;
+
+      const [ch0, ch1] = internal.chapters;
+      ch0!.element.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: -1000, width: 600, height: 1000 });
+      ch1!.element.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 0, width: 600, height: 1200 });
+      await internal.load(ch1!);
+
+      return {
+        view,
+        container,
+        internal,
+        setScrollTop: (value: number) => { scrollTop = value; },
+        setVisible: (value: boolean) => { visible = value; },
+      };
+    };
+
+    const views: { view: EpubView; container: HTMLElement }[] = [];
+    try {
+      // 1. Whitespace/indentation around a tall image in the final chapter.
+      const ws = await mountView(`<div>\n  <img src="../images/tall.png" width="400" height="1200" alt=""/>\n</div>`);
+      views.push(ws);
+      const wsPlace = ws.view.place()!;
+      expect(wsPlace.pos).toBeCloseTo(0.5, 2);
+      expect(wsPlace.pos).toBeLessThan(1);
+      expect(wsPlace.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect((await ws.internal.library.target(wsPlace.at))?.element).not.toBeNull();
+
+      ws.internal.remember();
+      ws.setVisible(false);
+      expect(ws.view.place()!.pos).toBeCloseTo(0.5, 2);
+
+      // Actually reaching maxScroll (2050) must report pos 1.
+      ws.setVisible(true);
+      ws.setScrollTop(2050);
+      expect(ws.view.place()!.pos).toBe(1);
+
+      // 2. Tall image followed by a readable paragraph below the 600px viewport.
+      const withText = await mountView(
+        `<figure><img src="../images/tall.png" width="400" height="1200" alt=""/></figure><p>Unread paragraph below the image.</p>`,
+        () => DOMRect.fromRect({ x: 0, y: 1200, width: 200, height: 40 }),
+      );
+      views.push(withText);
+      const textPlace = withText.view.place()!;
+      expect(textPlace.pos).toBeCloseTo(0.5, 2);
+      expect(textPlace.pos).toBeLessThan(1);
+      expect(await withText.internal.library.spot(textPlace.at)).toEqual({ chapter: 1, offset: 0 });
+
+      withText.internal.remember();
+      withText.setVisible(false);
+      expect(withText.view.place()!.pos).toBeCloseTo(0.5, 2);
+    } finally {
+      for (const { view, container } of views) {
+        view.destroy();
+        container.remove();
+      }
+      globalThis.ResizeObserver = prevResizeObserver;
+    }
+  });
+});
+
+describe("illustration reading place", () => {
+  it("anchors to the visible illustration and restores back to it for both mid-chapter and leading illustrations", async () => {
+    const prevResizeObserver = globalThis.ResizeObserver;
+    class StubResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+
+    const mountScrollable = async (
+      finalBody: string,
+      initialScrollTop: number,
+      scrollHeight: number,
+      layout: (docY: (y: number) => DOMRect, frameDoc: Document, ch0: HTMLElement, ch1: HTMLElement) => void,
+    ) => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const view = new EpubView(container);
+      const data = buffer(makeEpub({
+        chapters: ["<p>First chapter text.</p>", finalBody],
+        files: { "images/tall.png": png(400, 1200, [40, 120, 200]) },
+      }));
+      const openPromise = view.open(data, DEFAULT_APPEARANCE);
+
+      const frame = container.querySelector("iframe")!;
+      const win = frame.contentWindow!;
+      const doc = frame.contentDocument!;
+      (win as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+      doc.open();
+      doc.write(PAGE);
+      doc.close();
+      let visible = true;
+      let scrollTop = initialScrollTop;
+      Object.defineProperty(frame, "offsetWidth", { configurable: true, get: () => visible ? 600 : 0 });
+      Object.defineProperty(frame, "offsetHeight", { configurable: true, get: () => visible ? 600 : 0 });
+      Object.defineProperty(win, "innerWidth", { configurable: true, get: () => 600 });
+      Object.defineProperty(win, "innerHeight", { configurable: true, get: () => 600 });
+      const scroller = doc.scrollingElement ?? doc.documentElement;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 600 });
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: value => { scrollTop = Math.max(0, Math.min(scrollHeight - 600, value)); },
+      });
+      (win as unknown as { Element: { prototype: { scrollBy?: () => void } } }).Element.prototype.scrollBy ??= () => {};
+      (doc as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => null;
+      const docY = (top: number, height = 100) => DOMRect.fromRect({ x: 0, y: top - scrollTop, width: 600, height });
+      frame.dispatchEvent(new Event("load"));
+      await openPromise;
+
+      const internal = view as unknown as {
+        library: Library;
+        chapters: { element: HTMLElement; loaded: unknown }[];
+        load(chapter: unknown): Promise<void>;
+        remember(): void;
+      };
+      const lib = internal.library as unknown as { before: number[]; total: number; size(i: number): number };
+      lib.before = [0, 1000];
+      lib.total = 2000;
+      lib.size = () => 1000;
+
+      const [ch0, ch1] = internal.chapters;
+      await internal.load(ch1!);
+      layout((y: number, h?: number) => docY(y, h), doc, ch0!.element, ch1!.element);
+
+      return {
+        view,
+        container,
+        internal,
+        doc,
+        getScrollTop: () => scrollTop,
+        setScrollTop: (value: number) => { scrollTop = value; },
+        setVisible: (value: boolean) => { visible = value; },
+      };
+    };
+
+    const views: { view: EpubView; container: HTMLElement }[] = [];
+    try {
+      // (a) Earlier text above a tall illustration and unread text below it.
+      const mid = await mountScrollable(
+        `<p>Earlier chapter text.</p><figure><img src="../images/tall.png" width="400" height="1200" alt=""/></figure><p>Unread paragraph below.</p>`,
+        2000,
+        3900,
+        (docY, frameDoc, ch0, ch1) => {
+          const rectOf = docY as (y: number, h?: number) => DOMRect;
+          ch0.getBoundingClientRect = () => rectOf(0, 1000);
+          ch1.getBoundingClientRect = () => rectOf(1000, 2300);
+          const img = frameDoc.querySelectorAll("section")[1]!.querySelector("img")!;
+          img.getBoundingClientRect = () => rectOf(1900, 1200);
+          const [p0, p1] = [...frameDoc.querySelectorAll("section")[1]!.querySelectorAll("p")];
+          p0!.getBoundingClientRect = () => rectOf(1050, 100);
+          p1!.getBoundingClientRect = () => rectOf(3150, 100);
+          const winRange = (frameDoc.defaultView as unknown as { Range: typeof Range }).Range;
+          winRange.prototype.getBoundingClientRect = function (this: Range) {
+            const text = this.toString();
+            if (text.includes("Earlier") || this.startContainer.textContent?.includes("Earlier")) return rectOf(1050, 100);
+            if (text.includes("Unread") || this.startContainer.textContent?.includes("Unread")) return rectOf(3150, 100);
+            return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+          };
+        },
+      );
+      views.push(mid);
+      const midSaved = mid.view.place()!;
+      expect(midSaved.pos).toBeGreaterThan(0.5);
+      expect(midSaved.pos).toBeLessThan(1);
+      expect(midSaved.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect((await mid.internal.library.target(midSaved.at))?.element).not.toBeNull();
+
+      mid.internal.remember();
+      mid.setVisible(false);
+      const midHidden = mid.view.place()!;
+      expect(midHidden.at).toBe(midSaved.at);
+      expect(midHidden.pos).toBeLessThan(1);
+
+      mid.setVisible(true);
+      mid.setScrollTop(0);
+      await mid.view.goTo(midSaved.at);
+      expect(mid.getScrollTop()).toBe(1900);
+      expect(mid.view.place()!.at).toBe(midSaved.at);
+
+      // (b) Tall illustration before all text in the chapter.
+      const leading = await mountScrollable(
+        `<figure><img src="../images/tall.png" width="400" height="1000" alt=""/></figure><p>Text following the illustration.</p>`,
+        1000,
+        2800,
+        (docY, frameDoc, ch0, ch1) => {
+          const rectOf = docY as (y: number, h?: number) => DOMRect;
+          ch0.getBoundingClientRect = () => rectOf(0, 1000);
+          ch1.getBoundingClientRect = () => rectOf(1000, 1200);
+          const img = frameDoc.querySelectorAll("section")[1]!.querySelector("img")!;
+          img.getBoundingClientRect = () => rectOf(1000, 1000);
+          const p = frameDoc.querySelectorAll("section")[1]!.querySelector("p")!;
+          p.getBoundingClientRect = () => rectOf(2000, 100);
+          const winRange = (frameDoc.defaultView as unknown as { Range: typeof Range }).Range;
+          winRange.prototype.getBoundingClientRect = function (this: Range) {
+            if (this.startContainer.textContent?.includes("following")) return rectOf(2000, 100);
+            return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+          };
+        },
+      );
+      views.push(leading);
+      const leadSaved = leading.view.place()!;
+      expect(leadSaved.pos).toBeCloseTo(0.5, 2);
+      expect(leadSaved.pos).toBeLessThan(1);
+      expect(leadSaved.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect((await leading.internal.library.target(leadSaved.at))?.element).not.toBeNull();
+
+      await leading.view.goTo(leadSaved.at);
+      expect(leading.getScrollTop()).toBe(1000);
+      expect(leading.view.place()!.at).toBe(leadSaved.at);
+
+      leading.setScrollTop(0);
+      await leading.view.goTo(leadSaved.at);
+      expect(leading.getScrollTop()).toBe(1000);
+      expect(leading.view.place()!.at).toBe(leadSaved.at);
+
+      // (c) Earlier text above a tall trailing illustration with no text after it.
+      const trailing = await mountScrollable(
+        `<p>Earlier chapter text.</p><figure><img src="../images/tall.png" width="400" height="1200" alt=""/></figure>`,
+        2000,
+        3900,
+        (docY, frameDoc, ch0, ch1) => {
+          const rectOf = docY as (y: number, h?: number) => DOMRect;
+          ch0.getBoundingClientRect = () => rectOf(0, 1000);
+          ch1.getBoundingClientRect = () => rectOf(1000, 2300);
+          const p0 = frameDoc.querySelectorAll("section")[1]!.querySelector("p")!;
+          p0.getBoundingClientRect = () => rectOf(1050, 100);
+          const img = frameDoc.querySelectorAll("section")[1]!.querySelector("img")!;
+          img.getBoundingClientRect = () => rectOf(1900, 1200);
+          const winRange = (frameDoc.defaultView as unknown as { Range: typeof Range }).Range;
+          winRange.prototype.getBoundingClientRect = function (this: Range) {
+            if (this.startContainer.textContent?.includes("Earlier")) return rectOf(1050, 100);
+            return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+          };
+        },
+      );
+      views.push(trailing);
+      const trailSaved = trailing.view.place()!;
+      expect(trailSaved.pos).toBeGreaterThan(0.5);
+      expect(trailSaved.pos).toBeLessThan(1);
+      expect(trailSaved.at).toMatch(/^epubcfi\(\/6\/4/);
+      expect((await trailing.internal.library.target(trailSaved.at))?.element).not.toBeNull();
+
+      trailing.internal.remember();
+      trailing.setVisible(false);
+      const trailHidden = trailing.view.place()!;
+      expect(trailHidden.at).toBe(trailSaved.at);
+      expect(trailHidden.pos).toBeCloseTo(trailSaved.pos, 4);
+
+      trailing.setVisible(true);
+      trailing.setScrollTop(0);
+      await trailing.view.goTo(trailSaved.at);
+      expect(trailing.getScrollTop()).toBe(1900);
+      expect(trailing.view.place()!.at).toBe(trailSaved.at);
+
+      // (d) Tall leading illustration at scrollTop = 0 of Chapter 0 when hidden.
+      const container0 = document.createElement("div");
+      document.body.append(container0);
+      const view0 = new EpubView(container0);
+      const data0 = buffer(makeEpub({
+        chapters: [`<figure><img src="../images/tall.png" width="400" height="1000" alt=""/></figure><p>Text following the illustration.</p>`],
+        files: { "images/tall.png": png(400, 1000, [40, 120, 200]) },
+      }));
+      const open0 = view0.open(data0, DEFAULT_APPEARANCE);
+      const frame0 = container0.querySelector("iframe")!;
+      const win0 = frame0.contentWindow!;
+      const doc0 = frame0.contentDocument!;
+      (win0 as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+      doc0.open();
+      doc0.write(PAGE);
+      doc0.close();
+      let vis0 = true;
+      let scroll0 = 0;
+      Object.defineProperty(frame0, "offsetWidth", { configurable: true, get: () => vis0 ? 600 : 0 });
+      Object.defineProperty(frame0, "offsetHeight", { configurable: true, get: () => vis0 ? 600 : 0 });
+      Object.defineProperty(win0, "innerWidth", { configurable: true, get: () => 600 });
+      Object.defineProperty(win0, "innerHeight", { configurable: true, get: () => 600 });
+      const scroller0 = doc0.scrollingElement ?? doc0.documentElement;
+      Object.defineProperty(scroller0, "scrollHeight", { configurable: true, get: () => 1800 });
+      Object.defineProperty(scroller0, "clientHeight", { configurable: true, get: () => 600 });
+      Object.defineProperty(scroller0, "scrollTop", {
+        configurable: true,
+        get: () => scroll0,
+        set: value => { scroll0 = Math.max(0, Math.min(1200, value)); },
+      });
+      (win0 as unknown as { Element: { prototype: { scrollBy?: () => void } } }).Element.prototype.scrollBy ??= () => {};
+      (doc0 as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => null;
+      frame0.dispatchEvent(new Event("load"));
+      await open0;
+      const internal0 = view0 as unknown as {
+        chapters: { element: HTMLElement; loaded: unknown }[];
+        load(chapter: unknown): Promise<void>;
+        remember(): void;
+      };
+      await internal0.load(internal0.chapters[0]!);
+      const rect0 = (top: number, height: number) => DOMRect.fromRect({ x: 0, y: top - scroll0, width: 600, height });
+      internal0.chapters[0]!.element.getBoundingClientRect = () => rect0(0, 1200);
+      doc0.querySelectorAll("section")[0]!.querySelector("img")!.getBoundingClientRect = () => rect0(0, 1000);
+      doc0.querySelectorAll("section")[0]!.querySelector("p")!.getBoundingClientRect = () => rect0(1000, 100);
+      const winRange0 = (win0 as unknown as { Range: typeof Range }).Range;
+      winRange0.prototype.getBoundingClientRect = function (this: Range) {
+        if (this.startContainer.textContent?.includes("following")) return rect0(1000, 100);
+        return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+      };
+      views.push({ view: view0, container: container0 });
+
+      internal0.remember();
+      vis0 = false;
+      const hiddenStart = view0.place()!;
+      expect(hiddenStart.pos).toBe(0);
+      vis0 = true;
+      scroll0 = 900;
+      await view0.goTo(hiddenStart.at);
+      expect(scroll0).toBe(0);
+    } finally {
+      for (const { view, container } of views) {
+        view.destroy();
+        container.remove();
+      }
+      globalThis.ResizeObserver = prevResizeObserver;
+    }
+  });
+
+  it("interpolates goTo/pointAt through multi-illustration chapters and restores goTo(1) to the last illustration (F23, F24)", async () => {
+    class StubResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    const prevResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+
+    const mountFour = async (finalBody: string) => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const view = new EpubView(container);
+      const data = buffer(makeEpub({
+        chapters: ["<p>First chapter text.</p>", finalBody],
+        files: { "images/p.png": png(400, 1200, [40, 120, 200]) },
+      }));
+      const openPromise = view.open(data, DEFAULT_APPEARANCE);
+
+      const frame = container.querySelector("iframe")!;
+      const win = frame.contentWindow!;
+      const doc = frame.contentDocument!;
+      (win as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+      doc.open();
+      doc.write(PAGE);
+      doc.close();
+      let visible = true;
+      let scrollTop = 0;
+      const scrollHeight = 6250;
+      Object.defineProperty(frame, "offsetWidth", { configurable: true, get: () => visible ? 600 : 0 });
+      Object.defineProperty(frame, "offsetHeight", { configurable: true, get: () => visible ? 600 : 0 });
+      Object.defineProperty(win, "innerWidth", { configurable: true, get: () => 600 });
+      Object.defineProperty(win, "innerHeight", { configurable: true, get: () => 600 });
+      const scroller = doc.scrollingElement ?? doc.documentElement;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 600 });
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: value => { scrollTop = Math.max(0, Math.min(scrollHeight - 600, value)); },
+      });
+      (win as unknown as { Element: { prototype: { scrollBy?: () => void } } }).Element.prototype.scrollBy ??= () => {};
+      (doc as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => null;
+      const docY = (top: number, height = 100) => DOMRect.fromRect({ x: 0, y: top - scrollTop, width: 600, height });
+      frame.dispatchEvent(new Event("load"));
+      await openPromise;
+
+      const internal = view as unknown as {
+        library: Library;
+        chapters: { element: HTMLElement; loaded: unknown }[];
+        load(chapter: unknown): Promise<void>;
+      };
+      const lib = internal.library as unknown as { before: number[]; total: number; size(i: number): number };
+      lib.before = [0, 1000];
+      lib.total = 2000;
+      lib.size = () => 1000;
+
+      const [ch0, ch1] = internal.chapters;
+      await internal.load(ch1!);
+      ch0!.element.getBoundingClientRect = () => docY(0, 1000);
+      ch1!.element.getBoundingClientRect = () => docY(1000, 4800);
+      const imgs = [...doc.querySelectorAll("section")[1]!.querySelectorAll("img")];
+      expect(imgs).toHaveLength(4);
+      imgs.forEach((img, i) => {
+        img.getBoundingClientRect = () => docY(1000 + i * 1200, 1200);
+      });
+      const winRange = (win as unknown as { Range: typeof Range }).Range;
+      winRange.prototype.getBoundingClientRect = function (this: Range) {
+        if (this.startContainer.textContent?.includes("First chapter")) return docY(50, 100);
+        return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+      };
+
+      return {
+        view,
+        container,
+        internal,
+        imgs,
+        getScrollTop: () => scrollTop,
+        setScrollTop: (value: number) => { scrollTop = value; },
+        setVisible: (value: boolean) => { visible = value; },
+      };
+    };
+
+    const views: { view: EpubView; container: HTMLElement }[] = [];
+    try {
+      const compact = `<figure><img src="../images/p.png" width="400" height="1200" alt=""/></figure>`
+        .repeat(4);
+      const spaced = compact.replace(/<\/figure><figure>/g, "</figure>\n  <figure>");
+
+      for (const body of [compact, spaced]) {
+        const ctx = await mountFour(body);
+        views.push(ctx);
+
+        // F23: intermediate numeric positions advance through the 4 illustrations.
+        await ctx.view.goTo(0.6);
+        const s60 = ctx.getScrollTop();
+        await ctx.view.goTo(0.8);
+        const s80 = ctx.getScrollTop();
+        await ctx.view.goTo(0.95);
+        const s95 = ctx.getScrollTop();
+        expect(s60).toBeGreaterThan(1000);
+        expect(s80).toBeGreaterThan(s60);
+        expect(s95).toBeGreaterThan(s80);
+
+        const p60 = await ctx.internal.library.pointAt(0.6);
+        const p80 = await ctx.internal.library.pointAt(0.8);
+        const p95 = await ctx.internal.library.pointAt(0.95);
+        expect(p95).not.toBeNull();
+        expect(p95).not.toMatch(/!\/0\)$/);
+        expect(p95).not.toBe(p60);
+        expect(p95).not.toBe(p80);
+        expect((await ctx.internal.library.target(p95!))?.element).not.toBeNull();
+
+        // F24: goTo(1) saves the final illustration's element CFI, not chapter start !/0).
+        await ctx.view.goTo(1);
+        expect(ctx.getScrollTop()).toBe(5650);
+        const saved = ctx.view.place()!;
+        expect(saved.pos).toBe(1);
+        expect(saved.at).not.toMatch(/!\/0\)$/);
+        expect((await ctx.internal.library.target(saved.at))?.element).not.toBeNull();
+
+        // Hidden state preserves pos === 1 and the same final-illustration CFI.
+        ctx.setVisible(false);
+        const hiddenAfterEnd = ctx.view.place()!;
+        expect(hiddenAfterEnd.pos).toBe(1);
+        expect(hiddenAfterEnd.at).toBe(saved.at);
+
+        await ctx.view.goTo(0);
+        await ctx.view.goTo(1);
+        const hiddenGoToEnd = ctx.view.place()!;
+        expect(hiddenGoToEnd.pos).toBe(1);
+        expect(hiddenGoToEnd.at).toBe(saved.at);
+
+        // Restoring saved.at while hidden preserves progress (> 0.85) and saved.at.
+        await ctx.view.goTo(saved.at);
+        const hiddenRestored = ctx.view.place()!;
+        expect(hiddenRestored.at).toBe(saved.at);
+        expect(hiddenRestored.pos).toBeGreaterThan(0.85);
+
+        // Restoring saved.at lands on the 4th illustration (scrollTop 4600), not 1000 / pos 0.5.
+        ctx.setVisible(true);
+        await ctx.view.goTo(0);
+        await ctx.view.goTo(saved.at);
+        expect(ctx.getScrollTop()).toBe(4600);
+        expect(ctx.view.place()!.pos).toBeGreaterThan(0.85);
+
+        // Even with unlaid-out 0×0 element rects, fallback within ratio still lands at 4600 (not 1000).
+        const savedRects = ctx.imgs.map(img => img.getBoundingClientRect);
+        ctx.imgs.forEach(img => { img.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 }); });
+        ctx.setScrollTop(0);
+        await ctx.view.goTo(saved.at);
+        expect(ctx.getScrollTop()).toBe(4600);
+        ctx.imgs.forEach((img, i) => { img.getBoundingClientRect = savedRects[i]!; });
+      }
+    } finally {
+      for (const { view, container } of views) {
+        view.destroy();
+        container.remove();
+      }
+      globalThis.ResizeObserver = prevResizeObserver;
+    }
+  });
+
+  it("reuses Library.targetIn for illustrated-chapter goTo(number) after a transient read failure (F25)", async () => {
+    class StubResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    const prevResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const view = new EpubView(container);
+    try {
+      const ch2 = `<figure><img src="../images/p.png" width="400" height="1200" alt=""/></figure>`.repeat(4);
+      const data = buffer(makeEpub({
+        chapters: ["<p>First chapter text.</p>", ch2, ""],
+        files: { "images/p.png": png(400, 1200, [40, 120, 200]) },
+      }));
+      const openPromise = view.open(data, DEFAULT_APPEARANCE);
+
+      const frame = container.querySelector("iframe")!;
+      const win = frame.contentWindow!;
+      const doc = frame.contentDocument!;
+      (win as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+      doc.open();
+      doc.write(PAGE);
+      doc.close();
+      let scrollTop = 0;
+      const scrollHeight = 6250;
+      Object.defineProperty(frame, "offsetWidth", { configurable: true, get: () => 600 });
+      Object.defineProperty(frame, "offsetHeight", { configurable: true, get: () => 600 });
+      Object.defineProperty(win, "innerWidth", { configurable: true, get: () => 600 });
+      Object.defineProperty(win, "innerHeight", { configurable: true, get: () => 600 });
+      const scroller = doc.scrollingElement ?? doc.documentElement;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 600 });
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: value => { scrollTop = Math.max(0, Math.min(scrollHeight - 600, value)); },
+      });
+      (win as unknown as { Element: { prototype: { scrollBy?: () => void } } }).Element.prototype.scrollBy ??= () => {};
+      (doc as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => null;
+      const docY = (top: number, height = 100) => DOMRect.fromRect({ x: 0, y: top - scrollTop, width: 600, height });
+      frame.dispatchEvent(new Event("load"));
+      await openPromise;
+
+      const internal = view as unknown as {
+        library: Library;
+        chapters: { element: HTMLElement; loaded: { failed: boolean } | null }[];
+        kept: { spot: { chapter: number; offset: number }; element: Element | null; share: number; within: number };
+        free(chapter: unknown): void;
+      };
+      const lib = internal.library;
+      const libInternal = lib as unknown as {
+        archive: { text(path: string): Promise<string | null> };
+        sources: Map<number, unknown>;
+        files: Map<number, unknown>;
+        texts: (string | undefined)[];
+        before: number[];
+        total: number;
+        size(i: number): number;
+      };
+      libInternal.before = [0, 1000, 2000];
+      libInternal.total = 2000;
+      libInternal.size = i => i < 2 ? 1000 : 1;
+
+      // 1. targetIn matches targetAt on text, illustrated, and empty chapters.
+      const s0 = await lib.source(0);
+      expect(lib.targetIn(0, 0.25, s0.content)).toEqual(await lib.targetAt(0.125));
+      const s2 = await lib.source(2);
+      expect(lib.targetIn(2, 0.5, s2.content)).toEqual({
+        spot: { chapter: 2, offset: 0 },
+        element: null,
+        share: 0.5,
+        elementShare: 0.5,
+      });
+
+      // 2. Evict chapter 1 so it is unloaded and uncached (jsdom rects are 0x0, so open() prefetches it).
+      internal.free(internal.chapters[1]!);
+      libInternal.sources.delete(1);
+      libInternal.files.delete(1);
+      libInternal.texts[1] = undefined;
+      expect(internal.chapters[1]!.loaded).toBeNull();
+      expect(lib.knownText(1)).toBeUndefined();
+      expect(libInternal.sources.has(1)).toBe(false);
+
+      const origText = libInternal.archive.text.bind(libInternal.archive);
+      let failedOnce = false;
+      let attempts = 0;
+      libInternal.archive.text = path => {
+        if (path === "text/c2.xhtml") {
+          attempts++;
+          if (!failedOnce) {
+            failedOnce = true;
+            return Promise.reject(new Error("transient read failure"));
+          }
+        }
+        return origText(path);
+      };
+
+      // pos = 0.8 => chapter 1, share = 0.6 => scaled = 2.4 => img[2], elementShare = 0.4.
+      await view.goTo(0.8);
+      expect(failedOnce).toBe(true);
+      expect(attempts).toBe(2);
+      expect(internal.chapters[1]!.loaded).not.toBeNull();
+      expect(internal.chapters[1]!.loaded!.failed).toBe(false);
+
+      const imgs = [...doc.querySelectorAll("section")[1]!.querySelectorAll("img")];
+      expect(imgs).toHaveLength(4);
+      expect(internal.kept.spot.chapter).toBe(1);
+      expect(internal.kept.element).toBe(imgs[2]);
+      expect(internal.kept.share).toBeCloseTo(0.4, 5);
+      expect(internal.kept.within).toBeCloseTo(0.6, 5);
+
+      const s1 = await lib.source(1);
+      expect(lib.targetIn(1, 0.6, s1.content)).toEqual(await lib.targetAt(0.8));
+
+      // Align layout rects with the loaded illustrations and verify place().at matches pointAt(0.8).
+      internal.chapters[0]!.element.getBoundingClientRect = () => docY(0, 1000);
+      internal.chapters[1]!.element.getBoundingClientRect = () => docY(1000, 4800);
+      imgs.forEach((img, i) => {
+        img.getBoundingClientRect = () => docY(1000 + i * 1200, 1200);
+      });
+      scrollTop = 1000 + 2 * 1200 + Math.round(0.4 * 1200);
+      const expectedAt = await lib.pointAt(0.8);
+      expect(expectedAt).not.toBeNull();
+      expect(expectedAt).not.toMatch(/!\/0\)$/);
+      expect(view.place()!.at).toBe(expectedAt);
+    } finally {
+      view.destroy();
+      container.remove();
+      globalThis.ResizeObserver = prevResizeObserver;
+    }
   });
 });

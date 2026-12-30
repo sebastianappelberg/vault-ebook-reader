@@ -1,17 +1,19 @@
 // The chapters of an open book as text, and finding places in them, without showing anything.
 import { findQuote, indexText, sameText, type TextIndex } from "../anchor";
-import type { Anchor, BookInfo, Highlight, Placement } from "../contract";
-import type { Contributor, LocalizedText } from "../../vendor/foliate-js/epub.js";
+import type { Anchor, BookInfo, Highlight, Placement, Point, SearchHit, TocItem } from "../contract";
+import type { Contributor, LocalizedText, TocItem as FoliateTocItem } from "../../vendor/foliate-js/epub.js";
 import { parse } from "../../vendor/foliate-js/epubcfi.js";
 import { parseChapter, resolvePath, type Archive } from "./archive";
-import { pieceAt, readContent, type Content } from "./content";
+import { offsetOf, pieceAt, readContent, visualElements, type Content } from "./content";
 import { logError } from "../ui";
-import { chapterStep, fromCfi, toCfi } from "./position";
+import { chapterCfi, chapterStep, elementCfi, elementFromCfi, fromCfi, toCfi } from "./position";
 import { hiddenBy, Styles, type StyleSet } from "./styles";
 
 /** A place as the number of the chapter and an offset in its text. */
 export interface Spot { chapter: number; offset: number }
 export interface Span { start: Spot; end: Spot }
+/** A resolved navigation target within a chapter. */
+export interface Target { spot: Spot; element: number | null; share: number; elementShare: number }
 
 /** A chapter as it is in the file. */
 export interface Source { doc: Document; content: Content; hidden: Set<Element>; styles: StyleSet }
@@ -23,6 +25,11 @@ const BETWEEN = "\n";
 /** Stands for a chapter that can't be read. No quote has it, so none is found from the one before into the one after. */
 const UNREADABLE = "\0";
 const UNREAD = "this part of the book can't be read";
+
+const EMPTY_IDS: ReadonlyMap<string, number> = new Map();
+const INVISIBLE_SEARCH = /[\u00ad\u200b\u2060]/;
+const COMBINING_MARK = /\p{M}/u;
+const SEARCH_CONTEXT = 40;
 
 /** Documents take much memory, so only the last few are kept. Texts are small enough to keep them all. */
 const KEPT = 3;
@@ -36,6 +43,8 @@ export class Library {
   private readonly files = new Map<number, Promise<string>>();
   /** Once known, a chapter's text stays the same: the places of highlights are offsets in it. */
   private readonly texts: (string | undefined)[] = [];
+  /** Element id offsets per chapter, kept alongside `texts`. */
+  private readonly chapterIds: (ReadonlyMap<string, number> | undefined)[] = [];
   /** Chapters that couldn't be read so far. */
   private readonly unread = new Set<number>();
   /** Bytes before each chapter, and in all. */
@@ -120,6 +129,28 @@ export class Library {
     return this.sections.findIndex(({ id }) => id === path);
   }
 
+  chapterByStep(step: number): number | undefined {
+    return this.byStep.get(step);
+  }
+
+  /** Nested table of contents with resolved chapter-level Point anchors. */
+  tocTree(): TocItem[] {
+    const convert = (items: FoliateTocItem[] | null | undefined): TocItem[] => {
+      const result: TocItem[] = [];
+      for (const item of items ?? []) {
+        const target = item.href ? resolvePath(encodeHref(item.href), "") : null;
+        const chapter = target ? this.chapterAt(target.path) : -1;
+        const at = chapter >= 0 ? chapterCfi(this.sections[chapter]!.cfi, target!.hash) : null;
+        const label = (item.label ?? "").replace(/\s+/g, " ").trim();
+        const children = convert(item.subitems);
+        if (!label && !children.length) continue;
+        result.push({ label, at, children });
+      }
+      return result;
+    };
+    return convert(this.archive.epub.toc);
+  }
+
   /** Rejects if the chapter's file is missing or damaged. Tries again if it failed before. */
   source(chapter: number): Promise<Source> {
     let source = this.sources.get(chapter);
@@ -175,6 +206,7 @@ export class Library {
     const content = readContent(doc, hidden);
     if (!this.closed) {
       this.texts[chapter] = content.text;
+      this.chapterIds[chapter] = content.ids;
       if (this.unread.delete(chapter)) this.forget();
     }
     return { doc, content, hidden, styles };
@@ -206,8 +238,84 @@ export class Library {
     return (this.before[chapter]! + this.size(chapter) * Math.min(1, offset / length)) / this.total;
   }
 
+  /** From 0 to 1 through the book, given a 0..1 share within a chapter. */
+  posAtShare(chapter: number, share: number): number {
+    return (this.before[chapter]! + this.size(chapter) * Math.min(1, Math.max(0, share))) / this.total;
+  }
+
+  /** The byte-weighted chapter and share (0..1) for a 0..1 reading position, without reading the chapter. */
+  chapterFor(pos: number): { chapter: number; share: number } | null {
+    if (this.closed || !this.sections.length) return null;
+    const clamped = Number.isFinite(pos) ? Math.min(Math.max(pos, 0), 1) : 0;
+    const bytes = clamped * this.total;
+    const chapter = Math.min(this.sections.length - 1, pieceAt(this.before, bytes));
+    const share = Math.min(1, Math.max(0, (bytes - this.before[chapter]!) / this.size(chapter)));
+    return { chapter, share };
+  }
+
+  /** Maps a 0..1 chapter share onto a text offset or visual element within a parsed chapter. */
+  targetIn(chapter: number, share: number, content: Content): Target {
+    if (content.text.trim().length > 0) {
+      const offset = Math.min(content.text.length, Math.round(share * content.text.length));
+      return { spot: { chapter, offset }, element: null, share, elementShare: 0 };
+    }
+    const visuals = visualElements(content);
+    if (visuals.length > 0) {
+      const scaled = share * visuals.length;
+      const pick = Math.min(visuals.length - 1, Math.floor(scaled));
+      const elementShare = Math.min(1, Math.max(0, scaled - pick));
+      const element = visuals[pick]!;
+      const offset = offsetOf(content.nodes, content, content.elements[element]!, 0);
+      return { spot: { chapter, offset }, element, share, elementShare };
+    }
+    return { spot: { chapter, offset: 0 }, element: null, share, elementShare: share };
+  }
+
+  /** The approximate place (text offset or visual element) for a 0..1 reading position. */
+  async targetAt(pos: number): Promise<Target | null> {
+    const target = this.chapterFor(pos);
+    if (!target) return null;
+    let source: Source;
+    try {
+      source = await this.source(target.chapter);
+    } catch {
+      return null;
+    }
+    if (this.closed) return null;
+    return this.targetIn(target.chapter, target.share, source.content);
+  }
+
+  /** The approximate chapter and offset for a 0..1 reading position. */
+  async spotAt(pos: number): Promise<Spot | null> {
+    return (await this.targetAt(pos))?.spot ?? null;
+  }
+
+  /** A Position near a 0..1 progress value through the book. */
+  async pointAt(pos: number): Promise<Point | null> {
+    const found = await this.targetAt(pos);
+    if (!found || this.closed) return null;
+    try {
+      const source = await this.source(found.spot.chapter);
+      if (this.closed) return null;
+      const section = this.sections[found.spot.chapter]!;
+      if (found.element !== null) return elementCfi(section.cfi, source.content.elements[found.element]!);
+      const atEnd = found.spot.offset > 0 && found.spot.offset >= source.content.text.length;
+      return toCfi(section.cfi, source.content, found.spot.offset, atEnd);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Approximate character length of a span using known chapter text lengths. */
+  spanLength({ start, end }: Span): number {
+    if (start.chapter === end.chapter) return Math.max(0, end.offset - start.offset);
+    let total = Math.max(0, (this.texts[start.chapter]?.length ?? 0) - start.offset);
+    for (let i = start.chapter + 1; i < end.chapter; i++) total += this.texts[i]?.length ?? 0;
+    return total + Math.max(0, end.offset);
+  }
+
   /** The label in the table of contents that a place comes under. */
-  heading({ chapter, offset }: Spot, ids: ReadonlyMap<string, number>): string | null {
+  heading({ chapter, offset }: Spot, ids: ReadonlyMap<string, number> = this.chapterIds[chapter] ?? EMPTY_IDS): string | null {
     let label: string | null = null;
     for (const entry of this.toc) {
       if (entry.chapter < chapter || entry.chapter === chapter && (ids.get(entry.id) ?? 0) <= offset) label = entry.label;
@@ -234,6 +342,16 @@ export class Library {
     const { doc, content } = await this.sourceUnlessFailed(chapter);
     const offset = fromCfi(doc, content, cfi, atEnd);
     return offset === null ? null : { chapter, offset };
+  }
+
+  /** Where a position is in the book, including the source element index when the CFI targets an element. */
+  async target(cfi: Point): Promise<{ spot: Spot; element: number | null } | null> {
+    const chapter = this.byStep.get(chapterStep(cfi) ?? -1);
+    if (chapter === undefined) return null;
+    const { doc, content } = await this.source(chapter);
+    const offset = fromCfi(doc, content, cfi);
+    if (offset === null) return null;
+    return { spot: { chapter, offset }, element: elementFromCfi(doc, content, cfi) };
   }
 
   /** Finds the places of highlights: at their positions, or else by searching the book for their quotes. */
@@ -271,7 +389,7 @@ export class Library {
     }
 
     if (wanted.length) {
-      await this.search(wanted, results);
+      await this.searchQuotes(wanted, results);
       if (this.closed) return [];
     }
     return highlights.map(highlight => {
@@ -281,6 +399,117 @@ export class Library {
       const { state, at, pos } = found;
       return { placement: state === "exact" ? { id, state } : { id, state, at, pos }, span: found };
     });
+  }
+
+  /** Searches all readable chapters in book order, ignoring case, accents, and whitespace differences. */
+  async *search(query: string, signal: AbortSignal): AsyncGenerator<SearchHit> {
+    const wanted = normalizeSearchText(query, -1).plain.trim();
+    if (!wanted) return;
+
+    let bufPlain = "";
+    let bufChapters: number[] = [];
+    let bufStarts: number[] = [];
+    let bufEnds: number[] = [];
+    let scanFrom = 0;
+
+    const reset = () => {
+      bufPlain = "";
+      bufChapters = [];
+      bufStarts = [];
+      bufEnds = [];
+      scanFrom = 0;
+    };
+
+    const rawSlice = (start: Spot, end: Spot): string => {
+      if (start.chapter === end.chapter) return (this.texts[start.chapter] ?? "").slice(start.offset, end.offset);
+      const parts: string[] = [];
+      for (let c = start.chapter; c <= end.chapter; c++) {
+        const text = this.texts[c] ?? "";
+        parts.push(c === start.chapter ? text.slice(start.offset) : c === end.chapter ? text.slice(0, end.offset) : text);
+      }
+      return parts.join(" ");
+    };
+
+    const beforeText = (start: Spot): string => {
+      const text = this.texts[start.chapter] ?? "";
+      return cleanSearchContext(text.slice(Math.max(0, start.offset - SEARCH_CONTEXT * 8), start.offset))
+        .slice(-SEARCH_CONTEXT).replace(/^[\udc00-\udfff]/, "").trim();
+    };
+
+    const afterText = (end: Spot): string => {
+      const text = this.texts[end.chapter] ?? "";
+      return cleanSearchContext(text.slice(end.offset, end.offset + SEARCH_CONTEXT * 8))
+        .slice(0, SEARCH_CONTEXT).replace(/[\ud800-\udbff]$/, "").trim();
+    };
+
+    for (let i = 0; i < this.sections.length; i++) {
+      await Promise.resolve();
+      if (signal.aborted || this.closed) return;
+      let source: Source;
+      try {
+        source = await this.source(i);
+      } catch {
+        // Never allow a match to span across an unreadable chapter.
+        reset();
+        continue;
+      }
+      if (signal.aborted || this.closed) return;
+      const normalized = normalizeSearchText(source.content.text, i);
+      if (!normalized.plain) continue;
+      let startK = 0;
+      if (bufPlain) {
+        if (bufPlain.endsWith(" ") && normalized.plain.startsWith(" ")) {
+          startK = 1;
+        } else if (!bufPlain.endsWith(" ") && !normalized.plain.startsWith(" ")) {
+          bufPlain += " ";
+          bufChapters.push(i);
+          bufStarts.push(0);
+          bufEnds.push(0);
+        }
+      }
+      if (startK < normalized.plain.length) {
+        bufPlain += startK ? normalized.plain.slice(startK) : normalized.plain;
+        for (let k = startK; k < normalized.plain.length; k++) {
+          bufChapters.push(normalized.chapters[k]!);
+          bufStarts.push(normalized.starts[k]!);
+          bufEnds.push(normalized.ends[k]!);
+        }
+      }
+
+      for (let at = bufPlain.indexOf(wanted, scanFrom); at !== -1; at = bufPlain.indexOf(wanted, scanFrom)) {
+        const endIdx = at + wanted.length;
+        const start: Spot = { chapter: bufChapters[at]!, offset: bufStarts[at]! };
+        const end: Spot = { chapter: bufChapters[endIdx - 1]!, offset: bufEnds[endIdx - 1]! };
+        scanFrom = endIdx;
+        let firstSource: Source;
+        try {
+          firstSource = start.chapter === i ? source : await this.source(start.chapter);
+        } catch {
+          continue;
+        }
+        if (signal.aborted || this.closed) return;
+        const atAnchor = this.anchorIn({ start, end }, firstSource, source);
+        const hit: SearchHit = {
+          at: atAnchor,
+          pos: this.pos(start),
+          chapter: this.heading(start, firstSource.content.ids),
+          before: beforeText(start),
+          match: cleanSearchContext(rawSlice(start, end)),
+          after: afterText(end),
+        };
+        yield hit;
+        if (signal.aborted || this.closed) return;
+      }
+
+      const keepFrom = Math.max(scanFrom, bufPlain.length - Math.max(0, wanted.length - 1));
+      if (keepFrom > 0) {
+        bufPlain = bufPlain.slice(keepFrom);
+        bufChapters = bufChapters.slice(keepFrom);
+        bufStarts = bufStarts.slice(keepFrom);
+        bufEnds = bufEnds.slice(keepFrom);
+        scanFrom -= keepFrom;
+      }
+    }
   }
 
   /** Rejects if a chapter that the position is in can't be read. */
@@ -297,7 +526,7 @@ export class Library {
     return text.trim() && sameText(text, quote) ? { start, end } : null;
   }
 
-  private async search(wanted: [string, Highlight][], results: Map<string, Found | null>) {
+  private async searchQuotes(wanted: [string, Highlight][], results: Map<string, Found | null>) {
     if (!this.index) {
       for (let i = 0; i < this.sections.length && !this.closed; i++) {
         await this.text(i).catch(() => {});
@@ -369,4 +598,65 @@ function plain(value: LocalizedText | Contributor | undefined): string {
   if (typeof value === "string") return value;
   const first = "name" in value ? value.name : Object.values(value)[0];
   return plain(first as LocalizedText | undefined);
+}
+
+interface NormalizedSearch {
+  plain: string;
+  chapters: number[];
+  starts: number[];
+  ends: number[];
+}
+
+function normalizeSearchText(text: string, chapter: number): NormalizedSearch {
+  const chars: string[] = [];
+  const chapters: number[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let inSpace = false;
+  for (let i = 0; i < text.length;) {
+    const code = text.codePointAt(i)!;
+    const step = code > 0xffff ? 2 : 1;
+    const ch = text.slice(i, i + step);
+    if (INVISIBLE_SEARCH.test(ch)) {
+      i += step;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (!inSpace) {
+        chars.push(" ");
+        chapters.push(chapter);
+        starts.push(i);
+        ends.push(i + step);
+        inSpace = true;
+      } else {
+        ends[ends.length - 1] = i + step;
+      }
+      i += step;
+      continue;
+    }
+    let end = i + step;
+    while (end < text.length) {
+      const nextCode = text.codePointAt(end)!;
+      const nextStep = nextCode > 0xffff ? 2 : 1;
+      const nextCh = text.slice(end, end + nextStep);
+      if (!COMBINING_MARK.test(nextCh)) break;
+      end += nextStep;
+    }
+    const folded = text.slice(i, end).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    if (folded.length > 0) {
+      inSpace = false;
+      chars.push(folded);
+      for (let j = 0; j < folded.length; j++) {
+        chapters.push(chapter);
+        starts.push(i);
+        ends.push(end);
+      }
+    }
+    i = end;
+  }
+  return { plain: chars.join(""), chapters, starts, ends };
+}
+
+function cleanSearchContext(text: string): string {
+  return text.replace(/[\u00ad\u200b\u2060]+/g, "").replace(/\s+/g, " ").trim();
 }
