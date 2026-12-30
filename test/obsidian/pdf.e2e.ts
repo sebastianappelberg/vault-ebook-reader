@@ -27,7 +27,12 @@ it("highlights real pages, and keeps them in place in every size", async () => {
   for (let i = 0; i < 4; i++) await app.run(`document.querySelectorAll(".ver-scale")[1].click()`);
   await expect.poll(() => offset(id, quote)).toBeLessThan(1);
   await app.screenshot("pdf-dark-zoomed");
+  // In dark mode with default originalColors: false, page is darkened.
+  expect(await app.run(`return getComputedStyle(document.querySelector(".ver-pdf-page")).backgroundColor`)).not.toBe("rgb(255, 255, 255)");
+  // With originalColors: true, page stays white.
+  await app.run(`document.querySelector(".ver-pdf").classList.add("is-original-colors")`);
   expect(await app.run(`return getComputedStyle(document.querySelector(".ver-pdf-page")).backgroundColor`)).toBe("rgb(255, 255, 255)");
+  await app.run(`document.querySelector(".ver-pdf").classList.remove("is-original-colors")`);
   // Obsidian's PDF.js says where it draws each character: a line then needs few pieces, one after the other.
   expect(await app.run(`
     return Math.max(...[...document.querySelectorAll(".ver-pdf-line")].flatMap(line => {
@@ -46,6 +51,53 @@ it("selects across a page break", async () => {
     return { a: { x: first.left + 1, y: (first.top + first.bottom) / 2 }, b: { x: last.right - 1, y: (last.top + last.bottom) / 2 } }`);
   await app.drag(a, b);
   expect((await app.selectedText()).replace(/\s+/g, " ").trim()).toBe(`${from} Page 1 ${to}`);
+});
+
+it("runs openPdfFile and PDF view features against Obsidian's bundled PDF.js", async () => {
+  app = await openApp({ books: [PDF.file] });
+  const fileResult = await app.run<any>(`
+    const services = app.plugins.plugins["vault-ebook-reader"].services;
+    const file = app.vault.getAbstractFileByPath("Books/${PDF.file}");
+    const data = await app.vault.readBinary(file);
+    const open = await services.openBookFile("pdf");
+    const book = await open(data);
+    const info = await book.info();
+    const cover = await book.cover(180);
+    const placements = await book.place([
+      { id: "u", quote: ${JSON.stringify(UNIQUE)}, comment: "", color: "yellow", at: null, pos: 0.1, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z" },
+      { id: "a", area: true, quote: "Page 1", comment: "", color: "green", at: null, pos: 0, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z" },
+    ]);
+    const pMid = await book.pointAt(0.5);
+    book.destroy();
+    return { info, coverType: cover?.type ?? null, coverSize: cover?.size ?? 0, placements, pMid };
+  `);
+  expect(fileResult.info.title).toBe(PDF.title);
+  expect(["image/jpeg", "image/png"]).toContain(fileResult.coverType);
+  expect(fileResult.coverSize).toBeGreaterThan(0);
+  expect(fileResult.placements.map((p: any) => [p.id, p.state])).toEqual([
+    ["u", "moved"],
+    ["a", "unplaced"],
+  ]);
+  expect(fileResult.pMid).toMatch(/^page=\d+&char=\d+$/);
+
+  await app.openBook("Books/" + PDF.file, UNIQUE);
+  const viewCheck = await app.run<any>(`
+    const leaf = app.workspace.getLeavesOfType("vault-ebook-reader")[0];
+    const view = leaf?.view?.reader?.view;
+    if (!view) throw new Error("no active PDF view");
+    const place = view.place();
+    const hits = [];
+    for await (const h of view.search(${JSON.stringify(UNIQUE)}, new AbortController().signal)) hits.push(h);
+    view.mark(hits[0]?.at ?? null);
+    const marks = document.querySelectorAll(".ver-pdf-mark").length;
+    const markHasHl = [...document.querySelectorAll(".ver-pdf-mark")].some(el => el.hasAttribute("data-highlight"));
+    view.mark(null);
+    return { place, hitCount: hits.length, marks, markHasHl };
+  `);
+  expect(viewCheck.place?.page?.total).toBe(PDF.pages);
+  expect(viewCheck.hitCount).toBe(1);
+  expect(viewCheck.marks).toBeGreaterThan(0);
+  expect(viewCheck.markHasHl).toBe(false);
 });
 
 it.each(["phone", "tablet"] as const)("scrolls the large book in Obsidian's mobile interface on a %s", async device => {

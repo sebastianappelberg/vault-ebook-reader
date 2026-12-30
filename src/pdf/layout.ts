@@ -404,3 +404,180 @@ export function whereIs({ items, styles }: PageContent, transform: Matrix, char:
   }
   return last;
 }
+
+/** Bounding box of all non-whitespace text on the upright scale-1 page, clamped to [0, width] x [0, height]. */
+export function textBounds({ items, styles }: PageContent, transform: Matrix, width: number, height: number): Rect | null {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const item of items) {
+    if (!item.str.trim()) continue;
+    const placed = place(item, styles[item.fontName], transform);
+    const box = boxOf({ x: placed.x, y: placed.y, angle: placed.angle, width: placed.length, size: placed.size, runs: [] }, ASCENT, DESCENT);
+    left = Math.min(left, box.left);
+    top = Math.min(top, box.top);
+    right = Math.max(right, box.right);
+    bottom = Math.max(bottom, box.bottom);
+  }
+  if (!Number.isFinite(left)) return null;
+  left = Math.max(0, Math.min(width, left));
+  top = Math.max(0, Math.min(height, top));
+  right = Math.max(0, Math.min(width, right));
+  bottom = Math.max(0, Math.min(height, bottom));
+  return right > left && bottom > top ? { left, top, right, bottom } : null;
+}
+
+/** Maximum pixel area of the offscreen canvas used to probe empty margins for cropping. */
+export const CROP_PROBE_PIXELS = 65_536;
+const CROP_PROBE_WIDTH = 160;
+
+/** Computes bounded crop-probe canvas dimensions so `width * height <= CROP_PROBE_PIXELS`. */
+export function probeCanvasSize(pageWidth: number, pageHeight: number): { width: number; height: number } {
+  const w = Math.max(1, pageWidth);
+  const h = Math.max(1, pageHeight);
+  const scale = Math.min(CROP_PROBE_WIDTH / w, Math.sqrt(CROP_PROBE_PIXELS / (w * h)));
+  const width = Math.min(CROP_PROBE_PIXELS, Math.max(1, Math.floor(w * scale)));
+  const height = Math.max(1, Math.min(Math.floor(CROP_PROBE_PIXELS / width), Math.floor(h * scale)));
+  return { width, height };
+}
+
+/** Computes a crop rectangle in upright scale-1 points from rendered RGBA pixels and optional text bounds. */
+export function cropFromPixels(
+  data: Uint8ClampedArray, w: number, h: number, pageW: number, pageH: number, textBox: Rect | null,
+): Rect {
+  const full: Rect = { left: 0, top: 0, right: pageW, bottom: pageH };
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const i = row + x * 4;
+      if (data[i]! < 245 || data[i + 1]! < 245 || data[i + 2]! < 245) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  if (maxX >= minX && maxY >= minY && w > 0 && h > 0) {
+    left = (minX / w) * pageW;
+    top = (minY / h) * pageH;
+    right = ((maxX + 1) / w) * pageW;
+    bottom = ((maxY + 1) / h) * pageH;
+  }
+  if (textBox) {
+    left = Math.min(left, textBox.left);
+    top = Math.min(top, textBox.top);
+    right = Math.max(right, textBox.right);
+    bottom = Math.max(bottom, textBox.bottom);
+  }
+  if (!Number.isFinite(left)) return full;
+
+  const pad = Math.min(12, 0.02 * Math.min(pageW, pageH));
+  left -= pad;
+  top -= pad;
+  right += pad;
+  bottom += pad;
+
+  // Enforce a minimum crop size of 20% of each dimension centered on content so sparse pages stay readable.
+  const minW = pageW * 0.2;
+  const minH = pageH * 0.2;
+  if (right - left < minW) {
+    const cx = (left + right) / 2;
+    left = cx - minW / 2;
+    right = cx + minW / 2;
+  }
+  if (bottom - top < minH) {
+    const cy = (top + bottom) / 2;
+    top = cy - minH / 2;
+    bottom = cy + minH / 2;
+  }
+
+  if (left < 0) { right = Math.min(pageW, right - left); left = 0; }
+  if (right > pageW) { left = Math.max(0, left - (right - pageW)); right = pageW; }
+  if (top < 0) { bottom = Math.min(pageH, bottom - top); top = 0; }
+  if (bottom > pageH) { top = Math.max(0, top - (bottom - pageH)); bottom = pageH; }
+
+  return {
+    left: Math.max(0, left),
+    top: Math.max(0, top),
+    right: Math.min(pageW, Math.max(left + 1, right)),
+    bottom: Math.min(pageH, Math.max(top + 1, bottom)),
+  };
+}
+
+export interface VisibleBounds { left?: number; right?: number; bottom?: number }
+
+function clipParam(p0: number, d: number, lo: number, hi: number, range: [number, number]): boolean {
+  if (Math.abs(d) < 1e-9) return p0 >= lo && p0 <= hi;
+  const a = (lo - p0) / d;
+  const b = (hi - p0) / d;
+  const [min, max] = d > 0 ? [a, b] : [b, a];
+  if (min > range[0]) range[0] = min;
+  if (max < range[1]) range[1] = max;
+  return range[0] <= range[1];
+}
+
+/** First non-whitespace character offset whose line box intersects the visible area below `y` (upright scale-1 points). */
+export function findFirstCharBelow(
+  { items, styles }: PageContent,
+  transform: Matrix,
+  y: number,
+  bounds?: VisibleBounds,
+): number | null {
+  let start = 0;
+  for (const item of items) {
+    const leading = item.str.search(/\S/);
+    if (leading >= 0) {
+      const placed = place(item, styles[item.fontName], transform);
+      const box = boxOf({ x: placed.x, y: placed.y, angle: placed.angle, width: placed.length, size: placed.size, runs: [] }, ASCENT, DESCENT);
+      const verticalOk = box.bottom >= y && (bounds?.bottom === undefined || box.top <= bounds.bottom);
+      const horizontalOk = (bounds?.left === undefined || box.right > bounds.left)
+        && (bounds?.right === undefined || box.left < bounds.right);
+      if (verticalOk && horizontalOk) {
+        const cos = Math.cos(placed.angle);
+        const sin = Math.sin(placed.angle);
+        const rtl = item.dir === "rtl";
+        const p0x = rtl ? placed.x + placed.length * cos : placed.x;
+        const p0y = rtl ? placed.y + placed.length * sin : placed.y;
+        const dx = (rtl ? -1 : 1) * placed.length * cos;
+        const dy = (rtl ? -1 : 1) * placed.length * sin;
+        const minDx = Math.min(ASCENT * placed.size * sin, -DESCENT * placed.size * sin);
+        const maxDx = Math.max(ASCENT * placed.size * sin, -DESCENT * placed.size * sin);
+        const minDy = Math.min(-ASCENT * placed.size * cos, DESCENT * placed.size * cos);
+        const maxDy = Math.max(-ASCENT * placed.size * cos, DESCENT * placed.size * cos);
+
+        const range: [number, number] = [0, 1];
+        const ok = clipParam(p0y, dy, y - maxDy, bounds?.bottom !== undefined ? bounds.bottom - minDy : Infinity, range)
+          && clipParam(
+            p0x, dx,
+            bounds?.left !== undefined ? bounds.left - maxDx : -Infinity,
+            bounds?.right !== undefined ? bounds.right - minDx : Infinity,
+            range,
+          );
+        if (ok) {
+          const n = item.str.length;
+          const rawMax = range[1] > range[0] ? Math.ceil(range[1] * n) - 1 : Math.floor(range[1] * n);
+          const maxIdx = Math.min(n - 1, Math.max(0, rawMax));
+          let idx = Math.max(leading, Math.min(maxIdx, Math.ceil(range[0] * n)));
+          if (idx > leading && /[\udc00-\udfff]/.test(item.str[idx]!) && /[\ud800-\udbff]/.test(item.str[idx - 1]!)) {
+            idx--;
+          }
+          while (idx <= maxIdx && !item.str[idx]!.trim()) idx++;
+          if (idx <= maxIdx) return start + idx;
+        }
+      }
+    }
+    start += item.str.length + (item.hasEOL ? 1 : 0);
+  }
+  return null;
+}

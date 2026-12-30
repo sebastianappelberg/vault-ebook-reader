@@ -431,7 +431,7 @@ describe.each(ENGINES)("%s", engine => {
       /** The pages on which the highlight is drawn. */
       const drawnOn = () => book.page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".ver-pdf-slot")]
         .filter(slot => slot.querySelector('[data-highlight="one"]')).map(slot => Number(slot.dataset.page)));
-      /** Whether the link has brought the drawn highlight to the middle of the screen. */
+      /** Whether the link has brought the drawn highlight to the upper third of the screen. */
       const agrees = async (page: number) => {
         await follow();
         await expect.poll(drawnOn).toEqual([page]);
@@ -439,7 +439,9 @@ describe.each(ENGINES)("%s", engine => {
           const box = document.querySelector('[data-highlight="one"]')!.getBoundingClientRect();
           const book = document.querySelector(".ver-pdf")!.getBoundingClientRect();
           const scroller = document.querySelector(".ver-pdf")!;
-          return scroller.scrollTop ? Math.abs((box.top + box.bottom - book.top - book.bottom) / 2) : box.top > book.top && box.bottom < book.bottom ? 0 : 1000;
+          if (!scroller.scrollTop) return box.top > book.top && box.bottom < book.bottom ? 0 : 1000;
+          const upper = book.top + (book.bottom - book.top) / 3;
+          return box.top >= book.top && box.top <= upper + 40 ? 0 : Math.abs(box.top - book.top - (book.bottom - book.top) * 0.25);
         });
         await expect.poll(off).toBeLessThan(40);
       };
@@ -629,7 +631,7 @@ describe.each(ENGINES)("%s", engine => {
       for (const [from, to] of [across, [across[1], across[0]] as const]) {
         await book.page.evaluate(() => window.harness.view!.clearSelection());
         await book.drag(from, to);
-        expect((await book.capture())!.quote).toBe(`${leftEnd} ${rightStart}`);
+        expect((await book.capture())!.quote).toBe(`${leftEnd}\n${rightStart}`);
       }
 
       const { from, to } = PDF.acrossPages;
@@ -640,7 +642,7 @@ describe.each(ENGINES)("%s", engine => {
         await book.page.evaluate(() => window.harness.view!.clearSelection());
         await book.drag(a, b);
         const capture = (await book.capture())!;
-        expect(capture.quote).toBe(`${from} Page 1 ${to}`);
+        expect(capture.quote).toBe(`${from}\nPage 1\n${to}`);
         expect(capture.at.start).toMatch(/^page=1&/);
         expect(capture.at.end).toMatch(/^page=2&/);
       }
@@ -1059,12 +1061,2521 @@ describe.each(ENGINES)("%s", engine => {
     expect(Math.abs(await top() - before)).toBeLessThan(2);
     clean();
   });
+
+  describe("full PDF reader features", () => {
+    const openCustom = async (specs: Parameters<typeof makePdf>[0], opts?: Parameters<typeof makePdf>[1], ctxOpts?: Parameters<typeof openPage>[1]) => {
+      book = await openPage(engine, ctxOpts);
+      const bytes = makePdf(specs, opts);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, window.harness.appearance);
+      }, Buffer.from(bytes).toString("base64"));
+      return bytes;
+    };
+
+    it("extracts nested TOC and reports chapters in place(), capture(), and search()", async () => {
+      await openCustom(
+        [
+          { content: text("Opening page words.", 72, 700) },
+          { content: text("Section alpha text.", 72, 700) },
+          { content: text("Closing page words.", 72, 700) },
+        ],
+        {
+          title: "Outline Book",
+          author: "Test Author",
+          language: "en",
+          namedDests: { closing: { page: 3, y: 700 } },
+          outline: [
+            { title: "Part One", page: 1, children: [{ title: "Alpha", page: 2 }] },
+            { title: "No Target" },
+            { title: "Ending", dest: "closing" },
+          ],
+        },
+      );
+      expect(book.info).toEqual({
+        title: "Outline Book",
+        author: "Test Author",
+        language: "en",
+        toc: [
+          { label: "Part One", at: "page=1&char=0", children: [{ label: "Alpha", at: "page=2&char=0", children: [] }] },
+          { label: "No Target", at: null, children: [] },
+          { label: "Ending", at: "page=3&char=0", children: [] },
+        ],
+      });
+      await show(2);
+      expect(await book.page.evaluate(() => window.harness.view!.place()?.chapter)).toBe("Alpha");
+      await book.select("Section alpha text.");
+      expect((await book.capture())!.chapter).toBe("Alpha");
+      const hits = await book.page.evaluate(async () => {
+        const found = [];
+        for await (const hit of window.harness.view!.search("closing", new AbortController().signal)) found.push(hit);
+        return found;
+      });
+      expect(hits).toHaveLength(1);
+      expect(hits[0]!.chapter).toBe("Ending");
+      clean();
+    });
+
+    it("applies sepia, console, obsidian dark theme, originalColors, and crop while keeping alignment", async () => {
+      const marginText = "Cropped sentence inside wide margins.";
+      await openCustom([{ content: text(marginText, 180, 420, 14) }, { content: text("Second page text.", 180, 420, 14) }]);
+      await show(1);
+      const pageBg = () => book.page.evaluate(() => getComputedStyle(document.querySelector(".ver-pdf-page")!).backgroundColor);
+      const canvasFilter = () => book.page.evaluate(() => getComputedStyle(document.querySelector(".ver-pdf-page canvas")!).filter);
+
+      // Sepia & console themes.
+      await book.page.evaluate(() => window.harness.view!.setAppearance({ ...window.harness.appearance, theme: "sepia", originalColors: false }));
+      expect(await pageBg()).toBe("rgb(244, 236, 216)");
+      expect(await canvasFilter()).not.toBe("none");
+
+      await book.page.evaluate(() => window.harness.view!.setAppearance({ ...window.harness.appearance, theme: "console", originalColors: false }));
+      expect(await pageBg()).toBe("rgb(12, 15, 12)");
+      expect(await canvasFilter()).not.toBe("none");
+
+      // originalColors keeps page white in any theme (including console & obsidian dark).
+      await book.page.evaluate(() => window.harness.view!.setAppearance({ ...window.harness.appearance, theme: "console", originalColors: true }));
+      expect(await pageBg()).toBe("rgb(255, 255, 255)");
+      expect(await canvasFilter()).toBe("none");
+
+      await book.page.evaluate(() => {
+        document.body.classList.add("theme-dark");
+        document.body.style.setProperty("--background-primary", "#1e1e1e");
+        return window.harness.view!.setAppearance({ ...window.harness.appearance, theme: "obsidian", originalColors: false });
+      });
+      expect(await pageBg()).not.toBe("rgb(255, 255, 255)");
+      await book.page.evaluate(() => window.harness.view!.setAppearance({ ...window.harness.appearance, theme: "obsidian", originalColors: true }));
+      expect(await pageBg()).toBe("rgb(255, 255, 255)");
+      await book.page.evaluate(() => {
+        document.body.classList.remove("theme-dark");
+        document.body.style.removeProperty("--background-primary");
+      });
+
+      // Text highlight + area highlight stay aligned when crop toggles on and off.
+      await book.page.evaluate(() => window.harness.view!.setAppearance({ ...window.harness.appearance, theme: "obsidian", crop: false }));
+      await show(1);
+      const { highlight: textHl } = await book.highlight(marginText);
+      const areaHl = highlight("area1", { area: true, quote: "Area on page 1", at: { start: "page=1&area=0.35,0.4", end: "page=1&area=0.65,0.6" } });
+      await book.show([textHl, areaHl]);
+      const uncroppedWidth = (await book.textRects(marginText))[0]!.right - (await book.textRects(marginText))[0]!.left;
+
+      await book.page.evaluate(() => window.harness.view!.setAppearance({ ...window.harness.appearance, crop: true }));
+      await expect.poll(async () => {
+        const rects = await book.textRects(marginText);
+        return rects.length ? rects[0]!.right - rects[0]!.left : 0;
+      }).toBeGreaterThan(uncroppedWidth * 1.15);
+
+      const alignmentOffset = async () => {
+        const textRects = await book.textRects(marginText);
+        const drawn = (await book.highlights())[textHl.id] ?? [];
+        if (!textRects.length || !drawn.length) return Infinity;
+        return Math.max(Math.abs(textRects[0]!.left - drawn[0]!.left), Math.abs(textRects[0]!.top - drawn[0]!.top));
+      };
+      await expect.poll(alignmentOffset).toBeLessThan(1.5);
+      await expect.poll(async () => ((await book.highlights())["area1"]?.length ?? 0)).toBe(1);
+      expect((await memory()).pixels).toBeLessThanOrEqual(24_000_000);
+
+      // Toggle crop back off.
+      await book.page.evaluate(() => window.harness.view!.setAppearance({ ...window.harness.appearance, crop: false }));
+      await expect.poll(async () => {
+        const rects = await book.textRects(marginText);
+        return rects.length ? Math.abs(rects[0]!.right - rects[0]!.left - uncroppedWidth) : Infinity;
+      }).toBeLessThan(2);
+      clean();
+    });
+
+    it("respects bar room, place(), goTo(number|point|anchor), onScroll/onPlace, and pinch onZoom", async () => {
+      book = await openPage(engine, { ...PHONE, hasTouch: true });
+      await book.page.evaluate(() => {
+        window.harness.ui.setRoom(document.querySelector("#book")!, { top: 56, bottom: 64 });
+      });
+      book.info = await book.page.evaluate(async file =>
+        window.harness.create("pdf").open(await window.harness.read(file), window.harness.appearance), PDF.file);
+      await show(1);
+      await book.page.waitForTimeout(220); // let show(1)'s goTo place timer settle
+      const page1Top = await book.page.evaluate(() => document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect().top);
+      expect(page1Top).toBeGreaterThanOrEqual(56);
+
+      await book.page.evaluate(() => {
+        (window as any).events = [];
+        window.harness.view!.onScroll(() => (window as any).events.push("scroll"));
+        window.harness.view!.onPlace(place => (window as any).events.push(["place", place.page!.number]));
+      });
+      const startPlace = await book.page.evaluate(() => window.harness.view!.place());
+      expect(startPlace?.page).toEqual({ number: 1, total: PDF.pages });
+      expect(startPlace?.at).toMatch(/^page=1&char=/);
+
+      await book.page.evaluate(() => window.harness.view!.goTo(0.5));
+      await expect.poll(() => book.page.evaluate(() => (window as any).events.some((e: any) => Array.isArray(e) && e[0] === "place"))).toBe(true);
+      const events = await book.page.evaluate(() => (window as any).events as any[]);
+      expect(events.indexOf("scroll")).toBeLessThan(events.findIndex(e => Array.isArray(e) && e[0] === "place"));
+      const midPlace = await book.page.evaluate(() => window.harness.view!.place());
+      expect(midPlace!.page!.number).toBeGreaterThanOrEqual(4);
+      expect(midPlace!.page!.number).toBeLessThanOrEqual(6);
+
+      // goTo(1) reaches end; goTo(0) returns to page 1 clear of top room.
+      await book.page.evaluate(() => window.harness.view!.goTo(1));
+      expect((await book.page.evaluate(() => window.harness.view!.place()!.page!.number))).toBeGreaterThanOrEqual(PDF.pages - 1);
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      expect((await book.page.evaluate(() => window.harness.view!.place()!.page!.number))).toBe(1);
+      await expect.poll(() => book.page.evaluate(() => document.querySelector('[data-page="1"] .ver-pdf-page')?.getBoundingClientRect().top ?? -1)).toBeGreaterThanOrEqual(56);
+
+      // Scrolling back to start still fires onPlace.
+      await book.page.evaluate(() => { (window as any).events = []; });
+      await book.page.evaluate(() => {
+        const s = document.querySelector(".ver-pdf")!;
+        s.scrollTop = 200;
+        setTimeout(() => { s.scrollTop = 0; }, 20);
+      });
+      await expect.poll(() => book.page.evaluate(() => (window as any).events.filter((e: any) => Array.isArray(e)).length)).toBeGreaterThan(0);
+
+      // Pinch triggers onZoom and enlarges page.
+      await book.page.evaluate(() => {
+        (window as any).zooms = [];
+        window.harness.view!.onZoom!(zoom => (window as any).zooms.push(zoom));
+      });
+      const widthBefore = await book.page.evaluate(() => document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect().width);
+      await book.pinch({ x: 195, y: 350 }, 80, 180);
+      await expect.poll(() => book.page.evaluate(() => (window as any).zooms.length)).toBeGreaterThan(0);
+      expect(await book.page.evaluate(() => document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect().width)).toBeGreaterThan(widthBefore * 1.1);
+      clean();
+    });
+
+    it("supports onTap (shortest wins on overlap, area, empty) and onJump (internal links only)", async () => {
+      await openCustom([
+        {
+          content: text("Jump to page two", 72, 700, 14) + text("External link", 72, 650, 14) + text("The quick brown fox jumps over.", 72, 500, 14),
+          links: [
+            { rect: [70, 695, 220, 720], dest: 2 },
+            { rect: [70, 645, 220, 670], url: "https://example.invalid/outside" },
+          ],
+        },
+        { content: text("Arrived on page two.", 72, 700, 14) },
+      ]);
+      await show(1);
+      await book.page.evaluate(() => {
+        (window as any).taps = [];
+        (window as any).jumps = [];
+        window.harness.view!.onTap(tap => (window as any).taps.push(tap));
+        window.harness.view!.onJump(from => (window as any).jumps.push(from));
+      });
+
+      // Wait for link annotations to load.
+      await book.page.waitForTimeout(150);
+
+      // Tap empty space.
+      await book.page.mouse.click(500, 300);
+      await expect.poll(() => book.page.evaluate(() => (window as any).taps.length)).toBe(1);
+      expect(await book.page.evaluate(() => (window as any).taps[0])).toMatchObject({ highlight: null, box: null });
+
+      // Overlapping text highlights: shortest wins.
+      const fullQuote = "The quick brown fox jumps over.";
+      const shortQuote = "brown fox";
+      await book.show([
+        highlight("long", { quote: fullQuote, at: { start: "page=1&char=31", end: `page=1&char=${31 + fullQuote.length}` }, pos: 0 }),
+        highlight("short", { quote: shortQuote, at: { start: "page=1&char=41", end: `page=1&char=${41 + shortQuote.length}` }, pos: 0 }),
+        highlight("area", { area: true, quote: "Area on page 1", at: { start: "page=1&area=0.1,0.55", end: "page=1&area=0.4,0.68" }, pos: 0.5 }),
+      ]);
+      await expect.poll(async () => Object.keys(await book.highlights()).length).toBe(3);
+
+      const shortBox = (await book.highlights())["short"]![0]!;
+      await book.page.mouse.click((shortBox.left + shortBox.right) / 2, (shortBox.top + shortBox.bottom) / 2);
+      await expect.poll(() => book.page.evaluate(() => (window as any).taps.length)).toBe(2);
+      expect(await book.page.evaluate(() => (window as any).taps[1].highlight)).toBe("short");
+      expect(await book.page.evaluate(() => (window as any).taps[1].box)).not.toBeNull();
+
+      // Tap area highlight.
+      const areaBox = (await book.highlights())["area"]![0]!;
+      await book.page.mouse.click((areaBox.left + areaBox.right) / 2, (areaBox.top + areaBox.bottom) / 2);
+      await expect.poll(() => book.page.evaluate(() => (window as any).taps.length)).toBe(3);
+      expect(await book.page.evaluate(() => (window as any).taps[2].highlight)).toBe("area");
+
+      // Dragging a selection does not fire onTap.
+      const tapCountBeforeDrag = await book.page.evaluate(() => (window as any).taps.length);
+      await book.select("brown fox");
+      await book.page.waitForTimeout(100);
+      expect(await book.page.evaluate(() => (window as any).taps.length)).toBe(tapCountBeforeDrag);
+      await book.page.evaluate(() => window.harness.view!.clearSelection());
+
+      // External link does NOT navigate or make network requests.
+      const [extBox] = await book.textRects("External link");
+      await book.page.mouse.click((extBox!.left + extBox!.right) / 2, (extBox!.top + extBox!.bottom) / 2);
+      await book.page.waitForTimeout(100);
+      expect(await book.page.evaluate(() => (window as any).jumps.length)).toBe(0);
+
+      // Internal link jumps to page 2 and fires onJump(from), NOT onTap.
+      const tapsBeforeJump = await book.page.evaluate(() => (window as any).taps.length);
+      const [linkBox] = await book.textRects("Jump to page two");
+      await book.page.mouse.click((linkBox!.left + linkBox!.right) / 2, (linkBox!.top + linkBox!.bottom) / 2);
+      await expect.poll(() => book.page.evaluate(() => (window as any).jumps.length)).toBe(1);
+      expect(await book.page.evaluate(() => (window as any).jumps[0].page.number)).toBe(1);
+      expect(await book.page.evaluate(() => (window as any).taps.length)).toBe(tapsBeforeJump);
+      await expect.poll(() => book.page.evaluate(() => window.harness.view!.place()?.page?.number)).toBe(2);
+      clean();
+    });
+
+    it("searches ignoring case, accents, and whitespace, honours abort, and marks without data-highlight", async () => {
+      await openCustom([
+        { content: text("Visit the cafe\u0301 at noon.", 72, 700, 14) + text("Split across", 72, 100, 14) },
+        { content: text("two pages here.", 72, 700, 14) + text("Another CAFÉ visit.", 72, 650, 14) },
+      ]);
+      const hits = await book.page.evaluate(async () => {
+        const res = [];
+        for await (const h of window.harness.view!.search("cafe", new AbortController().signal)) res.push(h);
+        return res;
+      });
+      expect(hits).toHaveLength(2);
+      expect(hits[0]!.pos).toBeLessThan(hits[1]!.pos);
+
+      const crossHits = await book.page.evaluate(async () => {
+        const res = [];
+        for await (const h of window.harness.view!.search("across   two", new AbortController().signal)) res.push(h);
+        return res;
+      });
+      expect(crossHits).toHaveLength(1);
+      expect(crossHits[0]!.at.start).toMatch(/^page=1&/);
+      expect(crossHits[0]!.at.end).toMatch(/^page=2&/);
+
+      // mark() draws .ver-pdf-mark without data-highlight.
+      await show(1);
+      await book.page.evaluate(at => window.harness.view!.mark(at), hits[0]!.at);
+      await expect.poll(() => book.page.evaluate(() => document.querySelectorAll(".ver-pdf-mark").length)).toBeGreaterThan(0);
+      expect(await book.page.evaluate(() => [...document.querySelectorAll(".ver-pdf-mark")].every(el => !el.hasAttribute("data-highlight")))).toBe(true);
+      await book.page.evaluate(() => window.harness.view!.mark(null));
+      expect(await book.page.evaluate(() => document.querySelectorAll(".ver-pdf-mark").length)).toBe(0);
+
+      // AbortSignal stops search immediately.
+      const aborted = await book.page.evaluate(async () => {
+        const ac = new AbortController();
+        const res = [];
+        for await (const h of window.harness.view!.search("a", ac.signal)) {
+          res.push(h);
+          ac.abort();
+        }
+        return res.length;
+      });
+      expect(aborted).toBe(1);
+      clean();
+    });
+
+    it("adjusts text and area highlights with 44px+ handles and picks areas (including F8)", async () => {
+      await openCustom([
+        { content: text("Area on page 1 is literal text here.", 72, 700, 14) + text("Alpha beta gamma delta epsilon.", 72, 620, 14) },
+        { content: text("Rotated page content.", 72, 700, 14), rotate: 90 },
+      ]);
+      await show(1);
+
+      // F8: area highlight with null/invalid at never matches literal "Area on page 1" text!
+      const f8Placements = await book.show([
+        highlight("f8-null", { area: true, quote: "Area on page 1", at: null, pos: 0 }),
+        highlight("f8-bad", { area: true, quote: "Area on page 1", at: { start: "page=1&char=0", end: "page=1&char=14" }, pos: 0 }),
+      ]);
+      expect(f8Placements).toEqual([
+        { id: "f8-null", state: "unplaced" },
+        { id: "f8-bad", state: "unplaced" },
+      ]);
+
+      // pickArea cancelled via AbortSignal returns null.
+      const cancelled = await book.page.evaluate(async () => {
+        const ac = new AbortController();
+        const picking = window.harness.view!.pickArea!(ac.signal);
+        ac.abort();
+        return picking;
+      });
+      expect(cancelled).toBeNull();
+      expect(await book.page.evaluate(() => document.querySelector(".ver-pdf-pick"))).toBeNull();
+
+      // pickArea drag returns Capture with area: true.
+      const pageRect = await book.page.evaluate(() => document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect().toJSON());
+      await book.page.evaluate(() => {
+        const ac = new AbortController();
+        (window as any).picked = window.harness.view!.pickArea!(ac.signal);
+      });
+      await book.drag(
+        { x: pageRect.left + pageRect.width * 0.2, y: pageRect.top + pageRect.height * 0.3 },
+        { x: pageRect.left + pageRect.width * 0.6, y: pageRect.top + pageRect.height * 0.5 },
+      );
+      const picked = await book.page.evaluate(() => (window as any).picked);
+      expect(picked).toMatchObject({ area: true, quote: "Area on page 1", before: "", after: "" });
+
+      // Adjust area highlight with 44px+ handles.
+      await book.show([highlight("a1", picked)]);
+      await expect.poll(async () => (await book.highlights())["a1"]?.length ?? 0).toBe(1);
+      await book.page.evaluate(() => {
+        (window as any).adjusted = [];
+        (window as any).session = window.harness.view!.adjust("a1", cap => (window as any).adjusted.push(cap));
+      });
+      const handleSizes = await book.page.evaluate(() => [...document.querySelectorAll(".ver-pdf-handle")].map(el => {
+        const r = el.getBoundingClientRect();
+        return { w: r.width, h: r.height };
+      }));
+      expect(handleSizes).toHaveLength(2);
+      for (const { w, h } of handleSizes) {
+        expect(w).toBeGreaterThanOrEqual(44);
+        expect(h).toBeGreaterThanOrEqual(44);
+      }
+      const endHandle = await book.page.evaluate(() => document.querySelector('[data-handle="end"]')!.getBoundingClientRect().toJSON());
+      await book.drag(
+        { x: endHandle.left + endHandle.width / 2, y: endHandle.top + endHandle.height / 2 },
+        { x: endHandle.left + endHandle.width / 2 + 40, y: endHandle.top + endHandle.height / 2 + 30 },
+      );
+      await expect.poll(() => book.page.evaluate(() => (window as any).adjusted.length)).toBe(1);
+      expect(await book.page.evaluate(() => (window as any).adjusted[0].at.end)).not.toBe(picked.at.end);
+      await book.page.evaluate(() => (window as any).session.stop());
+      expect(await book.page.evaluate(() => document.querySelectorAll(".ver-pdf-handle").length)).toBe(0);
+
+      // Adjust text highlight.
+      await book.select("Alpha beta");
+      const textCap = (await book.capture())!;
+      await book.page.evaluate(() => window.harness.view!.clearSelection());
+      await book.show([highlight("t1", textCap)]);
+      await expect.poll(async () => (await book.highlights())["t1"]?.length ?? 0).toBe(1);
+      await book.page.evaluate(() => {
+        (window as any).textAdjusted = [];
+        (window as any).session = window.harness.view!.adjust("t1", cap => (window as any).textAdjusted.push(cap));
+      });
+      const textEnd = await book.page.evaluate(() => document.querySelector('[data-handle="end"]')!.getBoundingClientRect().toJSON());
+      await book.drag(
+        { x: textEnd.left + textEnd.width / 2, y: textEnd.top + textEnd.height / 2 },
+        { x: textEnd.left + textEnd.width / 2 + 80, y: textEnd.top + textEnd.height / 2 },
+      );
+      await expect.poll(() => book.page.evaluate(() => (window as any).textAdjusted.length)).toBe(1);
+      expect(await book.page.evaluate(() => (window as any).textAdjusted[0].quote.length)).toBeGreaterThan(textCap.quote.length);
+      await book.page.evaluate(() => (window as any).session.stop());
+
+      // Area highlight survives rotated page + zoom.
+      await show(2);
+      await book.show([highlight("rot", { area: true, quote: "Area on page 2", at: { start: "page=2&area=0.1,0.1", end: "page=2&area=0.5,0.4" }, pos: 0.55 })]);
+      await expect.poll(async () => (await book.highlights())["rot"]?.length ?? 0).toBe(1);
+      await book.page.evaluate(() => window.harness.resize(1.5));
+      await expect.poll(async () => (await book.highlights())["rot"]?.length ?? 0).toBe(1);
+      clean();
+    });
+
+    it("openPdfFile reads info, renders cover within width, places text & areas (with F8), and computes pointAt", async () => {
+      book = await openPage(engine);
+      const bytes = makePdf(
+        [
+          { content: text("Area on page 1 literal text.", 72, 700, 14) },
+          { content: text("Second page marker sentence.", 72, 700, 14) },
+        ],
+        { title: "File API Book", author: "File Author", language: "en" },
+      );
+      const result = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        const file = await window.harness.openFile("pdf", raw.buffer);
+        const info = await file.info();
+        const cover = await file.cover(200);
+        let coverInfo: { type: string; width: number; height: number } | null = null;
+        if (cover) {
+          const url = URL.createObjectURL(cover);
+          try {
+            const img = new Image();
+            await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(new Error("img")); img.src = url; });
+            coverInfo = { type: cover.type, width: img.naturalWidth, height: img.naturalHeight };
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        }
+        const placements = await file.place([
+          { id: "t", quote: "Second page marker sentence.", comment: "", color: "yellow", at: null, pos: 0.5, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z" },
+          { id: "a-ok", area: true, quote: "Area on page 1", comment: "", color: "green", at: { start: "page=1&area=0.1,0.1", end: "page=1&area=0.4,0.4" }, pos: 0.1, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z" },
+          { id: "a-f8", area: true, quote: "Area on page 1", comment: "", color: "red", at: null, pos: 0, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z" },
+        ]);
+        const p0 = await file.pointAt(0);
+        const pMid = await file.pointAt(0.5);
+        const p1 = await file.pointAt(1);
+        file.destroy();
+        file.destroy();
+        const liveCanvases = [...document.querySelectorAll("canvas")].filter(c => c.width > 0 || c.height > 0).length;
+        return { info, coverInfo, placements, p0, pMid, p1, liveCanvases };
+      }, Buffer.from(bytes).toString("base64"));
+
+      expect(result.info).toEqual({ title: "File API Book", author: "File Author", language: "en" });
+      expect(result.coverInfo).not.toBeNull();
+      expect(["image/jpeg", "image/png"]).toContain(result.coverInfo!.type);
+      expect(result.coverInfo!.width).toBeLessThanOrEqual(200);
+      expect(result.coverInfo!.width).toBeGreaterThan(0);
+      expect(result.placements.map(p => [p.id, p.state])).toEqual([
+        ["t", "moved"],
+        ["a-ok", "exact"],
+        ["a-f8", "unplaced"],
+      ]);
+      expect(result.p0).toBe("page=1&char=0");
+      expect(result.pMid).toMatch(/^page=2&char=/);
+      expect(result.p1).toMatch(/^page=2&char=\d+$/);
+      expect(result.liveCanvases).toBe(0);
+      clean();
+    });
+
+    it("maps search offsets past blank pages to the non-empty page (F1)", async () => {
+      await openCustom(
+        [{ content: "" }, { content: text("Alpha beta", 72, 700, 14) }],
+        { outline: [{ title: "BlankStart", page: 1 }, { title: "AlphaCh", page: 2 }] },
+      );
+      const hits = await book.page.evaluate(async () => {
+        const res = [];
+        for await (const h of window.harness.view!.search("Alpha", new AbortController().signal)) res.push(h);
+        return res;
+      });
+      expect(hits).toHaveLength(1);
+      expect(hits[0]).toMatchObject({
+        at: { start: "page=2&char=0", end: "page=2&char=5" },
+        pos: 0.5,
+        chapter: "AlphaCh",
+      });
+
+      // Intermediate blank page.
+      await openCustom(
+        [
+          { content: text("Foo", 72, 700, 14) },
+          { content: "" },
+          { content: text("Bar baz", 72, 700, 14) },
+        ],
+        { outline: [{ title: "Ch1", page: 1 }, { title: "Ch2", page: 2 }, { title: "Ch3", page: 3 }] },
+      );
+      const midHits = await book.page.evaluate(async () => {
+        const res = [];
+        for await (const h of window.harness.view!.search("Bar", new AbortController().signal)) res.push(h);
+        return res;
+      });
+      expect(midHits).toHaveLength(1);
+      expect(midHits[0]).toMatchObject({
+        at: { start: "page=3&char=0", end: "page=3&char=3" },
+        chapter: "Ch3",
+      });
+      expect(midHits[0]!.pos).toBeCloseTo(2 / 3, 2);
+      clean();
+    });
+
+    it("retries openPdfFile placement after a transient page failure and caches once complete (F2)", async () => {
+      book = await openPage(engine);
+      const bytes = makePdf([
+        { content: text("First page.", 72, 700, 14) },
+        { content: text("Recovered quote on page two.", 72, 700, 14) },
+      ]);
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${Buffer.from(bytes).toString("base64")}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let page2Calls = 0;
+        let failOnce = true;
+        proto.getPage = function (num, ...rest) {
+          if (num === 2) {
+            page2Calls++;
+            if (failOnce) {
+              failOnce = false;
+              return Promise.reject(new Error("transient"));
+            }
+          }
+          return realGetPage.call(this, num, ...rest);
+        };
+        try {
+          const file = await window.harness.openFile("pdf", raw.buffer);
+          const hl = {
+            id: "q2", quote: "Recovered quote on page two.", comment: "", color: "yellow",
+            at: null, pos: null, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z",
+          };
+          const first = await file.place([hl]);
+          const callsAfterFirst = page2Calls;
+          const second = await file.place([hl]);
+          const callsAfterSecond = page2Calls;
+          const third = await file.place([hl]);
+          const callsAfterThird = page2Calls;
+          file.destroy();
+          return { first, second, third, callsAfterFirst, callsAfterSecond, callsAfterThird };
+        } finally {
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.first).toEqual([{ id: "q2", state: "unplaced" }]);
+      expect(result.callsAfterFirst).toBe(1);
+      expect(result.second[0]).toMatchObject({ id: "q2", state: "moved" });
+      expect((result.second[0] as any).at.start).toMatch(/^page=2&char=/);
+      expect(result.callsAfterSecond).toBe(2);
+      expect(result.third[0]).toMatchObject({ id: "q2", state: "moved" });
+      expect(result.callsAfterThird).toBe(2);
+      clean();
+    });
+
+    it("reports reading place from the horizontally visible column when zoomed (F3)", async () => {
+      await openCustom(
+        [{
+          content: text("LeftColAlpha", 30, 700, 12) + text("RightColBeta", 420, 700, 12),
+          size: [612, 792],
+        }],
+        undefined,
+        { viewport: { width: 500, height: 600 } },
+      );
+      await show(1);
+      await book.page.evaluate(() => window.harness.resize(4));
+      await expect.poll(async () => (await book.textRects("RightColBeta")).length).toBeGreaterThan(0);
+      await book.page.evaluate(() => {
+        const scroller = document.querySelector(".ver-pdf")!;
+        const [right] = window.testing.textRects("RightColBeta");
+        const page = document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect();
+        scroller.scrollLeft = Math.max(0, right!.left - page.left - 20);
+        scroller.scrollTop = Math.max(0, right!.top - page.top - 10);
+      });
+      await expect.poll(() => book.page.evaluate(() => window.harness.view!.place()?.at)).toMatch(/^page=1&char=(?:1[2-9]|2\d)$/);
+      clean();
+    });
+
+    it("keeps the stationary corner on area crossover (F4) and reverts on pointercancel (F5)", async () => {
+      await openCustom([{ content: text("Alpha beta gamma delta epsilon.", 72, 700, 14) }]);
+      await show(1);
+      const areaHl = highlight("a-cross", {
+        area: true, quote: "Area on page 1",
+        at: { start: "page=1&area=0.2,0.2", end: "page=1&area=0.6,0.5" }, pos: 0.2,
+      });
+      await book.show([areaHl]);
+      await expect.poll(async () => (await book.highlights())["a-cross"]?.length ?? 0).toBe(1);
+
+      // F4: drag start handle (x=0.2) across opposite edge (x=0.6) through 0.7 to 0.8.
+      const res = await book.page.evaluate(() => {
+        const adjusted: any[] = [];
+        const session = window.harness.view!.adjust("a-cross", cap => adjusted.push(cap));
+        const rect = document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect();
+        const startHandle = document.querySelector('[data-handle="start"]')!;
+        const fire = (target: EventTarget, type: string, xFrac: number, yFrac: number, pointerId = 7) => {
+          target.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, cancelable: true, button: 0, pointerId,
+            clientX: rect.left + rect.width * xFrac,
+            clientY: rect.top + rect.height * yFrac,
+          }));
+        };
+        fire(startHandle, "pointerdown", 0.2, 0.2);
+        fire(document, "pointermove", 0.7, 0.3);
+        fire(document, "pointermove", 0.8, 0.4);
+        fire(document, "pointerup", 0.8, 0.4);
+        session.stop();
+        return adjusted;
+      });
+      expect(res).toHaveLength(1);
+      const [, startX] = /^page=1&area=([\d.]+),/.exec(res[0].at.start)!.map(Number);
+      const [, endX] = /^page=1&area=([\d.]+),/.exec(res[0].at.end)!.map(Number);
+      expect(startX).toBeCloseTo(0.6, 2);
+      expect(endX).toBeCloseTo(0.8, 2);
+
+      // F5 (area): pointercancel does not invoke listener and reverts rendered box.
+      const areaBefore = (await book.highlights())["a-cross"]![0]!;
+      const areaCancelCount = await book.page.evaluate(() => {
+        const adjusted: any[] = [];
+        const session = window.harness.view!.adjust("a-cross", cap => adjusted.push(cap));
+        const rect = document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect();
+        const startHandle = document.querySelector('[data-handle="start"]')!;
+        const fire = (target: EventTarget, type: string, xFrac: number, yFrac: number) => {
+          target.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, cancelable: true, button: 0, pointerId: 8,
+            clientX: rect.left + rect.width * xFrac,
+            clientY: rect.top + rect.height * yFrac,
+          }));
+        };
+        fire(startHandle, "pointerdown", 0.2, 0.2);
+        fire(document, "pointermove", 0.9, 0.8);
+        fire(document, "pointercancel", 0.9, 0.8);
+        const afterCancel = window.testing.highlights()["a-cross"]![0]!;
+        session.stop();
+        return { count: adjusted.length, afterCancel };
+      });
+      expect(areaCancelCount.count).toBe(0);
+      expect(areaCancelCount.afterCancel.left).toBeCloseTo(areaBefore.left, 1);
+      expect(areaCancelCount.afterCancel.right).toBeCloseTo(areaBefore.right, 1);
+
+      // F5 (text): pointercancel does not invoke listener and reverts rendered box.
+      await book.select("Alpha beta");
+      const textCap = (await book.capture())!;
+      await book.page.evaluate(() => window.harness.view!.clearSelection());
+      await book.show([highlight("t-cancel", textCap)]);
+      await expect.poll(async () => (await book.highlights())["t-cancel"]?.length ?? 0).toBe(1);
+      const textBefore = (await book.highlights())["t-cancel"]![0]!;
+      const textCancelCount = await book.page.evaluate(() => {
+        const adjusted: any[] = [];
+        const session = window.harness.view!.adjust("t-cancel", cap => adjusted.push(cap));
+        const endHandle = document.querySelector('[data-handle="end"]')!;
+        const endRect = endHandle.getBoundingClientRect();
+        const cx = endRect.left + endRect.width / 2;
+        const cy = endRect.top + endRect.height / 2;
+        endHandle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 9, clientX: cx, clientY: cy }));
+        document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, button: 0, pointerId: 9, clientX: cx + 100, clientY: cy }));
+        document.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, cancelable: true, button: 0, pointerId: 9, clientX: cx + 100, clientY: cy }));
+        const afterCancel = window.testing.highlights()["t-cancel"]![0]!;
+        session.stop();
+        return { count: adjusted.length, afterCancel };
+      });
+      expect(textCancelCount.count).toBe(0);
+      expect(textCancelCount.afterCancel.right).toBeCloseTo(textBefore.right, 1);
+      clean();
+    });
+
+    it("matches Greek uppercase, medial sigma, and final sigma in search (F6)", async () => {
+      await openCustom([{ content: text("OS", 72, 700, 14) }], { greek: true });
+      const results = await book.page.evaluate(async () => {
+        const out: Record<string, any[]> = {};
+        for (const query of ["\u039f\u03a3", "\u03bf\u03c2", "\u03bf\u03c3"]) {
+          const hits = [];
+          for await (const h of window.harness.view!.search(query, new AbortController().signal)) hits.push(h);
+          out[query] = hits;
+        }
+        return out;
+      });
+      for (const query of ["\u039f\u03a3", "\u03bf\u03c2", "\u03bf\u03c3"]) {
+        expect(results[query]).toHaveLength(1);
+        expect(results[query]![0].at).toEqual({ start: "page=1&char=0", end: "page=1&char=2" });
+      }
+      clean();
+    });
+
+    it("lands text and area targets near the bottom of the final page in the upper third clear of bars (F7)", async () => {
+      book = await openPage(engine, { viewport: { width: 600, height: 700 } });
+      await book.page.evaluate(() => {
+        window.harness.ui.setRoom(document.querySelector("#book")!, { top: 56, bottom: 64 });
+      });
+      const bytes = makePdf([
+        { content: text("Page one.", 72, 700, 14) },
+        { content: text("Bottom target line on final page.", 72, 60, 14) },
+      ]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, window.harness.appearance);
+      }, Buffer.from(bytes).toString("base64"));
+
+      const textQuote = "Bottom target line on final page.";
+      const textHl = highlight("end-text", {
+        quote: textQuote,
+        at: { start: "page=2&char=0", end: `page=2&char=${textQuote.length}` },
+        pos: 0.95,
+      });
+      const areaHl = highlight("end-area", {
+        area: true,
+        quote: "Area on page 2",
+        at: { start: "page=2&area=0.2,0.88", end: "page=2&area=0.6,0.96" },
+        pos: 0.94,
+      });
+      expect((await book.show([textHl, areaHl])).map(p => p.state)).toEqual(["exact", "exact"]);
+
+      const upperThird = 56 + (700 - 56 - 64) / 3;
+      await book.page.evaluate(at => window.harness.view!.goTo(at), textHl.at!);
+      await expect.poll(async () => (await book.highlights())["end-text"]?.[0]?.top ?? -1).toBeGreaterThanOrEqual(56);
+      const textTop = (await book.highlights())["end-text"]![0]!.top;
+      expect(textTop).toBeLessThanOrEqual(upperThird);
+
+      await book.page.evaluate(at => window.harness.view!.goTo(at), areaHl.at!);
+      await expect.poll(async () => (await book.highlights())["end-area"]?.[0]?.top ?? -1).toBeGreaterThanOrEqual(56);
+      const areaTop = (await book.highlights())["end-area"]![0]!.top;
+      expect(areaTop).toBeLessThanOrEqual(upperThird);
+      clean();
+    });
+
+    it("keeps end-of-book place and progress after goTo(1) below final text (F9)", async () => {
+      const oneLine = "Only page text ending high.";
+      await openCustom(
+        [{ content: text(oneLine, 72, 250, 14), size: [612, 800] }],
+        undefined,
+        { viewport: { width: 500, height: 464 } },
+      );
+      await show(1);
+      await book.page.evaluate(() => window.harness.view!.goTo(1));
+      await expect.poll(() => book.page.evaluate(() => window.harness.view!.place()?.pos)).toBe(1);
+      const oneResult = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const place = window.harness.view!.place()!;
+        const beforeTop = s.scrollTop;
+        await window.harness.view!.goTo(place.at);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return { place, beforeTop, afterTop: s.scrollTop, afterPlace: window.harness.view!.place()! };
+      });
+      expect(oneResult.place.at).toMatch(/^page=1&area=/);
+      expect(oneResult.place).toMatchObject({ pos: 1, page: { number: 1, total: 1 } });
+      expect(Math.abs(oneResult.afterTop - oneResult.beforeTop)).toBeLessThanOrEqual(2);
+      expect(oneResult.afterPlace.pos).toBe(1);
+
+      const lastLine = "Final page ending high.";
+      await openCustom(
+        [
+          { content: text("First page.", 72, 700, 14), size: [612, 800] },
+          { content: text(lastLine, 72, 250, 14), size: [612, 800] },
+        ],
+        undefined,
+        { viewport: { width: 500, height: 464 } },
+      );
+      await show(1);
+      await book.page.evaluate(() => window.harness.view!.goTo(1));
+      await expect.poll(() => book.page.evaluate(() => window.harness.view!.place()?.pos)).toBe(1);
+      const twoResult = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const place = window.harness.view!.place()!;
+        const beforeTop = s.scrollTop;
+        await window.harness.view!.goTo(place.at);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return { place, beforeTop, afterTop: s.scrollTop, afterPlace: window.harness.view!.place()! };
+      });
+      expect(twoResult.place.at).toMatch(/^page=2&area=/);
+      expect(twoResult.place).toMatchObject({ pos: 1, page: { number: 2, total: 2 } });
+      expect(Math.abs(twoResult.afterTop - twoResult.beforeTop)).toBeLessThanOrEqual(2);
+      expect(twoResult.afterPlace.pos).toBe(1);
+      clean();
+    });
+
+    it("does not render offscreen pages during search or readAll when crop is enabled (F10)", async () => {
+      book = await openPage(engine, { viewport: { width: 500, height: 564 } });
+      const target = "Deep target phrase on page six.";
+      const fullPage = (label: string) =>
+        text(label, 60, 730, 14) + text("Left edge", 60, 400, 14) + text("Right", 500, 400, 14) + text("Bottom line.", 60, 70, 14);
+      const bytes = makePdf([
+        { content: fullPage("Page one content."), size: [600, 800] },
+        { content: fullPage("Page two content."), size: [600, 800] },
+        { content: fullPage("Page three content."), size: [600, 800] },
+        { content: fullPage("Page four content."), size: [600, 800] },
+        { content: fullPage("Page five content."), size: [600, 800] },
+        { content: fullPage(target), size: [600, 800] },
+      ]);
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${Buffer.from(bytes).toString("base64")}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        const renderCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+        const wrapped = new WeakSet();
+        proto.getPage = async function (num, ...rest) {
+          const page = await realGetPage.call(this, num, ...rest);
+          if (!wrapped.has(page)) {
+            wrapped.add(page);
+            const realRender = page.render;
+            page.render = function (...args) {
+              if (num in renderCounts) renderCounts[num]++;
+              return realRender.apply(this, args);
+            };
+          }
+          return page;
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: true });
+          const deadline = performance.now() + 5000;
+          while (!document.querySelector('[data-page="1"] canvas') && performance.now() < deadline) {
+            await new Promise(r => setTimeout(r, 20));
+          }
+          const hits = [];
+          for await (const h of view.search("${target}", new AbortController().signal)) hits.push(h);
+          const placements = await view.setHighlights([{
+            id: "u6", quote: "${target}", comment: "", color: "yellow",
+            at: null, pos: 0.9, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z",
+          }]);
+          await new Promise(r => setTimeout(r, 150));
+          return { hits, placements, renderCounts };
+        } finally {
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.hits).toHaveLength(1);
+      expect(result.hits[0].at.start).toMatch(/^page=6&/);
+      expect(result.placements).toEqual([expect.objectContaining({ id: "u6", state: "moved" })]);
+      expect(result.renderCounts[1]).toBeGreaterThan(0);
+      expect(result.renderCounts[4]).toBe(0);
+      expect(result.renderCounts[5]).toBe(0);
+      expect(result.renderCounts[6]).toBe(0);
+      clean();
+    });
+
+    it("preserves off-center horizontal pinch focal point on commit (F11)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 }, hasTouch: true });
+      const bytes = makePdf([{ content: text("Off center pinch test page.", 72, 600, 14), size: [600, 800] }]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, window.harness.appearance);
+      }, Buffer.from(bytes).toString("base64"));
+      await show(1);
+      const before = await book.page.evaluate(() => {
+        (window as any).zooms = [];
+        window.harness.view!.onZoom!(z => (window as any).zooms.push(z));
+        const r = document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect();
+        return { width: r.width, fracX: (300 - r.left) / r.width };
+      });
+      await book.pinch({ x: 300, y: 300 }, 60, 120);
+      await expect.poll(() => book.page.evaluate(() => (window as any).zooms.length)).toBeGreaterThan(0);
+      await expect.poll(() => book.page.evaluate(() => document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect().width)).toBeGreaterThan(before.width * 1.5);
+      const screenXAfter = await book.page.evaluate(fracX => {
+        const r = document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect();
+        return r.left + fracX * r.width;
+      }, before.fracX);
+      expect(Math.abs(screenXAfter - 300)).toBeLessThan(3);
+      clean();
+    });
+
+    it("keeps margin area highlights visible, navigable, and adjustable when crop is enabled (F12)", async () => {
+      book = await openPage(engine, { viewport: { width: 500, height: 664 } });
+      await book.page.evaluate(() => {
+        window.harness.ui.setRoom(document.querySelector("#book")!, { top: 56, bottom: 64 });
+      });
+      const centerText = "Centered text.";
+      const bytes = makePdf([{ content: text(centerText, 140, 400, 14), size: [400, 800] }]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, crop: true });
+      }, Buffer.from(bytes).toString("base64"));
+      await show(1);
+
+      const textHl = highlight("center-t", {
+        quote: centerText,
+        at: { start: "page=1&char=0", end: `page=1&char=${centerText.length}` },
+        pos: 0.5,
+      });
+      const areaHl = highlight("margin-area", {
+        area: true,
+        quote: "Area on page 1",
+        at: { start: "page=1&area=0.08,0.08", end: "page=1&area=0.18,0.16" },
+        pos: 0.1,
+      });
+      expect((await book.show([textHl, areaHl])).map(p => p.state)).toEqual(["exact", "exact"]);
+      await expect.poll(async () => (await book.highlights())["margin-area"]?.length ?? 0).toBe(1);
+
+      const upperThird = 56 + (600 - 56 - 64) / 3;
+      await book.page.evaluate(at => window.harness.view!.goTo(at), areaHl.at!);
+      await expect.poll(async () => (await book.highlights())["margin-area"]?.[0]?.top ?? -1).toBeGreaterThanOrEqual(56 - 1);
+
+      const geometry = await book.page.evaluate(() => {
+        const pageRect = document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect();
+        const areaBox = window.testing.highlights()["margin-area"]![0]!;
+        const session = window.harness.view!.adjust("margin-area", () => {});
+        const handles = [...document.querySelectorAll(".ver-pdf-handle")].map(el => {
+          const r = el.getBoundingClientRect();
+          return { cx: (r.left + r.right) / 2, cy: (r.top + r.bottom) / 2 };
+        });
+        session.stop();
+        const textRects = window.testing.textRects("Centered text.");
+        const textBox = window.testing.highlights()["center-t"]?.[0] ?? null;
+        return { pageRect: pageRect.toJSON(), areaBox, handles, textRect: textRects[0] ?? null, textBox };
+      });
+
+      expect(geometry.areaBox.left).toBeGreaterThanOrEqual(geometry.pageRect.left - 1);
+      expect(geometry.areaBox.right).toBeLessThanOrEqual(geometry.pageRect.right + 1);
+      expect(geometry.areaBox.top).toBeGreaterThanOrEqual(geometry.pageRect.top - 1);
+      expect(geometry.areaBox.bottom).toBeLessThanOrEqual(geometry.pageRect.bottom + 1);
+      expect(geometry.areaBox.left).toBeGreaterThanOrEqual(0);
+      expect(geometry.areaBox.right).toBeLessThanOrEqual(500);
+      expect(geometry.areaBox.top).toBeLessThanOrEqual(upperThird);
+      expect(geometry.areaBox.bottom).toBeLessThanOrEqual(600);
+
+      expect(geometry.handles).toHaveLength(2);
+      for (const h of geometry.handles) {
+        expect(h.cx).toBeGreaterThanOrEqual(geometry.pageRect.left - 1);
+        expect(h.cx).toBeLessThanOrEqual(geometry.pageRect.right + 1);
+        expect(h.cy).toBeGreaterThanOrEqual(geometry.pageRect.top - 1);
+        expect(h.cy).toBeLessThanOrEqual(geometry.pageRect.bottom + 1);
+        expect(h.cx).toBeGreaterThanOrEqual(0);
+        expect(h.cx).toBeLessThanOrEqual(500);
+        expect(h.cy).toBeGreaterThanOrEqual(0);
+        expect(h.cy).toBeLessThanOrEqual(600);
+      }
+
+      expect(geometry.textRect).not.toBeNull();
+      expect(geometry.textBox).not.toBeNull();
+      expect(Math.abs(geometry.textRect!.left - geometry.textBox!.left)).toBeLessThan(1.5);
+      expect(Math.abs(geometry.textRect!.top - geometry.textBox!.top)).toBeLessThan(1.5);
+      clean();
+    });
+
+    it("drops stale delayed text adjustment callbacks when a newer drop completes first (F13)", async () => {
+      book = await openPage(engine, { viewport: { width: 700, height: 864 } });
+      const bytes = makePdf([
+        { content: text("Page one context.", 72, 100, 14), size: [612, 200] },
+        { content: text("Page two start text.", 72, 100, 14), size: [612, 200] },
+        { content: text("Page three middle text.", 72, 100, 14), size: [612, 200] },
+        { content: text("Page four end text.", 72, 100, 14), size: [612, 200] },
+        { content: text("Page five after text.", 72, 100, 14), size: [612, 200] },
+      ]);
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${Buffer.from(bytes).toString("base64")}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let page1Mode = "fail";
+        let resolvePage1 = null;
+        let deferredStarted = false;
+        proto.getPage = function (num, ...rest) {
+          if (num === 1) {
+            if (page1Mode === "fail") return Promise.reject(new Error("initial fail"));
+            if (page1Mode === "defer") {
+              deferredStarted = true;
+              const doc = this;
+              return new Promise(resolve => {
+                resolvePage1 = () => resolve(realGetPage.call(doc, num, ...rest));
+              });
+            }
+          }
+          return realGetPage.call(this, num, ...rest);
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, window.harness.appearance);
+          await view.goTo({ start: "page=3&char=0", end: "page=3&char=5" });
+          const deadline = performance.now() + 5000;
+          while ([2, 3, 4].some(p => !document.querySelector('[data-page="' + p + '"] .ver-pdf-text')) && performance.now() < deadline) {
+            await new Promise(r => setTimeout(r, 20));
+          }
+          const hl = {
+            id: "span24", quote: "Page two start text.\\nPage three middle text.\\nPage four",
+            comment: "", color: "yellow",
+            at: { start: "page=2&char=0", end: "page=4&char=9" },
+            pos: 0.2, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z",
+          };
+          const placements = await view.setHighlights([hl]);
+          // Ensure pages 2, 3, 4, 5 are cached while page 1 remains failed (null).
+          await new Promise(r => setTimeout(r, 150));
+
+          page1Mode = "defer";
+          const adjusted = [];
+          const session = view.adjust("span24", cap => adjusted.push(cap));
+          const startHandle = document.querySelector('[data-handle="start"]');
+          const sr = startHandle.getBoundingClientRect();
+          const sx = (sr.left + sr.right) / 2;
+          const sy = (sr.top + sr.bottom) / 2;
+
+          // Drop #1: start stays on page 2, triggering deferred load(1).
+          startHandle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 11, clientX: sx, clientY: sy }));
+          document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 11, clientX: sx, clientY: sy }));
+          const startedAfterDrop1 = deferredStarted;
+
+          // Drop #2: move start handle to page 3 (pages 2-5 already loaded, emits immediately).
+          const p3Rect = window.testing.textRects("Page three middle text.")[0];
+          const p3x = p3Rect.left + 4;
+          const p3y = (p3Rect.top + p3Rect.bottom) / 2;
+          startHandle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 12, clientX: sx, clientY: sy }));
+          document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, button: 0, pointerId: 12, clientX: p3x, clientY: p3y }));
+          document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 12, clientX: p3x, clientY: p3y }));
+          const countAfterDrop2 = adjusted.length;
+          const startAfterDrop2 = adjusted[0]?.at?.start ?? null;
+
+          // Resolve the stale page-1 load from drop #1.
+          if (resolvePage1) resolvePage1();
+          await new Promise(r => setTimeout(r, 100));
+          session.stop();
+          return {
+            placements, startedAfterDrop1, countAfterDrop2, startAfterDrop2,
+            finalCount: adjusted.length, finalStart: adjusted.at(-1)?.at?.start ?? null,
+          };
+        } finally {
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.placements).toEqual([{ id: "span24", state: "exact" }]);
+      expect(result.startedAfterDrop1).toBe(true);
+      expect(result.countAfterDrop2).toBe(1);
+      expect(result.startAfterDrop2).toMatch(/^page=3&/);
+      expect(result.finalCount).toBe(1);
+      expect(result.finalStart).toMatch(/^page=3&/);
+      clean();
+    });
+
+    it("never matches across a failed page in search (F14)", async () => {
+      book = await openPage(engine);
+      const bytes = makePdf([
+        { content: text("Alpha bridge", 72, 700, 14) },
+        { content: text("Hidden middle", 72, 700, 14) },
+        { content: text("gap omega. Alpha tail.", 72, 700, 14) },
+      ]);
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${Buffer.from(bytes).toString("base64")}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        proto.getPage = function (num, ...rest) {
+          if (num === 2) return Promise.reject(new Error("page 2 failed"));
+          return realGetPage.call(this, num, ...rest);
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, window.harness.appearance);
+          const across = [];
+          for await (const h of view.search("bridge gap", new AbortController().signal)) across.push(h);
+          const alpha = [];
+          for await (const h of view.search("Alpha", new AbortController().signal)) alpha.push(h);
+          return { across, alpha };
+        } finally {
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.across).toHaveLength(0);
+      expect(result.alpha).toHaveLength(2);
+      expect(result.alpha[0].at.start).toMatch(/^page=1&/);
+      expect(result.alpha[1].at.start).toMatch(/^page=3&/);
+      clean();
+    });
+
+    it("opens a cropped book with a sparse title page at the top of page 1 (F15)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const bytes = makePdf([
+        { content: text("Title", 110, 740, 14), size: [400, 800] },
+        { content: text("Second page text.", 72, 700, 14), size: [400, 800] },
+        { content: text("Third page text.", 72, 700, 14), size: [400, 800] },
+      ]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, crop: true });
+      }, Buffer.from(bytes).toString("base64"));
+
+      await expect.poll(async () => (await book.textRects("Title")).length).toBeGreaterThan(0);
+      const state = await book.page.evaluate(() => ({
+        scrollTop: document.querySelector(".ver-pdf")!.scrollTop,
+        place: window.harness.view!.place(),
+        rect: window.testing.textRects("Title")[0] ?? null,
+      }));
+      expect(state.scrollTop).toBeLessThan(10);
+      expect(state.place?.page).toEqual({ number: 1, total: 3 });
+      expect(state.rect).not.toBeNull();
+      expect(state.rect!.top).toBeGreaterThanOrEqual(0);
+      expect(state.rect!.bottom).toBeLessThanOrEqual(600);
+      clean();
+    });
+
+    it("navigates to the cropped page with goTo(number) when content starts below the original top (F16)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const bytes = makePdf([
+        { content: text("Page one.", 110, 700, 14), size: [400, 800] },
+        { content: text("Middle page two.", 110, 400, 14), size: [400, 800] },
+        { content: text("Page three.", 110, 120, 14), size: [400, 800] },
+      ]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, crop: true });
+      }, Buffer.from(bytes).toString("base64"));
+
+      // First jump before page 2 has been loaded/cropped.
+      await book.page.evaluate(() => window.harness.view!.goTo(1 / 3));
+      await expect.poll(async () => (await book.textRects("Middle page two.")).length).toBeGreaterThan(0);
+      const firstJump = await book.page.evaluate(() => ({
+        scrollTop: document.querySelector(".ver-pdf")!.scrollTop,
+        place: window.harness.view!.place(),
+        rect: window.testing.textRects("Middle page two.")[0] ?? null,
+      }));
+      expect(firstJump.scrollTop).toBeGreaterThan(0);
+      expect(firstJump.place?.page).toEqual({ number: 2, total: 3 });
+      expect(firstJump.rect!.top).toBeGreaterThanOrEqual(0);
+      expect(firstJump.rect!.bottom).toBeLessThanOrEqual(600);
+
+      // Jump back to page 1, then jump again with page 2 already cropped.
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      await expect.poll(() => book.page.evaluate(() => window.harness.view!.place()?.page?.number)).toBe(1);
+      await book.page.evaluate(() => window.harness.view!.goTo(1 / 3));
+      await expect.poll(() => book.page.evaluate(() => window.harness.view!.place()?.page?.number)).toBe(2);
+      const secondJump = await book.page.evaluate(() => ({
+        scrollTop: document.querySelector(".ver-pdf")!.scrollTop,
+        place: window.harness.view!.place(),
+        rect: window.testing.textRects("Middle page two.")[0] ?? null,
+      }));
+      expect(secondJump.scrollTop).toBeGreaterThan(0);
+      expect(secondJump.place?.page).toEqual({ number: 2, total: 3 });
+      expect(secondJump.rect).not.toBeNull();
+      expect(secondJump.rect!.top).toBeGreaterThanOrEqual(0);
+      expect(secondJump.rect!.bottom).toBeLessThanOrEqual(600);
+      clean();
+    });
+
+    it("does not cache a text-only crop after a probe failure and recovers illustrations (F18)", async () => {
+      const content = "0.2 0.2 0.2 rg 80 420 240 280 re f\n" + text("Caption.", 160, 100, 12);
+      const bytes = makePdf([{ content, size: [400, 800] }]);
+      const b64 = Buffer.from(bytes).toString("base64");
+
+      // Sub-check A: transient probe render failure should not cache a text-only crop; retry succeeds after draw.
+      book = await openPage(engine, { viewport: { width: 500, height: 900 } });
+      const transient = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let failFirstRender = true;
+        const wrapped = new WeakSet();
+        proto.getPage = async function (num, ...rest) {
+          const page = await realGetPage.call(this, num, ...rest);
+          if (!wrapped.has(page)) {
+            wrapped.add(page);
+            const realRender = page.render;
+            page.render = function (...args) {
+              if (failFirstRender) {
+                failFirstRender = false;
+                return { promise: Promise.reject(new Error("transient probe failure")), cancel() {} };
+              }
+              return realRender.apply(this, args);
+            };
+          }
+          return page;
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: true });
+          const deadline = performance.now() + 8000;
+          let ratio = 0;
+          while (performance.now() < deadline) {
+            const pageEl = document.querySelector('[data-page="1"] .ver-pdf-page');
+            const canvas = document.querySelector('[data-page="1"] canvas');
+            if (pageEl && canvas) {
+              const r = pageEl.getBoundingClientRect();
+              ratio = r.height / Math.max(1, r.width);
+              if (ratio > 2.15 && window.testing.textRects("Caption.").length > 0) break;
+            }
+            await new Promise(r => setTimeout(r, 40));
+          }
+          // Let cropped canvas finish drawing if rearrange just occurred.
+          await new Promise(r => setTimeout(r, 200));
+          const canvas = document.querySelector('[data-page="1"] canvas');
+          let hasDark = false;
+          if (canvas && canvas.width > 0 && canvas.height > 0) {
+            const ctx = canvas.getContext("2d");
+            const data = ctx.getImageData(0, 0, canvas.width, Math.floor(canvas.height * 0.6)).data;
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] < 120) { hasDark = true; break; }
+            }
+          }
+          const pageEl = document.querySelector('[data-page="1"] .ver-pdf-page');
+          const finalRect = pageEl.getBoundingClientRect();
+          return {
+            ratio: finalRect.height / Math.max(1, finalRect.width),
+            hasDark,
+            hasCaption: window.testing.textRects("Caption.").length > 0,
+            failedProbeRan: !failFirstRender,
+          };
+        } finally {
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+      expect(transient.failedProbeRan).toBe(true);
+      expect(transient.ratio).toBeGreaterThan(2.15);
+      expect(transient.hasDark).toBe(true);
+      expect(transient.hasCaption).toBe(true);
+      clean();
+
+      // Sub-check B: missing 2d context on tiny probe canvas leaves page uncropped with illustration visible.
+      book = await openPage(engine, { viewport: { width: 500, height: 900 } });
+      const noCtx = await book.page.evaluate<any>(`(async () => {
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const realGetContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+          if (type === "2d" && this.width > 0 && this.width <= 160) return null;
+          return realGetContext.call(this, type, ...args);
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: true });
+          const deadline = performance.now() + 8000;
+          while (performance.now() < deadline) {
+            if (document.querySelector('[data-page="1"] canvas') && window.testing.textRects("Caption.").length > 0) break;
+            await new Promise(r => setTimeout(r, 40));
+          }
+          const canvas = document.querySelector('[data-page="1"] canvas');
+          let hasDark = false;
+          if (canvas && canvas.width > 0 && canvas.height > 0) {
+            const ctx = realGetContext.call(canvas, "2d");
+            const data = ctx.getImageData(0, 0, canvas.width, Math.floor(canvas.height * 0.6)).data;
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] < 120) { hasDark = true; break; }
+            }
+          }
+          const pageEl = document.querySelector('[data-page="1"] .ver-pdf-page');
+          const r = pageEl.getBoundingClientRect();
+          return { ratio: r.height / Math.max(1, r.width), hasDark, hasCaption: window.testing.textRects("Caption.").length > 0 };
+        } finally {
+          HTMLCanvasElement.prototype.getContext = realGetContext;
+        }
+      })()`);
+      expect(noCtx.ratio).toBeCloseTo(2, 1);
+      expect(noCtx.hasDark).toBe(true);
+      expect(noCtx.hasCaption).toBe(true);
+      clean();
+    });
+
+    it("re-layouts mounted canvas, text layer, and highlights on aspect-preserving crop retry (F19)", async () => {
+      const bytes = makePdf([{ content: text("Top", 95, 740, 14), size: [400, 800] }]);
+      const b64 = Buffer.from(bytes).toString("base64");
+
+      // Measure uncropped width of "Top" first.
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        await window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, crop: false });
+      }, b64);
+      await expect.poll(async () => (await book.textRects("Top")).length).toBeGreaterThan(0);
+      const uncroppedWidth = await book.page.evaluate(() => {
+        const r = window.testing.textRects("Top")[0]!;
+        return r.right - r.left;
+      });
+      clean();
+
+      // Open with crop enabled and fail the first render so initial probeCrop fails, then onDrawn retries.
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let failFirst = true;
+        const wrapped = new WeakSet();
+        proto.getPage = async function (num, ...rest) {
+          const page = await realGetPage.call(this, num, ...rest);
+          if (!wrapped.has(page)) {
+            wrapped.add(page);
+            const realRender = page.render;
+            page.render = function (...args) {
+              if (failFirst) {
+                failFirst = false;
+                return { promise: Promise.reject(new Error("transient probe failure")), cancel() {} };
+              }
+              return realRender.apply(this, args);
+            };
+          }
+          return page;
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: true });
+          const deadline = performance.now() + 8000;
+          let croppedWidth = 0;
+          while (performance.now() < deadline) {
+            const rects = window.testing.textRects("Top");
+            if (rects.length && document.querySelector('[data-page="1"] canvas')) {
+              croppedWidth = rects[0].right - rects[0].left;
+              if (croppedWidth > ${uncroppedWidth} * 2) break;
+            }
+            await new Promise(r => setTimeout(r, 40));
+          }
+          const hl = {
+            id: "top-hl", quote: "Top", comment: "", color: "yellow",
+            at: { start: "page=1&char=0", end: "page=1&char=3" },
+            pos: 0, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z",
+          };
+          const placements = await view.setHighlights([hl]);
+          // Wait for cropped canvas redraw to settle.
+          await new Promise(r => setTimeout(r, 250));
+          const textRect = window.testing.textRects("Top")[0] ?? null;
+          const hlRect = window.testing.highlights()["top-hl"]?.[0] ?? null;
+          const canvas = document.querySelector('[data-page="1"] canvas');
+          let darkNearText = false;
+          if (canvas && textRect && canvas.width > 0 && canvas.height > 0) {
+            const cr = canvas.getBoundingClientRect();
+            const sx = canvas.width / cr.width;
+            const sy = canvas.height / cr.height;
+            const x = Math.max(0, Math.floor((textRect.left - cr.left) * sx) - 2);
+            const y = Math.max(0, Math.floor((textRect.top - cr.top) * sy) - 2);
+            const w = Math.min(canvas.width - x, Math.ceil((textRect.right - textRect.left) * sx) + 4);
+            const h = Math.min(canvas.height - y, Math.ceil((textRect.bottom - textRect.top) * sy) + 4);
+            if (w > 0 && h > 0) {
+              const data = canvas.getContext("2d").getImageData(x, y, w, h).data;
+              for (let i = 0; i < data.length; i += 4) {
+                if (data[i] < 160) { darkNearText = true; break; }
+              }
+            }
+          }
+          return { failedFirst: !failFirst, croppedWidth, placements, textRect, hlRect, darkNearText };
+        } finally {
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.failedFirst).toBe(true);
+      expect(result.croppedWidth).toBeGreaterThan(uncroppedWidth * 2);
+      expect(result.placements).toEqual([{ id: "top-hl", state: "exact" }]);
+      expect(result.textRect).not.toBeNull();
+      expect(result.hlRect).not.toBeNull();
+      expect(Math.abs(result.textRect.left - result.hlRect.left)).toBeLessThan(1.5);
+      expect(Math.abs(result.textRect.top - result.hlRect.top)).toBeLessThan(1.5);
+      expect(result.darkNearText).toBe(true);
+      clean();
+    });
+
+    it("clears stale uncropped canvas when crop replacement render fails and recovers on crop change (F20)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const bytes = makePdf([{ content: text("Cropped target.", 140, 400, 14), size: [400, 800] }]);
+      const b64 = Buffer.from(bytes).toString("base64");
+
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let failCroppedPainter = false;
+        const wrapped = new WeakSet();
+        proto.getPage = async function (num, ...rest) {
+          const page = await realGetPage.call(this, num, ...rest);
+          if (!wrapped.has(page)) {
+            wrapped.add(page);
+            const realRender = page.render;
+            page.render = function (...args) {
+              const cw = args[0]?.canvasContext?.canvas?.width ?? 0;
+              if (failCroppedPainter && cw > 160) {
+                return { promise: Promise.reject(new Error("crop render failed")), cancel() {} };
+              }
+              return realRender.apply(this, args);
+            };
+          }
+          return page;
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: false });
+          const deadline = performance.now() + 8000;
+          while (performance.now() < deadline) {
+            if (document.querySelector('[data-page="1"] canvas') && window.testing.textRects("Cropped target.").length > 0) break;
+            await new Promise(r => setTimeout(r, 30));
+          }
+          const hadInitialCanvas = !!document.querySelector('[data-page="1"] canvas');
+
+          // Switch crop on and fail the replacement Painter render (while probeCrop succeeds).
+          failCroppedPainter = true;
+          await view.setAppearance({ ...window.harness.appearance, crop: true });
+          const failDeadline = performance.now() + 5000;
+          while (performance.now() < failDeadline) {
+            if (document.querySelector('[data-page="1"] .ver-pdf-failed')) break;
+            await new Promise(r => setTimeout(r, 30));
+          }
+          await new Promise(r => setTimeout(r, 100));
+          const canvasAfterFail = document.querySelector('[data-page="1"] canvas');
+          const failedMsgShown = !!document.querySelector('[data-page="1"] .ver-pdf-failed');
+
+          // Toggle crop back off (same width) with rendering restored: recovers cleanly.
+          failCroppedPainter = false;
+          await view.setAppearance({ ...window.harness.appearance, crop: false });
+          const recoverDeadline = performance.now() + 5000;
+          while (performance.now() < recoverDeadline) {
+            if (document.querySelector('[data-page="1"] canvas') && !document.querySelector('[data-page="1"] .ver-pdf-failed')) break;
+            await new Promise(r => setTimeout(r, 30));
+          }
+          return {
+            hadInitialCanvas,
+            canvasRemovedOnFail: !canvasAfterFail,
+            failedMsgShown,
+            recoveredCanvas: !!document.querySelector('[data-page="1"] canvas'),
+            failedCleared: !document.querySelector('[data-page="1"] .ver-pdf-failed'),
+          };
+        } finally {
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result).toEqual({
+        hadInitialCanvas: true,
+        canvasRemovedOnFail: true,
+        failedMsgShown: true,
+        recoveredCanvas: true,
+        failedCleared: true,
+      });
+      clean();
+    });
+
+    it("keeps sparse title page visible when enabling crop through setAppearance (F21)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const bytes = makePdf([
+        { content: text("Title", 110, 740, 14), size: [400, 800] },
+        { content: text("Second page text.", 72, 700, 14), size: [400, 800] },
+      ]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, crop: false });
+      }, Buffer.from(bytes).toString("base64"));
+
+      await show(1);
+      await book.page.evaluate(() => window.harness.view!.setAppearance({ ...window.harness.appearance, crop: true }));
+      await expect.poll(async () => (await book.textRects("Title")).length).toBeGreaterThan(0);
+      const state = await book.page.evaluate(() => ({
+        scrollTop: document.querySelector(".ver-pdf")!.scrollTop,
+        place: window.harness.view!.place(),
+        rect: window.testing.textRects("Title")[0] ?? null,
+      }));
+      expect(state.scrollTop).toBeLessThan(10);
+      expect(state.place?.page).toEqual({ number: 1, total: 2 });
+      expect(state.rect).not.toBeNull();
+      expect(state.rect!.top).toBeGreaterThanOrEqual(0);
+      expect(state.rect!.bottom).toBeLessThanOrEqual(600);
+      clean();
+    });
+
+    it("places text adjust handles on logical endpoints for RTL and vertical text (F22)", async () => {
+      // RTL Hebrew passage: start handle on right, end handle on left.
+      expect(await openBytes(engine, makePdf([{ content: text("abcde fghij klmno", 72, 700, 14) }], { hebrew: true }))).toBe("");
+      await show(1);
+      const rtlText = await book.page.evaluate(() => document.querySelector(".ver-pdf-text")!.textContent!);
+      const rtlQuote = rtlText.slice(6, 11);
+      await book.show([highlight("rtl-hl", { quote: rtlQuote, at: { start: "page=1&char=6", end: "page=1&char=11" }, pos: 0.2 })]);
+      await expect.poll(async () => (await book.highlights())["rtl-hl"]?.length ?? 0).toBe(1);
+      const rtlInfo = await book.page.evaluate(() => {
+        const adjusted: any[] = [];
+        const session = window.harness.view!.adjust("rtl-hl", cap => adjusted.push(cap));
+        const hlBox = window.testing.highlights()["rtl-hl"]![0]!;
+        const sRect = document.querySelector('[data-handle="start"]')!.getBoundingClientRect();
+        const eRect = document.querySelector('[data-handle="end"]')!.getBoundingClientRect();
+        const startX = (sRect.left + sRect.right) / 2;
+        const startY = (sRect.top + sRect.bottom) / 2;
+        const endX = (eRect.left + eRect.right) / 2;
+        const endY = (eRect.top + eRect.bottom) / 2;
+        const endHandle = document.querySelector('[data-handle="end"]')!;
+        endHandle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 21, clientX: endX, clientY: endY }));
+        document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, button: 0, pointerId: 21, clientX: endX - 45, clientY: endY }));
+        document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 21, clientX: endX - 45, clientY: endY }));
+        session.stop();
+        return { hlBox, startX, startY, endX, endY, adjusted };
+      });
+      expect(rtlInfo.startX).toBeGreaterThan(rtlInfo.endX);
+      expect(Math.abs(rtlInfo.startX - rtlInfo.hlBox.right)).toBeLessThan(3);
+      expect(Math.abs(rtlInfo.endX - rtlInfo.hlBox.left)).toBeLessThan(3);
+      expect(rtlInfo.adjusted).toHaveLength(1);
+      expect(rtlInfo.adjusted[0].quote.length).toBeGreaterThan(rtlQuote.length);
+      clean();
+
+      // Vertical text on sample.pdf page 5: start handle on top, end handle on bottom.
+      book = await openBook(engine, PDF.file);
+      await show(PDF.sideways.page);
+      const vertText = await book.page.evaluate(page => document.querySelector(`[data-page="${page}"] .ver-pdf-text`)!.textContent!, PDF.sideways.page);
+      const vertQuote = "runs down";
+      const vertStart = vertText.indexOf(vertQuote);
+      expect(vertStart).toBeGreaterThanOrEqual(0);
+      await book.show([highlight("vert-hl", {
+        quote: vertQuote,
+        at: { start: `page=${PDF.sideways.page}&char=${vertStart}`, end: `page=${PDF.sideways.page}&char=${vertStart + vertQuote.length}` },
+        pos: 0.5,
+      })]);
+      await expect.poll(async () => (await book.highlights())["vert-hl"]?.length ?? 0).toBe(1);
+      const vertInfo = await book.page.evaluate(() => {
+        const adjusted: any[] = [];
+        const session = window.harness.view!.adjust("vert-hl", cap => adjusted.push(cap));
+        const hlBox = window.testing.highlights()["vert-hl"]![0]!;
+        const sRect = document.querySelector('[data-handle="start"]')!.getBoundingClientRect();
+        const eRect = document.querySelector('[data-handle="end"]')!.getBoundingClientRect();
+        const startX = (sRect.left + sRect.right) / 2;
+        const startY = (sRect.top + sRect.bottom) / 2;
+        const endX = (eRect.left + eRect.right) / 2;
+        const endY = (eRect.top + eRect.bottom) / 2;
+        const endHandle = document.querySelector('[data-handle="end"]')!;
+        endHandle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 22, clientX: endX, clientY: endY }));
+        document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, button: 0, pointerId: 22, clientX: endX, clientY: endY + 45 }));
+        document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 22, clientX: endX, clientY: endY + 45 }));
+        session.stop();
+        return { hlBox, startX, startY, endX, endY, adjusted };
+      });
+      const midX = (vertInfo.hlBox.left + vertInfo.hlBox.right) / 2;
+      expect(vertInfo.startY).toBeLessThan(vertInfo.endY);
+      expect(Math.abs(vertInfo.startX - midX)).toBeLessThan(3);
+      expect(Math.abs(vertInfo.endX - midX)).toBeLessThan(3);
+      expect(Math.abs(vertInfo.startY - vertInfo.hlBox.top)).toBeLessThan(3);
+      expect(Math.abs(vertInfo.endY - vertInfo.hlBox.bottom)).toBeLessThan(3);
+      expect(vertInfo.adjusted).toHaveLength(1);
+      expect(vertInfo.adjusted[0].quote.length).toBeGreaterThan(vertQuote.length);
+      clean();
+    });
+
+    it("bounds crop probe canvas pixels on 1:400 pages and serializes probes (F23)", async () => {
+      book = await openPage(engine, { viewport: { width: 500, height: 964 } });
+      const bytes = makePdf([
+        { content: text("First page.", 72, 250, 14), size: [600, 500] },
+        { content: text("Second short page.", 72, 100, 14), size: [600, 200] },
+        { content: text("Tall", 4, 14000, 10), size: [36, 14400] },
+      ]);
+      const b64 = Buffer.from(bytes).toString("base64");
+
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let measureProbes = false;
+        let active = 0;
+        let maxActive = 0;
+        let probeCount = 0;
+        let maxPixels = 0;
+        const probedPages = [];
+        const probeCanvases = [];
+        const wrapped = new WeakSet();
+        proto.getPage = async function (num, ...rest) {
+          const page = await realGetPage.call(this, num, ...rest);
+          if (!wrapped.has(page)) {
+            wrapped.add(page);
+            const realRender = page.render;
+            page.render = function (...args) {
+              const canvas = args[0]?.canvasContext?.canvas;
+              const isProbe = args[0]?.background === "#fff";
+              const task = realRender.apply(this, args);
+              if (measureProbes && isProbe && canvas) {
+                active++;
+                maxActive = Math.max(maxActive, active);
+                probeCount++;
+                probedPages.push({ num, w: canvas.width, h: canvas.height });
+                maxPixels = Math.max(maxPixels, canvas.width * canvas.height);
+                probeCanvases.push(canvas);
+                const delayed = new Promise(resolve => setTimeout(resolve, 25)).then(() => task.promise);
+                delayed.finally(() => { active--; });
+                return { promise: delayed, cancel: () => task.cancel?.() };
+              }
+              return task;
+            };
+          }
+          return page;
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: false });
+          const deadline = performance.now() + 8000;
+          while (performance.now() < deadline) {
+            if ([1, 2, 3].every(p => document.querySelector('[data-page="' + p + '"] canvas'))) break;
+            await new Promise(r => setTimeout(r, 40));
+          }
+          const mountedBefore = [1, 2, 3].filter(p => document.querySelector('[data-page="' + p + '"] canvas'));
+          measureProbes = true;
+          await view.setAppearance({ ...window.harness.appearance, crop: true });
+          const liveDetachedCanvases = probeCanvases.filter(c => c.width > 0 || c.height > 0).length;
+          return { mountedBefore, probedPages, probeCount, maxActive, maxPixels, liveDetachedCanvases };
+        } finally {
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.mountedBefore, JSON.stringify(result)).toEqual([1, 2, 3]);
+      expect(result.probeCount, JSON.stringify(result)).toBe(3);
+      expect(result.maxActive).toBe(1);
+      expect(result.maxPixels).toBeLessThanOrEqual(65_536);
+      expect(result.liveDetachedCanvases).toBe(0);
+      clean();
+    });
+
+    it("keeps zoomed horizontal position on page 1 when page 2 crop completes (F24)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const bytes = makePdf([
+        { content: text("Top", 120, 360, 14), size: [400, 400] },
+        { content: text("Second page center.", 140, 200, 14), size: [400, 400] },
+      ]);
+      const b64 = Buffer.from(bytes).toString("base64");
+
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let releasePage2 = () => {};
+        const page2Gate = new Promise(resolve => { releasePage2 = resolve; });
+        let page2ProbeStarted = false;
+        let page2ProbeDone = false;
+        const wrapped = new WeakSet();
+        proto.getPage = async function (num, ...rest) {
+          const page = await realGetPage.call(this, num, ...rest);
+          if (!wrapped.has(page)) {
+            wrapped.add(page);
+            const realRender = page.render;
+            page.render = function (...args) {
+              const isProbe = args[0]?.background === "#fff";
+              const task = realRender.apply(this, args);
+              if (num === 2 && isProbe) {
+                page2ProbeStarted = true;
+                const gated = page2Gate.then(() => task.promise).finally(() => { page2ProbeDone = true; });
+                return { promise: gated, cancel: () => task.cancel?.() };
+              }
+              return task;
+            };
+          }
+          return page;
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: true, zoom: 2 });
+          const areaHl = {
+            id: "p1-area", area: true, quote: "Area on page 1", comment: "", color: "yellow",
+            at: { start: "page=1&area=0.05,0.05", end: "page=1&area=0.15,0.15" },
+            pos: 0.05, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z",
+          };
+          await view.setHighlights([areaHl]);
+          await view.goTo(areaHl.at);
+          const waitStart = performance.now();
+          while (!page2ProbeStarted && performance.now() - waitStart < 5000) {
+            await new Promise(r => setTimeout(r, 20));
+          }
+          const scroller = document.querySelector(".ver-pdf");
+          const beforeScrollLeft = scroller.scrollLeft;
+          const beforeScrollTop = scroller.scrollTop;
+          const beforeBox = window.testing.highlights()["p1-area"]?.[0] ?? null;
+
+          releasePage2();
+          const doneStart = performance.now();
+          while (!page2ProbeDone && performance.now() - doneStart < 5000) {
+            await new Promise(r => setTimeout(r, 20));
+          }
+          await new Promise(r => setTimeout(r, 150));
+          const afterScrollLeft = scroller.scrollLeft;
+          const afterBox = window.testing.highlights()["p1-area"]?.[0] ?? null;
+          return { page2ProbeStarted, page2ProbeDone, beforeScrollTop, beforeScrollLeft, afterScrollLeft, beforeBox, afterBox };
+        } finally {
+          releasePage2();
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.page2ProbeStarted).toBe(true);
+      expect(result.page2ProbeDone).toBe(true);
+      expect(result.beforeScrollTop).toBeLessThanOrEqual(1);
+      expect(result.beforeScrollLeft).toBe(0);
+      expect(result.afterScrollLeft).toBe(0);
+      expect(result.beforeBox).not.toBeNull();
+      expect(result.afterBox).not.toBeNull();
+      expect(result.afterBox.left).toBeGreaterThanOrEqual(0);
+      expect(result.afterBox.right).toBeLessThanOrEqual(416);
+      clean();
+    });
+
+    it("keeps displayed coordinates consistent while setAppearance crop probes are in flight (F25)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 964 } });
+      const bytes = makePdf([
+        { content: text("Center", 150, 250, 14), size: [400, 500] },
+        { content: text("Center", 150, 250, 14), size: [400, 500] },
+      ]);
+      const b64 = Buffer.from(bytes).toString("base64");
+
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let releasePage2 = () => {};
+        const page2Gate = new Promise(resolve => { releasePage2 = resolve; });
+        let page1ProbeDone = false;
+        let page2ProbeStarted = false;
+        const wrapped = new WeakSet();
+        proto.getPage = async function (num, ...rest) {
+          const page = await realGetPage.call(this, num, ...rest);
+          if (!wrapped.has(page)) {
+            wrapped.add(page);
+            const realRender = page.render;
+            page.render = function (...args) {
+              const isProbe = args[0]?.background === "#fff";
+              const task = realRender.apply(this, args);
+              if (num === 1 && isProbe) {
+                const p = task.promise.then(res => { page1ProbeDone = true; return res; });
+                return { promise: p, cancel: () => task.cancel?.() };
+              }
+              if (num === 2 && isProbe) {
+                page2ProbeStarted = true;
+                const gated = page2Gate.then(() => task.promise);
+                return { promise: gated, cancel: () => task.cancel?.() };
+              }
+              return task;
+            };
+          }
+          return page;
+        };
+        const parseArea = (cap) => {
+          const [, sx, sy] = /^page=1&area=([\\d.]+),([\\d.]+)$/.exec(cap.at.start);
+          const [, ex, ey] = /^page=1&area=([\\d.]+),([\\d.]+)$/.exec(cap.at.end);
+          return { x1: Number(sx), y1: Number(sy), x2: Number(ex), y2: Number(ey) };
+        };
+        const dragOnPage1 = async (view, fx1, fy1, fx2, fy2) => {
+          const ac = new AbortController();
+          const picked = view.pickArea(ac.signal);
+          const overlay = document.querySelector(".ver-pdf-pick");
+          const rect = document.querySelector('[data-page="1"] .ver-pdf-page').getBoundingClientRect();
+          const x1 = rect.left + rect.width * fx1;
+          const y1 = rect.top + rect.height * fy1;
+          const x2 = rect.left + rect.width * fx2;
+          const y2 = rect.top + rect.height * fy2;
+          overlay.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 31, clientX: x1, clientY: y1 }));
+          overlay.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, button: 0, pointerId: 31, clientX: x2, clientY: y2 }));
+          overlay.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 31, clientX: x2, clientY: y2 }));
+          return parseArea(await picked);
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: false });
+          const readyDeadline = performance.now() + 8000;
+          while (performance.now() < readyDeadline) {
+            if ([1, 2].every(p => document.querySelector('[data-page="' + p + '"] canvas'))) break;
+            await new Promise(r => setTimeout(r, 30));
+          }
+          const pending = view.setAppearance({ ...window.harness.appearance, crop: true });
+          const probeDeadline = performance.now() + 5000;
+          while (!(page1ProbeDone && page2ProbeStarted) && performance.now() < probeDeadline) {
+            await new Promise(r => setTimeout(r, 20));
+          }
+          const duringArea = await dragOnPage1(view, 0.25, 0.25, 0.5, 0.5);
+          releasePage2();
+          await pending;
+          await new Promise(r => setTimeout(r, 50));
+          const afterArea = await dragOnPage1(view, 0.25, 0.25, 0.5, 0.5);
+          return { page1ProbeDone, page2ProbeStarted, duringArea, afterArea };
+        } finally {
+          releasePage2();
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.page1ProbeDone).toBe(true);
+      expect(result.page2ProbeStarted).toBe(true);
+      expect(result.duringArea.x1).toBeCloseTo(0.25, 2);
+      expect(result.duringArea.y1).toBeCloseTo(0.25, 2);
+      expect(result.duringArea.x2).toBeCloseTo(0.5, 2);
+      expect(result.duringArea.y2).toBeCloseTo(0.5, 2);
+      // After commit, page 1 is cropped onto the centered content so the same screen fractions map inside the crop.
+      expect(result.afterArea.x1).toBeGreaterThan(0.3);
+      expect(result.afterArea.y1).toBeGreaterThan(0.35);
+      clean();
+    });
+
+    it("emits a corrected onPlace after a delayed page mounts following goTo(number) (F26)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const lines = Array.from({ length: 10 }, (_, i) => text(`Line ${i + 1} on page two.`, 72, 720 - i * 65, 14)).join("");
+      const bytes = makePdf([
+        { content: text("First page.", 72, 700, 14), size: [612, 792] },
+        { content: lines, size: [612, 792] },
+      ]);
+      const b64 = Buffer.from(bytes).toString("base64");
+
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let releasePage2 = () => {};
+        const page2Gate = new Promise(resolve => { releasePage2 = resolve; });
+        let page2Requested = false;
+        proto.getPage = async function (num, ...rest) {
+          if (num === 2) {
+            page2Requested = true;
+            await page2Gate;
+          }
+          return realGetPage.call(this, num, ...rest);
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, window.harness.appearance);
+          const readyDeadline = performance.now() + 5000;
+          while (!document.querySelector('[data-page="1"] canvas') && performance.now() < readyDeadline) {
+            await new Promise(r => setTimeout(r, 20));
+          }
+          const places = [];
+          view.onPlace(p => places.push(p));
+          const goPromise = view.goTo(0.85);
+          // Wait for the provisional onPlace (150 ms settle timer) while page 2 is still blocked.
+          const provDeadline = performance.now() + 5000;
+          while (places.length < 1 && performance.now() < provDeadline) {
+            await new Promise(r => setTimeout(r, 20));
+          }
+          releasePage2();
+          await goPromise;
+          const settleDeadline = performance.now() + 5000;
+          while (performance.now() < settleDeadline) {
+            if (places.length >= 2 && document.querySelector('[data-page="2"] .ver-pdf-page')) break;
+            await new Promise(r => setTimeout(r, 30));
+          }
+          await new Promise(r => setTimeout(r, 50));
+          return { page2Requested, places, finalPlace: view.place() };
+        } finally {
+          releasePage2();
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result.places.length).toBeGreaterThanOrEqual(2);
+      expect(result.places[0].at).toBe("page=2&char=0");
+      expect(result.finalPlace.page.number).toBe(2);
+      const finalChar = Number(/^page=2&char=(\d+)$/.exec(result.finalPlace.at)![1]);
+      expect(finalChar).toBeGreaterThan(0);
+      expect(result.places.at(-1)).toEqual(result.finalPlace);
+      clean();
+    });
+
+    it("drags the start handle cleanly on narrow highlights when handle hit boxes overlap (F27)", async () => {
+      await openCustom(
+        [{ content: text("Alpha Hi Omega", 72, 700, 12), size: [612, 792] }],
+        undefined,
+        { viewport: { width: 390, height: 664 } },
+      );
+      await show(1);
+      await book.show([highlight("short-text", { quote: "Hi", at: { start: "page=1&char=6", end: "page=1&char=8" }, pos: 0.2 })]);
+      await expect.poll(async () => (await book.highlights())["short-text"]?.length ?? 0).toBe(1);
+
+      const textHandles = await book.page.evaluate(() => {
+        (window as any).adjustedText = [];
+        (window as any).textSession = window.harness.view!.adjust("short-text", cap => (window as any).adjustedText.push(cap));
+        const sr = document.querySelector('[data-handle="start"]')!.getBoundingClientRect();
+        const er = document.querySelector('[data-handle="end"]')!.getBoundingClientRect();
+        return {
+          start: { x: (sr.left + sr.right) / 2, y: (sr.top + sr.bottom) / 2 },
+          end: { x: (er.left + er.right) / 2, y: (er.top + er.bottom) / 2 },
+        };
+      });
+      // Confirm the end handle's 44px box overlaps the start pin center.
+      expect(textHandles.end.x - textHandles.start.x).toBeLessThan(22);
+
+      await book.drag(textHandles.start, { x: textHandles.start.x - 45, y: textHandles.start.y });
+      await expect.poll(() => book.page.evaluate(() => (window as any).adjustedText.length)).toBe(1);
+      const textCap = await book.page.evaluate(() => {
+        (window as any).textSession.stop();
+        return (window as any).adjustedText[0];
+      });
+      const startChar = Number(/^page=1&char=(\d+)$/.exec(textCap.at.start)![1]);
+      const endChar = Number(/^page=1&char=(\d+)$/.exec(textCap.at.end)![1]);
+      expect(startChar).toBeLessThan(6);
+      expect(endChar).toBe(8);
+
+      // Small area highlight whose corners are < 22px apart.
+      await book.show([highlight("short-area", {
+        area: true, quote: "Area on page 1",
+        at: { start: "page=1&area=0.40,0.40", end: "page=1&area=0.43,0.43" }, pos: 0.4,
+      })]);
+      await expect.poll(async () => (await book.highlights())["short-area"]?.length ?? 0).toBe(1);
+
+      const areaHandles = await book.page.evaluate(() => {
+        (window as any).adjustedArea = [];
+        (window as any).areaSession = window.harness.view!.adjust("short-area", cap => (window as any).adjustedArea.push(cap));
+        const sr = document.querySelector('[data-handle="start"]')!.getBoundingClientRect();
+        const er = document.querySelector('[data-handle="end"]')!.getBoundingClientRect();
+        return {
+          start: { x: (sr.left + sr.right) / 2, y: (sr.top + sr.bottom) / 2 },
+          end: { x: (er.left + er.right) / 2, y: (er.top + er.bottom) / 2 },
+        };
+      });
+      expect(Math.hypot(areaHandles.end.x - areaHandles.start.x, areaHandles.end.y - areaHandles.start.y)).toBeLessThan(22);
+
+      await book.drag(areaHandles.start, { x: areaHandles.start.x - 40, y: areaHandles.start.y - 40 });
+      await expect.poll(() => book.page.evaluate(() => (window as any).adjustedArea.length)).toBe(1);
+      const areaCap = await book.page.evaluate(() => {
+        (window as any).areaSession.stop();
+        return (window as any).adjustedArea[0];
+      });
+      const [, ax1, ay1] = /^page=1&area=([\d.]+),([\d.]+)$/.exec(areaCap.at.start)!.map(Number);
+      const [, ax2, ay2] = /^page=1&area=([\d.]+),([\d.]+)$/.exec(areaCap.at.end)!.map(Number);
+      expect(ax1).toBeLessThan(0.40);
+      expect(ay1).toBeLessThan(0.40);
+      expect(ax2).toBeCloseTo(0.43, 2);
+      expect(ay2).toBeCloseTo(0.43, 2);
+      clean();
+    });
+
+    it("removes stale uncropped canvas while cropped replacement render is pending (F28)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const bytes = makePdf([{ content: text("Center", 150, 400, 14), size: [400, 800] }]);
+      const b64 = Buffer.from(bytes).toString("base64");
+
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const probe = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const proto = Object.getPrototypeOf(probe);
+        const realGetPage = proto.getPage;
+        let holdPainter = false;
+        let releasePainter = () => {};
+        const painterGate = new Promise(resolve => { releasePainter = resolve; });
+        let painterHeld = false;
+        const wrapped = new WeakSet();
+        proto.getPage = async function (num, ...rest) {
+          const page = await realGetPage.call(this, num, ...rest);
+          if (!wrapped.has(page)) {
+            wrapped.add(page);
+            const realRender = page.render;
+            page.render = function (...args) {
+              const isProbe = args[0]?.background === "#fff";
+              if (holdPainter && !isProbe) {
+                painterHeld = true;
+                let cancelled = false;
+                let inner = null;
+                const p = painterGate.then(() => {
+                  if (cancelled) return;
+                  inner = realRender.apply(page, args);
+                  return inner.promise;
+                });
+                return { promise: p, cancel: () => { cancelled = true; inner?.cancel?.(); } };
+              }
+              return realRender.apply(this, args);
+            };
+          }
+          return page;
+        };
+        try {
+          const view = window.harness.create("pdf");
+          await view.open(raw.buffer, { ...window.harness.appearance, crop: false });
+          const deadline = performance.now() + 8000;
+          while (performance.now() < deadline) {
+            if (document.querySelector('[data-page="1"] canvas') && window.testing.textRects("Center").length > 0) break;
+            await new Promise(r => setTimeout(r, 30));
+          }
+          const oldCanvas = document.querySelector('[data-page="1"] canvas');
+          const hadInitialCanvas = !!oldCanvas && oldCanvas.width > 0;
+
+          holdPainter = true;
+          await view.setAppearance({ ...window.harness.appearance, crop: true });
+          const canvasDuringHold = document.querySelector('[data-page="1"] canvas');
+          const oldCanvasSize = { w: oldCanvas.width, h: oldCanvas.height, connected: oldCanvas.isConnected };
+
+          holdPainter = false;
+          releasePainter();
+          const redrawDeadline = performance.now() + 5000;
+          while (performance.now() < redrawDeadline) {
+            const c = document.querySelector('[data-page="1"] canvas');
+            if (c && c !== oldCanvas && c.width > 0) break;
+            await new Promise(r => setTimeout(r, 30));
+          }
+          const newCanvas = document.querySelector('[data-page="1"] canvas');
+          const tr = window.testing.textRects("Center")[0] ?? null;
+          let darkNearText = false;
+          if (newCanvas && tr && newCanvas.width > 0 && newCanvas.height > 0) {
+            const cr = newCanvas.getBoundingClientRect();
+            const sx = newCanvas.width / cr.width;
+            const sy = newCanvas.height / cr.height;
+            const x = Math.max(0, Math.floor((tr.left - cr.left) * sx) - 2);
+            const y = Math.max(0, Math.floor((tr.top - cr.top) * sy) - 2);
+            const w = Math.min(newCanvas.width - x, Math.ceil((tr.right - tr.left) * sx) + 4);
+            const h = Math.min(newCanvas.height - y, Math.ceil((tr.bottom - tr.top) * sy) + 4);
+            if (w > 0 && h > 0) {
+              const data = newCanvas.getContext("2d").getImageData(x, y, w, h).data;
+              for (let i = 0; i < data.length; i += 4) {
+                if (data[i] < 160) { darkNearText = true; break; }
+              }
+            }
+          }
+          return {
+            hadInitialCanvas,
+            painterHeld,
+            canvasRemovedDuringHold: !canvasDuringHold,
+            oldCanvasSize,
+            newCanvasMounted: !!newCanvas && newCanvas !== oldCanvas && newCanvas.width > 0,
+            darkNearText,
+          };
+        } finally {
+          releasePainter();
+          proto.getPage = realGetPage;
+          await probe.destroy();
+        }
+      })()`);
+
+      expect(result).toEqual({
+        hadInitialCanvas: true,
+        painterHeld: true,
+        canvasRemovedDuringHold: true,
+        oldCanvasSize: { w: 0, h: 0, connected: false },
+        newCanvasMounted: true,
+        darkNearText: true,
+      });
+      clean();
+    });
+
+    it("emits onScroll and settled onPlace when pinch zoom changes reading position (F29)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 }, hasTouch: true });
+      const lines = Array.from({ length: 14 }, (_, i) => text(`Line ${i + 1} pinch reading progress check.`, 60, 740 - i * 50, 14)).join("");
+      const bytes = makePdf([{ content: lines, size: [400, 800] }]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, window.harness.appearance);
+      }, Buffer.from(bytes).toString("base64"));
+      await show(1);
+
+      const before = await book.page.evaluate(() => {
+        const log: any[] = [];
+        (window as any).pinchLog = log;
+        (window as any).pinchZooms = [];
+        window.harness.view!.onScroll(() => log.push({ type: "scroll" }));
+        window.harness.view!.onPlace(place => log.push({ type: "place", place }));
+        window.harness.view!.onZoom!(z => (window as any).pinchZooms.push(z));
+        return {
+          place: window.harness.view!.place(),
+          scrollTop: document.querySelector(".ver-pdf")!.scrollTop,
+          scrollLeft: document.querySelector(".ver-pdf")!.scrollLeft,
+        };
+      });
+      expect(before.scrollTop).toBe(0);
+      expect(before.scrollLeft).toBe(0);
+
+      await book.pinch({ x: 300, y: 450 }, 60, 120);
+      await expect.poll(() => book.page.evaluate(() => (window as any).pinchZooms.length)).toBeGreaterThan(0);
+      await expect.poll(() => book.page.evaluate(() => {
+        const log = (window as any).pinchLog as { type: string }[];
+        const lastScroll = log.map(e => e.type).lastIndexOf("scroll");
+        return lastScroll >= 0 && log.slice(lastScroll + 1).some(e => e.type === "place");
+      })).toBe(true);
+
+      const after = await book.page.evaluate(() => {
+        const log = (window as any).pinchLog;
+        const firstScroll = log.findIndex((e: any) => e.type === "scroll");
+        const lastPlaceIdx = log.map((e: any) => e.type).lastIndexOf("place");
+        const s = document.querySelector(".ver-pdf")!;
+        return {
+          types: log.map((e: any) => e.type),
+          firstScroll,
+          lastPlaceIdx,
+          scrollCount: log.filter((e: any) => e.type === "scroll").length,
+          lastPlace: log[lastPlaceIdx]?.place ?? null,
+          currentPlace: window.harness.view!.place(),
+          scrollTop: s.scrollTop,
+          scrollLeft: s.scrollLeft,
+        };
+      });
+
+      expect(after.scrollTop).toBeGreaterThan(0);
+      expect(after.scrollLeft).toBeGreaterThan(0);
+      expect(after.scrollCount).toBeGreaterThanOrEqual(1);
+      expect(after.firstScroll).toBeGreaterThanOrEqual(0);
+      expect(after.firstScroll).toBeLessThan(after.lastPlaceIdx);
+      expect(after.lastPlace.pos).toBeGreaterThan(before.place!.pos);
+      expect(after.lastPlace).toEqual(after.currentPlace);
+      clean();
+    });
+
+    it("saves and restores a reading place mid-line on a rotated page (F30)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const longLine = "RotatedAlpha ".repeat(8).trim();
+      const bytes = makePdf([{ content: text(longLine, 50, 200, 14), size: [800, 400], rotate: 90 }]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, zoom: 2 });
+      }, Buffer.from(bytes).toString("base64"));
+      await show(1);
+
+      const saved = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        s.scrollTop = Math.max(0, s.scrollHeight * 0.45);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return { scrollTop: s.scrollTop, place: window.harness.view!.place() };
+      });
+      expect(saved.scrollTop).toBeGreaterThan(200);
+      expect(saved.place?.page).toEqual({ number: 1, total: 1 });
+      const savedChar = Number(/^page=1&char=(\d+)$/.exec(saved.place!.at)![1]);
+      expect(savedChar).toBeGreaterThan(0);
+      expect(saved.place!.pos).toBeGreaterThan(0.2);
+
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      await expect.poll(() => book.page.evaluate(() => document.querySelector(".ver-pdf")!.scrollTop)).toBeLessThan(10);
+
+      await book.page.evaluate(at => window.harness.view!.goTo(at), saved.place!.at);
+      await expect.poll(() => book.page.evaluate(() => document.querySelector(".ver-pdf")!.scrollTop)).toBeGreaterThan(150);
+      const restored = await book.page.evaluate(() => ({
+        scrollTop: document.querySelector(".ver-pdf")!.scrollTop,
+        place: window.harness.view!.place(),
+      }));
+      expect(restored.place?.page).toEqual({ number: 1, total: 1 });
+      expect(Math.abs(restored.scrollTop - saved.scrollTop)).toBeLessThan(200);
+      clean();
+    });
+
+    it("preserves reading position on zoomed scanned (textless) pages and pointAt (F31)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 464 } });
+      const bytes = makePdf([{ content: scan(400, 400), size: [400, 400] }]);
+      const b64 = Buffer.from(bytes).toString("base64");
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, zoom: 4 });
+      }, b64);
+      await expect.poll(() => book.page.evaluate(() => !!document.querySelector('[data-page="1"] canvas'))).toBe(true);
+
+      const saved = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        s.scrollTop = 408;
+        s.scrollLeft = 900;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return { scrollTop: s.scrollTop, scrollLeft: s.scrollLeft, place: window.harness.view!.place() };
+      });
+      expect(saved.scrollTop).toBeGreaterThan(300);
+      expect(saved.scrollLeft).toBeGreaterThan(700);
+      expect(saved.place?.at).toMatch(/^page=1&area=/);
+      expect(saved.place?.pos).toBeGreaterThan(0.2);
+
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      await expect.poll(() => book.page.evaluate(() => document.querySelector(".ver-pdf")!.scrollTop)).toBeLessThan(10);
+
+      await book.page.evaluate(at => window.harness.view!.goTo(at), saved.place!.at);
+      await expect.poll(() => book.page.evaluate(() => document.querySelector(".ver-pdf")!.scrollTop)).toBeGreaterThan(150);
+      const restored = await book.page.evaluate(() => {
+        const s = document.querySelector(".ver-pdf")!;
+        return { scrollTop: s.scrollTop, scrollLeft: s.scrollLeft };
+      });
+      expect(restored.scrollTop).toBeGreaterThan(150);
+      expect(Math.abs(restored.scrollLeft - saved.scrollLeft)).toBeLessThan(5);
+
+      const filePoint = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        const file = await window.harness.openFile("pdf", raw.buffer);
+        try { return await file.pointAt(0.5); } finally { file.destroy(); }
+      }, b64);
+      expect(filePoint).toBe("page=1&area=0.5,0.5");
+      clean();
+    });
+
+    it("lands partial XYZ links on the right viewport axes of a rotated page (F32)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 664 } });
+      const bytes = makePdf([
+        {
+          content: text("Link Y only", 80, 690, 14) + text("Link X only", 80, 590, 14),
+          size: [600, 800],
+          links: [
+            { rect: [72, 680, 260, 720], dest: { page: 2, x: null, y: 100 } },
+            { rect: [72, 580, 260, 620], dest: { page: 2, x: 420, y: null } },
+          ],
+        },
+        {
+          content: text("Rotated target page.", 100, 100, 14),
+          size: [600, 800],
+          rotate: 90,
+        },
+      ]);
+      const b64 = Buffer.from(bytes).toString("base64");
+      const result = await book.page.evaluate<any>(`(async () => {
+        const pdfjs = await import("/lib/pdfjs/build/pdf.mjs");
+        const raw = Uint8Array.from(atob("${b64}"), c => c.charCodeAt(0));
+        const doc = await pdfjs.getDocument({ data: raw.slice() }).promise;
+        const p2 = await doc.getPage(2);
+        const vp = p2.getViewport({ scale: 1 });
+        const ptY = vp.convertToViewportPoint(0, 100);
+        const ptX = vp.convertToViewportPoint(420, 0);
+        const fxA = ptY[0] / vp.width;
+        const fyB = ptX[1] / vp.height;
+        await doc.destroy();
+
+        const view = window.harness.create("pdf");
+        await view.open(raw.buffer, { ...window.harness.appearance, zoom: 4 });
+        const jumps = [];
+        view.onJump(from => jumps.push(from));
+
+        const waitFor = async (fn, ms = 5000) => {
+          const end = performance.now() + ms;
+          while (performance.now() < end) {
+            if (fn()) return true;
+            await new Promise(r => setTimeout(r, 25));
+          }
+          return false;
+        };
+
+        const clickText = (label) => {
+          const r = window.testing.textRects(label)[0];
+          const x = (r.left + r.right) / 2;
+          const y = (r.top + r.bottom) / 2;
+          const target = document.elementFromPoint(x, y) || document.querySelector(".ver-pdf");
+          target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 41, clientX: x, clientY: y }));
+          target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 41, clientX: x, clientY: y }));
+        };
+
+        await waitFor(() => !!document.querySelector('[data-page="1"] canvas') && window.testing.textRects("Link Y only").length > 0);
+        // Let annotations finish loading.
+        await new Promise(r => setTimeout(r, 100));
+
+        // Link A: PDF Y=100 only -> viewport X on Rotate 90.
+        clickText("Link Y only");
+        await waitFor(() => jumps.length >= 1 && !!document.querySelector('[data-page="2"] .ver-pdf-page'));
+        await new Promise(r => setTimeout(r, 100));
+        const rA = document.querySelector('[data-page="2"] .ver-pdf-page').getBoundingClientRect();
+        const targetScreenXA = rA.left + fxA * rA.width;
+
+        // Return to page 1 and tap Link B: PDF X=420 only -> viewport Y on Rotate 90.
+        await view.goTo(0);
+        await waitFor(() => window.testing.textRects("Link X only").length > 0);
+        await new Promise(r => setTimeout(r, 50));
+        const linkBRect = window.testing.textRects("Link X only")[0];
+        if (linkBRect.left < 0 || linkBRect.right > 416) {
+          document.querySelector(".ver-pdf").scrollLeft += linkBRect.left - 80;
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }
+        clickText("Link X only");
+        await waitFor(() => jumps.length >= 2 && !!document.querySelector('[data-page="2"] .ver-pdf-page'));
+        await new Promise(r => setTimeout(r, 100));
+        const rB = document.querySelector('[data-page="2"] .ver-pdf-page').getBoundingClientRect();
+        const targetScreenYB = rB.top + fyB * rB.height;
+
+        return { fxA, fyB, targetScreenXA, targetScreenYB, jumps: jumps.length, page2Width: rA.width, page2Height: rB.height };
+      })()`);
+
+      expect(result.jumps).toBe(2);
+      expect(result.targetScreenXA).toBeGreaterThanOrEqual(0);
+      expect(result.targetScreenXA).toBeLessThanOrEqual(416);
+      expect(result.targetScreenYB).toBeGreaterThanOrEqual(0);
+      expect(result.targetScreenYB).toBeLessThanOrEqual(600 / 3);
+      clean();
+    });
+
+    it("keeps scanned page scrollTop stable on repeated goTo(place().at) and reports pos 1 at end (F33)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 464 } });
+      const bytes = makePdf([{ content: scan(400, 400), size: [400, 400] }]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, zoom: 4 });
+      }, Buffer.from(bytes).toString("base64"));
+      await expect.poll(() => book.page.evaluate(() => !!document.querySelector('[data-page="1"] canvas'))).toBe(true);
+
+      const history = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        s.scrollTop = 408;
+        s.scrollLeft = 900;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const steps: { scrollTop: number; scrollLeft: number; at: string; pos: number }[] = [];
+        for (let i = 0; i < 4; i++) {
+          const p = window.harness.view!.place()!;
+          await window.harness.view!.goTo(p.at);
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          steps.push({ scrollTop: s.scrollTop, scrollLeft: s.scrollLeft, at: p.at, pos: p.pos });
+        }
+        return steps;
+      });
+      for (const step of history) {
+        expect(Math.abs(step.scrollTop - 408)).toBeLessThanOrEqual(1);
+        expect(Math.abs(step.scrollLeft - 900)).toBeLessThanOrEqual(1);
+      }
+
+      const endCheck = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        await window.harness.view!.goTo(1);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const endPlace = window.harness.view!.place()!;
+        const beforeTop = s.scrollTop;
+        await window.harness.view!.goTo(endPlace.at);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const afterPlace = window.harness.view!.place()!;
+        return { endPlace, beforeTop, afterTop: s.scrollTop, afterPlace };
+      });
+      expect(endCheck.endPlace).toMatchObject({ pos: 1, page: { number: 1, total: 1 } });
+      expect(Math.abs(endCheck.afterTop - endCheck.beforeTop)).toBeLessThanOrEqual(1);
+      expect(endCheck.afterPlace.pos).toBe(1);
+      clean();
+    });
+
+    it("keeps cropped scanned page scroll position and crop height stable on repeated goTo(place().at) (F33)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 464 } });
+      const bytes = makePdf([{ content: "0.2 g 100 100 412 592 re f", size: [612, 792] }]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, zoom: 3, crop: true });
+      }, Buffer.from(bytes).toString("base64"));
+      await expect.poll(() => book.page.evaluate(() => !!document.querySelector('[data-page="1"] canvas'))).toBe(true);
+
+      const topCheck = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        const pageEl = document.querySelector('[data-page="1"] .ver-pdf-page')!;
+        s.scrollTop = 0;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const initialHeight = pageEl.getBoundingClientRect().height;
+        const steps: { scrollTop: number; height: number; at: string }[] = [];
+        for (let i = 0; i < 2; i++) {
+          const p = window.harness.view!.place()!;
+          await window.harness.view!.goTo(p.at);
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          steps.push({ scrollTop: s.scrollTop, height: pageEl.getBoundingClientRect().height, at: p.at });
+        }
+        return { initialHeight, steps };
+      });
+      for (const step of topCheck.steps) {
+        expect(step.scrollTop).toBeLessThanOrEqual(1);
+        expect(Math.abs(step.height - topCheck.initialHeight)).toBeLessThanOrEqual(1);
+      }
+
+      const midCheck = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        const pageEl = document.querySelector('[data-page="1"] .ver-pdf-page')!;
+        s.scrollTop = 200;
+        s.scrollLeft = 400;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const steps: { scrollTop: number; scrollLeft: number; height: number; at: string }[] = [];
+        for (let i = 0; i < 3; i++) {
+          const p = window.harness.view!.place()!;
+          await window.harness.view!.goTo(p.at);
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          steps.push({
+            scrollTop: s.scrollTop,
+            scrollLeft: s.scrollLeft,
+            height: pageEl.getBoundingClientRect().height,
+            at: p.at,
+          });
+        }
+        return steps;
+      });
+      for (const step of midCheck) {
+        expect(Math.abs(step.scrollTop - 200)).toBeLessThanOrEqual(2);
+        expect(Math.abs(step.scrollLeft - 400)).toBeLessThanOrEqual(2);
+        expect(Math.abs(step.height - topCheck.initialHeight)).toBeLessThanOrEqual(1);
+      }
+      clean();
+    });
+
+    it("reports final page and pos 1 after goTo(1) on a short textless final page (F33)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 1000 } });
+      const bytes = makePdf([
+        { content: scan(400, 400), size: [400, 400] },
+        { content: scan(400, 400), size: [400, 400] },
+      ]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, zoom: 0.5 });
+      }, Buffer.from(bytes).toString("base64"));
+      await expect.poll(() => book.page.evaluate(() =>
+        !!document.querySelector('[data-page="1"] canvas') && !!document.querySelector('[data-page="2"] canvas'),
+      )).toBe(true);
+
+      const res = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        await window.harness.view!.goTo(1);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const endPlace = window.harness.view!.place()!;
+        await window.harness.view!.goTo(endPlace.at);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const firstTop = s.scrollTop;
+        const firstPlace = window.harness.view!.place()!;
+        await window.harness.view!.goTo(endPlace.at);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const secondTop = s.scrollTop;
+        const secondPlace = window.harness.view!.place()!;
+        return { endPlace, firstTop, firstPlace, secondTop, secondPlace };
+      });
+      expect(res.endPlace.at).toMatch(/^page=2&area=/);
+      expect(res.endPlace).toMatchObject({ page: { number: 2, total: 2 }, pos: 1 });
+      expect(res.firstPlace).toMatchObject({ page: { number: 2, total: 2 }, pos: 1 });
+      expect(res.secondPlace).toMatchObject({ page: { number: 2, total: 2 }, pos: 1 });
+      expect(Math.abs(res.secondTop - res.firstTop)).toBeLessThanOrEqual(1);
+      clean();
+    });
+
+    it("reports final page and pos 1 after goTo(1) on textless documents shorter than the viewport (F33)", async () => {
+      const checkShortDoc = async (pages: { content: string; size: [number, number] }[]) => {
+        book = await openPage(engine, { viewport: { width: 416, height: 1064 } }); // 416×1000 book area above the 64px harness bar
+        const bytes = makePdf(pages);
+        book.info = await book.page.evaluate(async data => {
+          const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+          return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, zoom: 0.5 });
+        }, Buffer.from(bytes).toString("base64"));
+        await expect.poll(() => book.page.evaluate(n =>
+          document.querySelectorAll(".ver-pdf-page canvas").length >= n, pages.length,
+        )).toBe(true);
+
+        const res = await book.page.evaluate(async () => {
+          const s = document.querySelector(".ver-pdf")!;
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const initial = {
+            clientHeight: s.clientHeight,
+            scrollHeight: s.scrollHeight,
+            scrollTop: s.scrollTop,
+            place: window.harness.view!.place()!,
+          };
+          await window.harness.view!.goTo(1);
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const afterEnd = { scrollTop: s.scrollTop, place: window.harness.view!.place()! };
+          await window.harness.view!.goTo(afterEnd.place.at);
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const afterRestore = { scrollTop: s.scrollTop, place: window.harness.view!.place()! };
+          await window.harness.view!.goTo(0);
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const afterStart = { scrollTop: s.scrollTop, place: window.harness.view!.place()! };
+          return { initial, afterEnd, afterRestore, afterStart };
+        });
+
+        const total = pages.length;
+        expect(res.initial.clientHeight).toBe(1000);
+        expect(res.initial.scrollHeight - res.initial.clientHeight).toBe(0);
+        expect(res.initial.place.at).toMatch(/^page=1&area=/);
+        expect(res.initial.place).toMatchObject({ page: { number: 1, total }, pos: 0 });
+        expect(res.afterEnd.scrollTop).toBe(0);
+        expect(res.afterEnd.place.at).toMatch(new RegExp(`^page=${total}&area=`));
+        expect(res.afterEnd.place).toMatchObject({ page: { number: total, total }, pos: 1 });
+        expect(res.afterRestore.place).toMatchObject({ page: { number: total, total }, pos: 1 });
+        expect(res.afterStart.place).toMatchObject({ page: { number: 1, total }, pos: 0 });
+        clean();
+      };
+
+      await checkShortDoc([
+        { content: scan(400, 218), size: [400, 218] },
+        { content: scan(400, 218), size: [400, 218] },
+      ]);
+      await checkShortDoc([
+        { content: scan(400, 400), size: [400, 400] },
+      ]);
+    });
+
+    it("saves visible viewport instead of off-screen footer text on image-heavy pages (F34)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 464 } });
+      const bytes = makePdf([{ content: text("1", 200, 20, 12), size: [400, 400] }]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, zoom: 4 });
+      }, Buffer.from(bytes).toString("base64"));
+      await expect.poll(() => book.page.evaluate(() => !!document.querySelector('[data-page="1"] .ver-pdf-text'))).toBe(true);
+
+      const saved = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        s.scrollTop = 408;
+        s.scrollLeft = 900;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return { scrollTop: s.scrollTop, scrollLeft: s.scrollLeft, place: window.harness.view!.place() };
+      });
+      expect(saved.place?.at).toMatch(/^page=1&area=/);
+      expect(saved.place?.pos).toBeGreaterThan(0.15);
+      expect(saved.place?.pos).toBeLessThan(0.4);
+
+      await book.page.evaluate(() => window.harness.view!.goTo(0));
+      await expect.poll(() => book.page.evaluate(() => document.querySelector(".ver-pdf")!.scrollTop)).toBeLessThan(10);
+
+      await book.page.evaluate(at => window.harness.view!.goTo(at), saved.place!.at);
+      await expect.poll(() => book.page.evaluate(() => document.querySelector(".ver-pdf")!.scrollTop)).toBeGreaterThan(300);
+      const restored = await book.page.evaluate(() => {
+        const s = document.querySelector(".ver-pdf")!;
+        return { scrollTop: s.scrollTop, scrollLeft: s.scrollLeft };
+      });
+      expect(Math.abs(restored.scrollTop - saved.scrollTop)).toBeLessThanOrEqual(2);
+      expect(Math.abs(restored.scrollLeft - saved.scrollLeft)).toBeLessThanOrEqual(2);
+      clean();
+    });
+
+    it("preserves visible viewport instead of jumping to off-screen text at end of page (F34)", async () => {
+      book = await openPage(engine, { viewport: { width: 416, height: 528 } }); // 416×464 book area above the 64px harness bar
+      const bytes = makePdf([{ content: text("1", 200, 350, 12), size: [400, 400] }]);
+      book.info = await book.page.evaluate(async data => {
+        const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return window.harness.create("pdf").open(raw.buffer, { ...window.harness.appearance, zoom: 4 });
+      }, Buffer.from(bytes).toString("base64"));
+      await expect.poll(() => book.page.evaluate(() => !!document.querySelector('[data-page="1"] .ver-pdf-text'))).toBe(true);
+
+      const res = await book.page.evaluate(async () => {
+        const s = document.querySelector(".ver-pdf")!;
+        s.scrollTop = 1492;
+        s.scrollLeft = 900;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const saved = window.harness.view!.place()!;
+        await window.harness.view!.goTo(saved.at);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return {
+          saved,
+          scrollTop: s.scrollTop,
+          scrollLeft: s.scrollLeft,
+          after: window.harness.view!.place()!,
+        };
+      });
+      expect(res.saved.at).toMatch(/^page=1&area=/);
+      expect(res.saved).toMatchObject({ pos: 1, page: { number: 1, total: 1 } });
+      expect(Math.abs(res.scrollTop - 1492)).toBeLessThanOrEqual(2);
+      expect(Math.abs(res.scrollLeft - 900)).toBeLessThanOrEqual(2);
+      expect(res.after.pos).toBe(1);
+      clean();
+    });
+  });
 });
 
-it("a pinch doesn't break the layout (Chromium, emulated)", async () => {
+it("a pinch zooms the PDF without zooming the viewport (Chromium, emulated)", async () => {
   book = await openBook("chromium", PDF.file, { ...PHONE, hasTouch: true, isMobile: true });
   await book.page.evaluate(() => {
     document.head.insertAdjacentHTML("beforeend", '<meta name="viewport" content="width=device-width, initial-scale=1">');
+    (window as any).zooms = [];
+    window.harness.view!.onZoom!(zoom => (window as any).zooms.push(zoom));
   });
   await book.locate(REPEATED);
   const layout = () => book.page.evaluate(() => ({
@@ -1073,9 +3584,10 @@ it("a pinch doesn't break the layout (Chromium, emulated)", async () => {
   const before = await layout();
   const cdp = await book.page.context().newCDPSession(book.page);
   await cdp.send("Input.synthesizePinchGesture", { x: 190, y: 300, scaleFactor: 2, gestureSourceType: "touch" });
+  await expect.poll(async () => (await layout()).box.width).toBeGreaterThan(before.box.width * 1.1);
   const after = await layout();
   expect(after.scale).toBe(before.scale);
-  expect(after.box.width).toBe(before.box.width);
+  expect(await book.page.evaluate(() => (window as any).zooms.length)).toBeGreaterThan(0);
   clean();
 });
 

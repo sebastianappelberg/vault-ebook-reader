@@ -5,13 +5,22 @@
   overflow-y: scroll;
   overflow-anchor: none; /* we keep the place ourselves, as WebKit doesn't */
   overscroll-behavior: contain;
-  touch-action: pan-x pan-y; /* no pinch: the shell has buttons for the size */
+  touch-action: pan-x pan-y; /* pinch is handled by the view so the page layout never zooms */
   background: var(--background-secondary, #e4e4e4);
+}
+
+.ver-pdf[data-theme="sepia"] {
+  background: color-mix(in srgb, var(--ver-pdf-page-bg, #f4ecd8) 88%, #000);
+}
+
+.ver-pdf[data-theme="console"] {
+  background: #050705;
 }
 
 .ver-pdf-pages {
   position: relative;
   min-width: 100%;
+  transform-origin: 0 0;
 }
 
 /* A page and the space around it, so that every point belongs to a page. */
@@ -26,9 +35,56 @@
 .ver-pdf-page {
   position: absolute;
   isolation: isolate;
-  background: #fff; /* also in dark mode */
+  background: #fff;
   color-scheme: only light;
   box-shadow: 0 0 3px rgb(0 0 0 / 35%);
+}
+
+.ver-pdf[data-theme="sepia"]:not(.is-original-colors) .ver-pdf-page {
+  background: var(--ver-pdf-page-bg, #f4ecd8);
+}
+
+.ver-pdf[data-theme="sepia"]:not(.is-original-colors) .ver-pdf-page canvas {
+  filter: sepia(0.32) brightness(0.97);
+}
+
+.ver-pdf[data-theme="console"]:not(.is-original-colors) .ver-pdf-page {
+  background: var(--ver-pdf-page-bg, #0c0f0c);
+  color-scheme: only dark;
+}
+
+.ver-pdf[data-theme="console"]:not(.is-original-colors) .ver-pdf-page canvas {
+  filter: invert(0.92) hue-rotate(180deg) sepia(0.25) hue-rotate(70deg) saturate(1.2) brightness(0.86);
+}
+
+.ver-pdf[data-theme="console"]:not(.is-original-colors) .ver-highlights {
+  mix-blend-mode: normal !important;
+}
+
+.theme-dark .ver-pdf[data-theme="obsidian"]:not(.is-original-colors) .ver-pdf-page {
+  background: var(--background-primary, #1e1e1e);
+  color-scheme: only dark;
+}
+
+.theme-dark .ver-pdf[data-theme="obsidian"]:not(.is-original-colors) .ver-pdf-page canvas {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+
+.theme-dark .ver-pdf[data-theme="obsidian"]:not(.is-original-colors) .ver-highlights {
+  mix-blend-mode: normal !important;
+}
+
+.ver-pdf.is-original-colors .ver-pdf-page {
+  background: #fff;
+  color-scheme: only light;
+}
+
+.ver-pdf.is-original-colors .ver-pdf-page canvas {
+  filter: none;
+}
+
+.ver-pdf.is-original-colors .ver-highlights {
+  mix-blend-mode: multiply !important;
 }
 
 .ver-pdf-page canvas {
@@ -48,6 +104,26 @@
   -webkit-user-select: none;
 }
 
+/* Search / passage mark layer: distinct from highlights, never carries data-highlight. */
+.ver-pdf-mark-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+}
+
+.ver-pdf-mark {
+  position: absolute;
+  border-radius: 2px;
+  background: rgb(255 140 0 / 32%);
+  outline: 2px solid rgb(230 100 0 / 90%);
+  outline-offset: -1px;
+  box-sizing: border-box;
+}
+
 /* Laid out once, larger than it is shown, and scaled to the page. */
 .ver-pdf-text {
   position: absolute;
@@ -57,6 +133,10 @@
   width: 0;
   height: 0;
   transform-origin: 0 0;
+}
+
+.ver-pdf-page.is-over-link .ver-pdf-line {
+  cursor: pointer;
 }
 
 /*
@@ -121,4 +201,54 @@
 
 .ver-pdf-line br::selection {
   background: transparent;
+}
+
+/* Draggable adjust handles (44px+ touch targets). */
+.ver-pdf-handle {
+  position: absolute;
+  z-index: 5;
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  margin-top: -22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ver-pdf-handle:active {
+  cursor: grabbing;
+}
+
+.ver-pdf-handle-pin {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--interactive-accent, #8a5cf5);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 45%);
+  pointer-events: none;
+}
+
+/* Area selection overlay. */
+.ver-pdf-pick {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ver-pdf-pick-box {
+  position: absolute;
+  border: 2px solid var(--interactive-accent, #8a5cf5);
+  background: color-mix(in srgb, var(--interactive-accent, #8a5cf5) 22%, transparent);
+  pointer-events: none;
+  box-sizing: border-box;
 }
