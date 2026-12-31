@@ -78,7 +78,7 @@ it("opens the library tab, indexes books in the background, restores across rest
   await app.press("Show in file list");
   await app.until("menu closes", `return !document.querySelector(".menu")`);
 
-  // Library menu -> Import from ReadEra handles stand-in or real import without uncaught errors
+  // Library menu -> Import from ReadEra starts without uncaught errors
   await app.press("Library menu");
   await app.until("library menu", `return document.querySelector(".menu")`);
   await app.press("Import from ReadEra");

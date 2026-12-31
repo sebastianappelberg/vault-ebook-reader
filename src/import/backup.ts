@@ -7,8 +7,22 @@ import { BlobReader, configure, TextWriter, ZipReader } from "../../vendor/folia
 // Its workers would have to be loaded from separate files, which a plugin doesn't have.
 configure({ useWebWorkers: false });
 
+/*
+ * ReadEra's own ids can be given to another book or highlight later, so ours add a fingerprint of what the backup says:
+ *   book       <document>/<fingerprint of ReadEra's id and the file>
+ *   highlight  <document>/<highlight>/<fingerprint of both ids and the file, and its words or else its place and date>
+ * The file is known by its hash, or if the backup has none by its names, titles, authors and format. Entries with the same
+ * id are one book. The fingerprint alone tells ids apart; what is before it is for reading.
+ *
+ * Only what is written in the backup goes in, and exactly so: never cleaned, decoded or parsed, as what differs there could
+ * then come out the same. Something written differently next time is added again, which is better than being lost. Only the
+ * order in lists and objects doesn't count, nor what `canonical` leaves out. The comment is left out, as it can change.
+ *
+ * The format isn't confirmed, so any value can be of any type. Check that before making a text of one.
+ */
+
 export interface BackupCitation {
-  /** Deterministic id within the book, independent of editable comment/colour. */
+  /** The same at every import, also if the comment or colour was changed since. */
   sourceId: string;
   quote: string;
   comment: string;
@@ -21,13 +35,24 @@ export interface BackupCitation {
 }
 
 export interface BackupBook {
-  /** Deterministic id for the book, used as source.id for detached notes. */
+  /** Used as `source.id` of a note without a file. */
   sourceId: string;
+  /** To show, and for finding similar ones. `titles` and `authors` have all that the backup gives. */
   title: string;
   author: string;
+  titles: readonly string[];
+  authors: readonly string[];
+  /** To show, and for finding similar names. */
   filename: string | null;
+  /** Everything its file is called: as it is written, and also decoded if that is a URI. */
+  exactNames: readonly string[];
+  /** What it could be called if that was written like a URI after all. Too little to be certain. */
+  possibleNames: readonly string[];
   format: Format | null;
-  sha256: string | null;
+  /** The SHA-256 of its file, or of several, in lower case. */
+  sha256: readonly string[];
+  /** Whether the ids have the file's hash: its SHA-256, or else its SHA-1 or MD5. */
+  hasHash: boolean;
   lastReadTime: string | null;
   finishedTime: string | null;
   finished: boolean;
@@ -85,19 +110,6 @@ function firstValue(objects: readonly Record<string, unknown>[], keys: readonly 
   return firstEntry(objects, keys)?.value;
 }
 
-function firstId(objects: readonly Record<string, unknown>[], keys: readonly string[]): string | null {
-  for (const obj of objects) {
-    for (const key of keys) {
-      const value = obj[key];
-      if (typeof value === "string" && value.trim().length > 0) return value.trim();
-      if (typeof value === "number" && Number.isFinite(value)) return String(value);
-    }
-  }
-  return null;
-}
-
-const escapeIdPart = (raw: string): string => raw.replace(/[\\/#]/g, ch => `\\${ch}`);
-
 function firstString(objects: readonly Record<string, unknown>[], keys: readonly string[]): string | null {
   for (const obj of objects) {
     for (const key of keys) {
@@ -126,6 +138,85 @@ function firstBool(objects: readonly Record<string, unknown>[], keys: readonly s
   }
   return false;
 }
+
+/** Whether there is nothing in it. Missing, null, blank and no number at all are the same. */
+const isMissing = (value: unknown): boolean =>
+  value === undefined || value === null || (typeof value === "string" && !value.trim()) || (typeof value === "number" && !Number.isFinite(value));
+
+/** The first of these fields that has a value, as it is written. */
+function firstRaw(objects: readonly Record<string, unknown>[], keys: readonly string[]): unknown {
+  for (const object of objects) {
+    for (const key of keys) {
+      if (!isMissing(object[key])) return object[key];
+    }
+  }
+  return null;
+}
+
+/** An id of ReadEra's, as it is written. Whatever is neither a text nor a number is none. */
+function firstId(objects: readonly Record<string, unknown>[], keys: readonly string[]): string | number | null {
+  for (const object of objects) {
+    for (const key of keys) {
+      const value = object[key];
+      if ((typeof value === "string" || typeof value === "number") && !isMissing(value)) return value;
+    }
+  }
+  return null;
+}
+
+const pick = (object: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> =>
+  Object.fromEntries(keys.map(key => [key, object[key]]));
+
+/** The value and everything inside it, at any depth, but not `except`. Not recursive, as there is no limit to the depth. */
+function everythingIn(root: unknown, except?: unknown): unknown[] {
+  const all: unknown[] = [root];
+  for (const value of all) {
+    if (typeof value === "object" && value !== null) for (const child of Object.values(value)) if (child !== except) all.push(child);
+  }
+  return all;
+}
+
+/**
+ * The one text for values of the backup, for ids and for putting entries in order. Different values have different texts, as
+ * JSON keeps types and bounds. But keys are sorted, a list is a set, and what is missing is left out, at every depth: how a
+ * backup orders things may change each time.
+ */
+function canonical(root: unknown): string {
+  const texts = new Map<unknown, string>();
+  const textOf = (value: unknown): string | null =>
+    (isMissing(value) ? null : typeof value === "object" ? texts.get(value)! : JSON.stringify(value));
+  const join = (parts: string[]) => (parts.length > 1 ? [...new Set(parts)].sort().join(",") : parts[0] ?? "");
+  for (const value of everythingIn(root).reverse()) { // what is inside comes first
+    if (Array.isArray(value)) texts.set(value, `[${join(value.map(textOf).filter(text => text !== null))}]`);
+    else if (isRecord(value)) {
+      texts.set(value, `{${join(Object.entries(value).flatMap(([key, child]) => {
+        const text = textOf(child);
+        return text === null ? [] : [`${JSON.stringify(key)}:${text}`];
+      }))}}`);
+    }
+  }
+  return textOf(root) ?? "null";
+}
+
+/** The fingerprint of these parts. They have names, as in a list their order wouldn't count. */
+const fingerprintOf = (parts: Record<string, unknown>): Promise<string> => shortHash(canonical(parts));
+
+/** An id of ReadEra's to read in ours, unless it is long or strange, as it has to survive in a note's properties. */
+function label(id: string | number | null): string {
+  const text = typeof id === "number" ? JSON.stringify(id) : id ?? "";
+  return /^[\w.-]{1,40}$/.test(text) ? text : "-";
+}
+
+/** Whether there is more than spaces and signs. By fixed ranges, as what counts as a letter depends on the device's Unicode. */
+const hasWords = (text: string): boolean => /[^\s!-/:-@[-`{-~\u00a1-\u00bf\u2000-\u2bff\u3000-\u303f]/.test(text);
+
+/** For sorting by a text made of raw values, so that the backup's order doesn't matter. */
+const byOrder = (a: { order: string }, b: { order: string }): number => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+
+/** All texts in these fields: by the order of the fields, and within one sorted, as a list has no order that counts. */
+const textsIn = (objects: readonly Record<string, unknown>[], keys: readonly string[]): string[] =>
+  [...new Set(objects.flatMap(object => keys.flatMap(key =>
+    everythingIn(object[key]).filter(value => typeof value === "string" && !isMissing(value)).sort() as string[])))];
 
 async function shortHash(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
@@ -389,20 +480,33 @@ function stripBookExt(name: string): string {
   return name.replace(/\.(epub|pdf)$/i, "").trim();
 }
 
-function extractBasename(raw: string): string | null {
-  const cleaned = raw.trim().replace(/[?#].*$/, "");
-  if (!cleaned) return null;
-  const last = cleaned.split(/[\\/]/).pop() ?? "";
-  if (!last) return null;
+const lastPart = (path: string, separator: string | RegExp): string => path.split(separator).pop() ?? "";
+
+/** The name a URI stands for: without query and fragment, and decoded. */
+function decodeName(raw: string): string {
+  const cut = raw.trim().replace(/[?#].*$/s, "");
   try {
-    return decodeURIComponent(last).trim() || null;
+    return lastPart(decodeURIComponent(cut), /[\\/]/).trim();
   } catch {
-    return last.trim() || null;
+    return lastPart(cut, /[\\/]/).trim();
   }
 }
 
+/** Whether it ends in the extension of a book format. */
+const isBookFile = (name: string): boolean => formatOf(/.\.([^.]+)$/s.exec(name.trim())?.[1] ?? "") !== null;
+
+/**
+ * What book's file a text names, if any. `#`, `?`, `%` and `\` are allowed in names, so what is written comes first, and it is
+ * only read as a URI if it is one.
+ */
+function namesOf(written: string): { exact: string[]; possible: string[] } {
+  const literal = [lastPart(written, "/")].filter(isBookFile), decoded = [decodeName(written)].filter(isBookFile);
+  const isUri = /^\s*[a-z][a-z\d+.-]*:\/\//i.test(written);
+  return isUri ? { exact: [...literal, ...decoded], possible: [] } : { exact: literal, possible: decoded };
+}
+
 function extractFormat(objects: readonly Record<string, unknown>[], filename: string | null): Format | null {
-  const raw = firstString(objects, ["doc_format", "format", "mime_type", "doc_mime_type", "ext", "extension"]);
+  const raw = firstString(objects, FORMAT_KEYS);
   if (raw) {
     const lower = raw.toLowerCase().replace(/^\./, "");
     const direct = formatOf(lower);
@@ -417,58 +521,79 @@ function extractFormat(objects: readonly Record<string, unknown>[], filename: st
   return null;
 }
 
-function extractAuthor(objects: readonly Record<string, unknown>[]): string {
-  const raw = firstValue(objects, ["doc_authors", "authors", "doc_author", "author", "book_author", "meta_author"]);
-  if (typeof raw === "string") return raw.trim();
-  if (Array.isArray(raw)) {
-    const parts = raw.flatMap(item => {
-      if (typeof item === "string" && item.trim()) return [item.trim()];
-      if (isRecord(item)) {
-        const name = firstString([item], ["name", "author", "full_name", "title"]);
-        if (name) return [name];
-      }
-      return [];
-    });
-    return parts.join(", ");
-  }
-  return "";
+/** The author in one field, or several in a list. */
+function authorIn(field: unknown): string {
+  if (typeof field === "string") return field.trim();
+  if (!Array.isArray(field)) return "";
+  return field.flatMap(item => (isRecord(item) ? firstString([item], ["name", "author", "full_name", "title"]) : asString(item)?.trim()) || []).join(", ");
 }
 
-function extractFilenameAndHash(
-  doc: Record<string, unknown>,
-  objects: readonly Record<string, unknown>[],
-  rawTitleField: string | null,
-): { filename: string | null; sha256: string | null } {
-  const uriRecords: Record<string, unknown>[] = [];
-  const uriStrings: string[] = [];
-  const uris = doc["uris"];
-  if (Array.isArray(uris)) {
-    for (const item of uris) {
-      if (typeof item === "string" && item.trim()) uriStrings.push(item.trim());
-      else if (isRecord(item)) uriRecords.push(item);
-    }
+/** The hashes of this many digits in these fields, as they are written. */
+const hashesIn = (objects: readonly Record<string, unknown>[], keys: readonly string[], digits: number): string[] =>
+  textsIn(objects, keys).filter(text => text.trim().length === digits && /^[0-9a-f]+$/i.test(text.trim()));
+
+/** What the backup says about the book's file, and `identity`, which is all of it that goes into the ids. */
+function extractFile(item: Record<string, unknown>, objects: readonly Record<string, unknown>[], citations: unknown) {
+  const sha256 = hashesIn(objects, SHA256_KEYS, 64);
+  const hashes = [sha256, hashesIn(objects, ["doc_sha1", "sha1", "file_sha1"], 40), hashesIn(objects, ["doc_md5", "md5", "file_md5"], 32)]
+    .find(list => list.length);
+
+  // Any text in the book's record that names a book's file counts, whatever its field. The first is only for showing and suggesting.
+  const files = (everythingIn(item, citations).filter(value => typeof value === "string") as string[]).sort()
+    .map(written => ({ written, ...namesOf(written) })).filter(({ exact, possible }) => exact.length || possible.length);
+  const possibleNames = [...new Set(files.flatMap(({ possible }) => possible))];
+  const named = files.flatMap(({ exact }) => exact.slice(-1))[0] ?? null;
+  const filename = (named ?? possibleNames[0])?.trim() ?? null;
+  const written = textsIn(objects, TITLE_KEYS);
+  const titles = [...new Set((written.length ? written : named ? [named] : []).map(title => stripBookExt(title.trim())).filter(Boolean))];
+  const authors = [...new Set(objects.flatMap(object => AUTHOR_KEYS.map(key => authorIn(object[key]))).filter(Boolean))];
+
+  return {
+    title: titles[0] ?? (stripBookExt(filename ?? "") || "Untitled book"),
+    author: authors[0] ?? "",
+    titles,
+    authors,
+    filename,
+    exactNames: [...new Set(files.flatMap(({ exact }) => exact))],
+    possibleNames,
+    sha256: [...new Set(sha256.map(hash => hash.trim().toLowerCase()))],
+    hasHash: hashes !== undefined,
+    identity: hashes ?? {
+      files: files.map(file => file.written),
+      ...objects.map(object => pick(object, [...TITLE_KEYS, ...AUTHOR_KEYS, ...FORMAT_KEYS])),
+    },
+  };
+}
+
+/** One book from the entries with its id. The order of the list only decides which title, author and format are shown. */
+function mergeBooks(list: readonly BackupBook[]): BackupBook {
+  const all = (of: (book: BackupBook) => readonly string[]) => [...new Set(list.flatMap(of))];
+  const latest = (a: string | null, b: string | null) => ((a ?? "") < (b ?? "") ? 1 : (a ?? "") > (b ?? "") ? -1 : 0);
+  // The place that was read last, and of two from the same time the further one.
+  const place = [...list].sort((a, b) => Number(b.progress !== null) - Number(a.progress !== null)
+    || latest(a.lastReadTime, b.lastReadTime) || (b.progress ?? 0) - (a.progress ?? 0))[0]!;
+  const finished = list.some(book => book.finished);
+  return {
+    ...list[0]!,
+    titles: all(book => book.titles), authors: all(book => book.authors), sha256: all(book => book.sha256),
+    exactNames: all(book => book.exactNames), possibleNames: all(book => book.possibleNames),
+    progress: place.progress, lastReadTime: place.lastReadTime,
+    finished, finishedTime: list.map(book => book.finishedTime).sort(latest)[0]!,
+    shelf: finished ? "have-read" : list.find(book => book.shelf)?.shelf ?? null,
+    favorite: list.some(book => book.favorite),
+  };
+}
+
+/** Each highlight once, however often it is there exactly so. Those that share an id are numbered by `order`. */
+function mergeCitations(list: readonly { order: string; citation: BackupCitation }[]): BackupCitation[] {
+  const seen = new Map<string, number>(), merged = new Map<string, BackupCitation>();
+  for (const { order, citation } of [...list].sort(byOrder)) {
+    if (merged.has(order)) continue;
+    const count = seen.get(citation.sourceId) ?? 0;
+    seen.set(citation.sourceId, count + 1);
+    merged.set(order, count ? { ...citation, sourceId: `${citation.sourceId}#${count}` } : citation);
   }
-  const allObjects = [...objects, ...uriRecords];
-
-  let sha256: string | null = null;
-  for (const obj of allObjects) {
-    for (const key of ["doc_sha256", "sha256", "file_sha256", "hash_sha256", "doc_hash", "hash", "file_hash", "checksum", "doc_checksum"]) {
-      const value = asString(obj[key])?.trim();
-      if (value && /^[0-9a-f]{64}$/i.test(value)) {
-        sha256 = value.toLowerCase();
-        break;
-      }
-    }
-    if (sha256) break;
-  }
-
-  let filename: string | null = null;
-  const candidate = firstString(allObjects, ["doc_file_name", "file_name", "filename", "doc_uri", "uri", "doc_path", "path", "file_path", "doc_file_path"])
-    ?? uriStrings[0]
-    ?? (rawTitleField && /\.(epub|pdf)$/i.test(rawTitleField) ? rawTitleField : null);
-  if (candidate) filename = extractBasename(candidate);
-
-  return { filename, sha256 };
+  return [...new Set(list.map(({ order }) => merged.get(order)!))]; // as the backup has them
 }
 
 function normalizeRatio(raw: unknown): number | null {
@@ -544,32 +669,37 @@ function extractShelf(objects: readonly Record<string, unknown>[], finishedTime:
   return { finished: false, shelf: toRead ? "to-read" : null };
 }
 
+/** The first list in these fields that has entries, or else the first list. */
+function firstList(objects: readonly Record<string, unknown>[], keys: readonly string[]): unknown[] | null {
+  const lists = objects.flatMap(object => keys.map(key => object[key])).filter(value => Array.isArray(value)) as unknown[][];
+  return lists.find(list => list.some(isRecord)) ?? lists[0] ?? null;
+}
+
 function findDocsArray(raw: unknown): unknown[] {
   if (Array.isArray(raw)) return raw;
   if (!isRecord(raw)) throw new Error("The backup's library.json has an unexpected structure.");
-  for (const key of ["docs", "books", "library", "items"]) {
-    const candidate = raw[key];
-    if (Array.isArray(candidate)) return candidate;
-  }
-  throw new Error("No list of books was found in this backup's library.json.");
+  const docs = firstList([raw], ["docs", "books", "library", "items"]);
+  if (!docs) throw new Error("No list of books was found in this backup's library.json.");
+  return docs;
 }
 
-function findCitationsArray(doc: Record<string, unknown>, data: Record<string, unknown> | null): unknown[] {
-  for (const obj of data ? [doc, data] : [doc]) {
-    for (const key of ["citations", "quotes", "notes", "highlights"]) {
-      const candidate = obj[key];
-      if (Array.isArray(candidate)) return candidate;
-    }
-  }
-  return [];
-}
+const TITLE_KEYS = ["doc_title", "title", "book_title", "meta_title", "doc_file_name_title", "name"];
+const AUTHOR_KEYS = ["doc_authors", "authors", "doc_author", "author", "book_author", "meta_author"];
+const FORMAT_KEYS = ["doc_format", "format", "mime_type", "doc_mime_type", "ext", "extension"];
+const SHA256_KEYS = ["doc_sha256", "sha256", "file_sha256", "hash_sha256", "doc_hash", "hash", "file_hash", "checksum", "doc_checksum"];
+const BODY_KEYS = ["note_body", "quote", "text", "body", "citation", "content"];
+const COMMENT_KEYS = ["note_extra", "comment", "note", "memo", "annotation"];
+const COLOR_KEYS = ["note_color", "color", "note_mark", "mark", "highlight_color", "style", "color_id", "tint"];
+const CHAPTER_KEYS = ["note_chapter", "chapter", "chapter_title", "section", "toc_title"];
+const PAGE_KEYS = ["note_page", "page", "page_number"];
+const POS_KEYS = ["note_index", "pos", "position", "index", "ratio", "progress"];
+const DATE_KEYS = ["note_insert_time", "note_time", "note_created", "created_at", "created", "insert_time", "time", "timestamp", "date"];
 
 /** Parses a decoded library.json object defensively without failing on missing or unexpected fields. */
 export async function parseBackup(raw: unknown): Promise<ParsedBackup> {
   const docs = findDocsArray(raw);
-  const books: BackupBook[] = [];
-  const seenBooks = new Map<string, number>();
-  let skippedEmpty = 0;
+  /** By the book's id. */
+  const entries = new Map<string, { order: string; book: BackupBook; citations: { order: string; citation: BackupCitation }[] }[]>();
   const fallbackNow = now();
 
   for (const item of docs) {
@@ -577,13 +707,9 @@ export async function parseBackup(raw: unknown): Promise<ParsedBackup> {
     const data = isRecord(item["data"]) ? item["data"] : null;
     const objects = data ? [data, item] : [item];
 
-    const rawTitleField = firstString(objects, ["doc_title", "title", "book_title", "meta_title", "doc_file_name_title", "name"]);
-    const { filename, sha256 } = extractFilenameAndHash(item, objects, rawTitleField);
-    const title = (rawTitleField ? stripBookExt(rawTitleField) : "")
-      || (filename ? stripBookExt(filename) : "")
-      || "Untitled book";
-    const author = extractAuthor(objects);
-    const format = extractFormat(objects, filename);
+    const rawCitations = firstList(data ? [item, data] : [item], ["citations", "quotes", "notes", "highlights"]);
+    const { identity, ...file } = extractFile(item, objects, rawCitations);
+    const format = extractFormat(objects, file.filename);
 
     const lastReadTime = firstTimestamp(objects, ["doc_last_read_time", "last_read_time", "doc_open_time", "open_time", "doc_modified_time", "modified_time", "updated_at"]);
     const finishedTime = firstTimestamp(objects, ["doc_have_read_time", "have_read_time", "finished_time", "doc_finished_time"]);
@@ -592,65 +718,56 @@ export async function parseBackup(raw: unknown): Promise<ParsedBackup> {
       || firstBool(objects, ["favorite", "doc_favorite", "is_favorite", "starred"]);
     const { progress, totalPages } = extractProgress(objects, lastReadTime, finished);
 
-    const explicitBookId = firstId(objects, ["doc_id", "id", "uid", "doc_uid", "doc_md5", "md5", "doc_sha256", "sha256"]);
-    const rawBookBase = explicitBookId
-      ?? sha256
-      ?? await shortHash(JSON.stringify([filename?.toLowerCase() ?? "", title.toLowerCase(), author.toLowerCase(), format ?? ""]));
-    const escapedBook = escapeIdPart(rawBookBase);
-    const bookOcc = seenBooks.get(escapedBook) ?? 0;
-    seenBooks.set(escapedBook, bookOcc + 1);
-    const sourceId = bookOcc === 0 ? escapedBook : `${escapedBook}#${bookOcc}`;
+    const documentId = firstId(objects, ["doc_id", "id", "uid", "doc_uid"]);
+    const sourceId = `${label(documentId)}/${await fingerprintOf({ document: documentId, file: identity })}`;
 
-    const rawCitations = findCitationsArray(item, data);
-    const citations: BackupCitation[] = [];
-    const seenCitations = new Map<string, number>();
-
-    for (const rawCitation of rawCitations) {
+    const citations: { order: string; citation: BackupCitation }[] = [];
+    for (const rawCitation of rawCitations ?? []) {
       if (!isRecord(rawCitation)) continue;
-      const bodyRaw = firstString([rawCitation], ["note_body", "quote", "text", "body", "citation", "content"]) ?? "";
-      const comment = (firstString([rawCitation], ["note_extra", "comment", "note", "memo", "annotation"]) ?? "").trim();
-      const pageNum = asNumber(firstValue([rawCitation], ["note_page", "page", "page_number"]));
+      const bodyRaw = firstString([rawCitation], BODY_KEYS) ?? "";
+      const comment = (firstString([rawCitation], COMMENT_KEYS) ?? "").trim();
+      const pageNum = asNumber(firstValue([rawCitation], PAGE_KEYS));
       const page = pageNum !== null && pageNum >= 0 ? pageNum : null;
 
       const normalizedQuote = normalizeQuote(bodyRaw);
       const quote = normalizedQuote || (page !== null ? `Note on page ${page}` : "(Empty quote)");
 
-      let pos = normalizeRatio(firstValue([rawCitation], ["note_index", "pos", "position", "index", "ratio", "progress"]));
+      let pos = normalizeRatio(firstValue([rawCitation], POS_KEYS));
       if (pos === null && page !== null && totalPages !== null && totalPages > 0) {
         pos = Math.min(1, page / totalPages);
       }
 
-      const chapter = firstString([rawCitation], ["note_chapter", "chapter", "chapter_title", "section", "toc_title"]);
-      const color = mapColor(firstValue([rawCitation], ["note_color", "color", "note_mark", "mark", "highlight_color", "style", "color_id", "tint"]));
-      const created = firstTimestamp([rawCitation], ["note_insert_time", "note_time", "note_created", "created_at", "created", "insert_time", "time", "timestamp", "date"])
-        ?? lastReadTime
-        ?? fallbackNow;
+      const chapter = firstString([rawCitation], CHAPTER_KEYS);
+      const color = mapColor(firstValue([rawCitation], COLOR_KEYS));
+      const created = firstTimestamp([rawCitation], DATE_KEYS) ?? lastReadTime ?? fallbackNow;
 
-      const explicitId = firstId([rawCitation], ["note_id", "id", "uid", "note_uid"]);
-      const rawCitBase = explicitId !== null
-        ? explicitId
-        : await shortHash(JSON.stringify([quote, pos !== null ? pos.toFixed(6) : "", page ?? ""]));
-      const escapedCit = escapeIdPart(rawCitBase);
-      const citOcc = seenCitations.get(escapedCit) ?? 0;
-      seenCitations.set(escapedCit, citOcc + 1);
-      // Escape separator characters before appending #n and scope by ReadEra document id so IDs stay
-      // unique across documents and stable when later backups introduce explicit ids containing "#1".
-      const citationSourceId = citOcc === 0
-        ? `${sourceId}/${escapedCit}`
-        : `${sourceId}/${escapedCit}#${citOcc}`;
-
-      citations.push({ sourceId: citationSourceId, quote, comment, page, pos, color, chapter, created });
+      const id = firstId([rawCitation], ["note_id", "id", "uid", "note_uid"]);
+      const [date, position, pageAsWritten] = [DATE_KEYS, POS_KEYS, PAGE_KEYS].map(keys => firstRaw([rawCitation], keys));
+      // The page, and a position made from it, can change with the size of the text, so they're left out where they aren't needed.
+      const isKnownByWords = id !== null && hasWords(bodyRaw);
+      const fingerprint = await fingerprintOf({
+        document: documentId, file: identity, highlight: id, words: pick(rawCitation, BODY_KEYS),
+        place: isKnownByWords ? null : { date, position, page: pageAsWritten },
+      });
+      const citation: BackupCitation = { sourceId: `${label(documentId)}/${label(id)}/${fingerprint}`, quote, comment, page, pos, color, chapter, created };
+      // By date first, as a new one that shares an id should come last. The rest includes the comment, so that only repeats are the same.
+      citations.push({ citation, order: JSON.stringify([date, position, pageAsWritten, rawCitation].map(canonical)) });
     }
 
-    if (citations.length === 0 && progress === null && shelf === null && !favorite) {
-      skippedEmpty++;
-      continue;
-    }
+    const book: BackupBook = {
+      sourceId, ...file, format,
+      lastReadTime, finishedTime, finished, shelf, favorite, progress, citations: [],
+    };
+    entries.set(sourceId, [...entries.get(sourceId) ?? [], { order: canonical(item), book, citations }]);
+  }
 
-    books.push({
-      sourceId, title, author, filename, format, sha256,
-      lastReadTime, finishedTime, finished, shelf, favorite, progress, citations,
-    });
+  const books: BackupBook[] = [];
+  let skippedEmpty = 0;
+  for (const list of entries.values()) {
+    list.sort(byOrder);
+    const book = { ...mergeBooks(list.map(entry => entry.book)), citations: mergeCitations(list.flatMap(entry => entry.citations)) };
+    if (!book.citations.length && book.progress === null && book.shelf === null && !book.favorite) skippedEmpty++;
+    else books.push(book);
   }
 
   return { books, skippedEmpty, raw };

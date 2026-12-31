@@ -49,14 +49,6 @@ it("src/contract.ts is the one in docs/design.md", () => {
   expect(readFileSync("src/contract.ts", "utf8").endsWith(design!)).toBe(true);
 });
 
-it("every stand-in names the part that will replace it", () => {
-  for (const file of files) {
-    for (const [line] of readFileSync(file, "utf8").matchAll(/^.*STAND-IN.*$/gm)) {
-      if (file !== "src/shared/standIn.ts") expect(line, file).toMatch(/\/\/ STAND-IN \((Storage|EPUB|PDF|Reader|Library|Import)\)/);
-    }
-  }
-});
-
 it("the versions agree, and the plugin runs on mobile", () => {
   const manifest = json("manifest.json");
   expect(manifest).toMatchObject({ id: "vault-ebook-reader", name: "Vault Ebook Reader", isDesktopOnly: false });

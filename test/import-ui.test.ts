@@ -2,9 +2,10 @@
 // UI tests for the ReadEra import sheet.
 import { strToU8, zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseBackup, readBackupZip } from "../src/import/backup";
 import { openImportSheet } from "../src/import/sheet";
 import { sha256Hex } from "../src/shared";
-import { BOOK, fakeServices, libraryBook } from "./fakes";
+import { BOOK, FakeLibrary, fakeServices, libraryBook } from "./fakes";
 
 const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer =>
   bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
@@ -48,6 +49,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "Backups/readera.bak", name: "readera.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -114,6 +116,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "b.bak", name: "b.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => new ArrayBuffer(0),
@@ -149,6 +152,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "shared.bak", name: "shared.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -172,16 +176,39 @@ describe("openImportSheet", () => {
     sheet.destroy();
   });
 
+  it.each([[true, "1 book"], [false, "2 books"]])("says while the vault's books are still being read, without those a phone leaves (mobile: %s)", async (isMobile, count) => {
+    const [known, unknown, large] = [
+      libraryBook({ path: "a.epub", sha256: "a".repeat(64) }), libraryBook({ path: "b.epub" }), libraryBook({ path: "c.pdf", size: 61 * 1024 * 1024 })];
+    const library = new FakeLibrary([known, unknown, large]);
+    const bak = makeBak({ docs: [{ data: { doc_title: "A Book" }, citations: [{ note_body: "Quote" }] }] });
+    const sheet = openImportSheet({
+      container: document.body,
+      services: fakeServices({ library }),
+      isMobile,
+      listVaultBackups: () => [{ path: "a.bak", name: "a.bak", size: bak.byteLength }],
+      readVaultFile: async () => bak,
+      readBook: async () => FAKE_BYTES,
+      copyText: async () => {},
+      notify: () => {},
+    });
+    document.querySelector<HTMLButtonElement>(".ver-import-vault-item")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".ver-import-reading")?.textContent).toContain(`Still reading ${count} of your vault`));
+    library.set([known, { ...unknown, sha256: "b".repeat(64) }, isMobile ? large : { ...large, sha256: "c".repeat(64) }]);
+    expect(document.querySelector(".ver-import-reading")!.textContent).toBe("");
+    sheet.destroy();
+  });
+
   it("F9: does not claim detached highlights were saved when addDetached fails", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const services = fakeServices();
-    vi.spyOn(services.highlights, "addDetached").mockRejectedValueOnce(new Error("Adding a book without a file isn't built yet."));
+    vi.spyOn(services.highlights, "addDetached").mockRejectedValueOnce(new Error("The disk is full."));
     const bak = makeBak({
       docs: [{ data: { doc_title: "Missing Book" }, citations: [{ note_body: "Quote" }] }],
     });
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "missing.bak", name: "missing.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -195,7 +222,7 @@ describe("openImportSheet", () => {
     await vi.waitFor(() => expect(buttonByText("Done")).toBeTruthy());
 
     expect(document.querySelector(".ver-import-note")).toBeNull();
-    expect(document.querySelector(".ver-import-error")?.textContent).toContain("isn't built yet");
+    expect(document.querySelector(".ver-import-error")?.textContent).toContain("The disk is full");
     sheet.destroy();
   });
 
@@ -218,6 +245,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "f22.bak", name: "f22.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -278,6 +306,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "f22-consistent.bak", name: "f22-consistent.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -334,6 +363,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "f23.bak", name: "f23.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -370,6 +400,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "f23-dup.bak", name: "f23-dup.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -417,6 +448,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "f25.bak", name: "f25.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -471,6 +503,7 @@ describe("openImportSheet", () => {
     const sheet = openImportSheet({
       container: document.body,
       services,
+      isMobile: false,
       listVaultBackups: () => [{ path: "f26.bak", name: "f26.bak", size: bak.byteLength }],
       readVaultFile: async () => bak,
       readBook: async () => FAKE_BYTES,
@@ -501,5 +534,125 @@ describe("openImportSheet", () => {
     expect(card.querySelector(".ver-import-book-reason")?.textContent).toBe("Previously selected file is no longer in vault");
 
     sheet.destroy();
+  });
+
+  it("leaves the file of an earlier import unchosen until it is read, and then takes it only if it is the same", async () => {
+    const OLD = "a".repeat(64);
+    const unread = libraryBook({ path: "Books/old.epub", title: "old" });
+    const similar = libraryBook({ path: "Books/years.epub", title: "The Glacier Years", sha256: "c".repeat(64) });
+    const bak = makeBak({ docs: [{ data: { doc_id: 42, doc_title: "The Glacier", doc_md5: "d".repeat(32) }, citations: [{ note_id: 1, note_body: "Quote" }] }] });
+    const { books: [book] } = await parseBackup(await readBackupZip(bak));
+
+    for (const [sha256, path, state] of [[OLD, unread.path, "is-certain"], ["b".repeat(64), similar.path, "is-uncertain"]] as const) {
+      const services = fakeServices({ library: new FakeLibrary([unread, similar]) });
+      await services.highlights.addMany({ path: unread.path, sha256: OLD, title: "Old", author: "" }, [
+        { id: "h000000001", quote: "Quote", comment: "", color: "yellow", at: null, pos: null, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z", source: { from: "readera", id: book!.citations[0]!.sourceId } },
+      ]);
+      const sheet = openImportSheet({
+        container: document.body,
+        services,
+        isMobile: false,
+      listVaultBackups: () => [{ path: "a.bak", name: "a.bak", size: bak.byteLength }],
+        readVaultFile: async () => bak,
+        readBook: async () => FAKE_BYTES,
+        copyText: async () => {},
+        notify: () => {},
+      });
+      document.querySelector<HTMLButtonElement>(".ver-import-vault-item")!.click();
+      await vi.waitFor(() => expect(buttonByText("Start import")).toBeTruthy());
+      const card = document.querySelector<HTMLElement>(".ver-import-book")!;
+      const select = card.querySelector<HTMLSelectElement>(".ver-import-select")!;
+      expect(select.value).toBe("");
+      expect(card.querySelector(".ver-import-badge")?.textContent).toBe("Check match");
+      expect(card.querySelector(".ver-import-book-reason")?.textContent).toContain("Imported before into old.epub");
+
+      services.library.set([{ ...unread, sha256 }, similar]);
+      expect(select.value).toBe(path);
+      expect(card.className).toContain(state);
+      sheet.destroy();
+      document.body.replaceChildren();
+    }
+  });
+
+  describe("when the file of an earlier import turns up in the open preview, renamed (F17)", () => {
+    const hash = "d".repeat(32);
+    const one = libraryBook({ path: "One.epub", title: "?", sha256: "1".repeat(64) });
+    const open = async ({ hashed = false, suggested = true, into = ["Old.epub"] }) => {
+      const files = await Promise.all(into.map(async (path, i) => ({ path, sha256: await sha256Hex(new TextEncoder().encode(path).buffer as ArrayBuffer), renamed: `Renamed ${i + 1}.epub` })));
+      const unread = files.map(({ renamed }) => libraryBook({ path: renamed, title: "" }));
+      const others = suggested ? [one] : [];
+      const services = fakeServices({ library: new FakeLibrary([...others, ...unread]) });
+      const bak = makeBak({ docs: [{ data: { doc_id: 42, doc_title: "Some Book", doc_file_name: "One.epub", ...hashed && { doc_md5: hash } }, citations: [{ note_id: 1, note_body: "Quote" }] }] });
+      const { books: [book] } = await parseBackup(await readBackupZip(bak));
+      for (const [i, { path, sha256 }] of files.entries()) {
+        await services.highlights.addMany({ path, sha256, title: "Old", author: "" }, [
+          { id: `h00000000${i}`, quote: "Quote", comment: "", color: "yellow", at: null, pos: null, before: "", after: "", chapter: null, created: "2026-01-01T00:00:00Z", source: { from: "readera", id: book!.citations[0]!.sourceId } },
+        ]);
+      }
+      const sheet = openImportSheet({
+        container: document.body, services, isMobile: false,
+        listVaultBackups: () => [{ path: "a.bak", name: "a.bak", size: bak.byteLength }], readVaultFile: async () => bak,
+        readBook: async path => new TextEncoder().encode(files.find(({ renamed }) => renamed === path)?.path ?? path).buffer as ArrayBuffer,
+        copyText: async () => {}, notify: () => {},
+      });
+      document.querySelector<HTMLButtonElement>(".ver-import-vault-item")!.click();
+      await vi.waitFor(() => expect(buttonByText("Start import")).toBeTruthy());
+      const card = document.querySelector<HTMLElement>(".ver-import-book")!, select = card.querySelector<HTMLSelectElement>("select")!;
+      expect(select.value).toBe(suggested ? "One.epub" : "");
+      return {
+        services, sheet, select,
+        shown: () => [select.value, card.querySelector(".ver-import-badge")?.textContent ?? null, card.querySelector(".ver-import-book-reason")!.textContent],
+        /** Reads in the first so many of the renamed files. */
+        read: (count: number) => services.library.set([...others, ...unread.map((file, i) => (i < count ? { ...file, title: "Old", sha256: files[i]!.sha256 } : file))]),
+      };
+    };
+    const LAST_TIME = ["Renamed 1.epub", "Check match", "Used last time, please check"];
+
+    it.each([true, false])("takes it, and adds nothing twice (another file suggested: %s)", async suggested => {
+      const { services, sheet, shown, read } = await open({ suggested });
+      read(1);
+      expect(shown()).toEqual(LAST_TIME);
+      buttonByText("Start import")!.click();
+      await vi.waitFor(() => expect(buttonByText("Done")).toBeTruthy());
+      expect(services.highlights.all.map(({ highlights }) => highlights.length)).toEqual([1]);
+      sheet.destroy();
+    });
+
+    it("takes it as certain if the backup has the file's hash", async () => {
+      const { sheet, shown, read } = await open({ hashed: true });
+      read(1);
+      expect(shown()).toEqual(["Renamed 1.epub", null, "Imported into this book before"]);
+      sheet.destroy();
+    });
+
+    it("waits while the owner is in the selector", async () => {
+      const { sheet, select, shown, read } = await open({});
+      select.focus();
+      read(1);
+      expect(shown()).toEqual(["One.epub", "Check match", "Last time it went into Renamed 1.epub; please check"]);
+      select.blur();
+      expect(shown()).toEqual(LAST_TIME);
+      sheet.destroy();
+    });
+
+    it("leaves what the owner chose, and says where it went last time", async () => {
+      const { sheet, select, shown, read } = await open({});
+      select.focus();
+      select.dispatchEvent(new Event("change"));
+      read(1);
+      select.blur();
+      expect(shown()).toEqual(["One.epub", "Check match", "Last time it went into Renamed 1.epub; please check"]);
+      sheet.destroy();
+    });
+
+    it("doesn't jump between two of them", async () => {
+      const { sheet, shown, read, services } = await open({ into: ["Old.epub", "Older.epub"] });
+      services.library.set([one, { ...services.library.books().find(({ path }) => path === "Renamed 2.epub")!, sha256: services.highlights.all[1]!.sha256 }]);
+      const second = ["Renamed 2.epub", "Check match", "Imported into more than one book before; please verify"];
+      expect(shown()).toEqual(second);
+      read(2);
+      expect(shown()).toEqual(second);
+      sheet.destroy();
+    });
   });
 });

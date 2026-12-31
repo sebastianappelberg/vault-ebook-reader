@@ -101,10 +101,29 @@ describe.each(ENGINES)("%s", engine => {
       const { highlight } = await book.highlight(UNIQUE);
       await book.locate(REPEATED);
       await book.page.evaluate(async point => {
-        await window.harness.view!.goTo(0).catch(() => {}); // not built yet in either
+        await window.harness.view!.goTo(0);
         await window.harness.view!.goTo(point);
       }, highlight.at!.start);
       await expect.poll(() => book.page.evaluate(id => window.testing.highlights()[id]?.[0]?.top ?? -1, highlight.id)).toBeGreaterThan(0);
+      clean(book);
+    });
+
+    it("still knows the place when its tab is hidden, as that is when it is saved", async () => {
+      const book = await openBook(engine, file);
+      const places = await book.page.evaluate(async () => {
+        const view = window.harness.view!;
+        const told: number[] = [];
+        await view.goTo(0.5);
+        const shown = view.place()!.pos;
+        view.onPlace(({ pos }) => told.push(pos));
+        document.querySelector<HTMLElement>("#book")!.style.display = "none";
+        const hidden = view.place()!.pos;
+        await new Promise(resolve => setTimeout(resolve, 500)); // what was still to be told of the scrolling
+        return { shown, all: [hidden, ...told, view.place()!.pos] };
+      });
+      expect(places.shown).toBeGreaterThan(0.3);
+      // Somewhere on that screen, which is a good part of so short a book.
+      for (const pos of places.all) expect(Math.abs(pos - places.shown)).toBeLessThan(0.06);
       clean(book);
     });
 

@@ -59,7 +59,9 @@
   justify-content: center;
   gap: 2px;
   width: 100%;
+  height: auto; /* Obsidian's buttons have a fixed one, and one line */
   min-height: 44px;
+  white-space: normal;
   padding: var(--size-4-2) var(--size-4-3);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
@@ -81,6 +83,10 @@
 
 .ver-import-summary {
   margin-bottom: var(--size-4-3);
+}
+
+.ver-import-reading {
+  font-size: var(--font-ui-small);
 }
 
 .ver-import-summary-title {
@@ -178,12 +184,10 @@
 .ver-import-select {
   width: 100%;
   min-height: 44px;
-  padding: 0 var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
-  background: var(--background-primary);
-  color: var(--text-normal);
   font-size: 16px;
+  text-overflow: ellipsis;
 }
 
 .ver-import-progress-label {

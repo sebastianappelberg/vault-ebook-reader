@@ -503,13 +503,13 @@ describe("full reader lifecycle", () => {
     expect(s.onFullScreen).not.toHaveBeenCalled();
   });
 
-  it("handles top bar Back button and Menu actions including stand-in notBuilt errors", async () => {
+  it("handles the top bar's Library button, also when it fails, and the menu's actions", async () => {
     const s = setupFull();
     await s.reader.open();
-    s.openLibrary.mockRejectedValueOnce(new Error("The library isn't built yet"));
+    s.openLibrary.mockRejectedValueOnce(new Error("no room"));
     s.pressBtn("Library", s.topBar());
     await settle();
-    expect(s.notify).toHaveBeenCalledWith("The library couldn't be opened: The library isn't built yet");
+    expect(s.notify).toHaveBeenCalledWith("The library couldn't be opened: no room");
 
     // Fallback menu renders .menu / .menu-item when openMenu is omitted.
     s.pressBtn("More", s.topBar());

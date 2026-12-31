@@ -1,8 +1,9 @@
 // Runs a confirmed ReadEra import plan and produces a reconciled per-book and total report.
-import type { BookFile, BookNote, BookRef, Highlight, LibraryBook, Placement, Services, Shelf } from "../contract";
+import type { BookFile, BookInfo, BookNote, BookRef, Highlight, LibraryBook, Placement, Services, Shelf } from "../contract";
 import { newId, sha256Hex } from "../shared";
 import { logError } from "../ui";
 import type { BackupBook } from "./backup";
+import { earlierNotes } from "./match";
 
 export interface ImportPlanItem {
   book: BackupBook;
@@ -72,16 +73,16 @@ const makeHighlights = (book: BackupBook): Highlight[] =>
 const readeraSourceId = (highlight: Highlight): string | null =>
   highlight.source?.from === "readera" && highlight.source.id !== undefined ? highlight.source.id : null;
 
-const MAX_CHANGE_RETRIES = 10;
-
-const belongsToBook = (note: BookNote, bookSourceId: string): boolean => {
-  if (note.source?.from === "readera" && note.source.id === bookSourceId) return true;
-  const prefix = `${bookSourceId}/`;
-  return note.highlights.some(h => h.source?.from === "readera" && (h.source.id?.startsWith(prefix) ?? false));
+/** The notes of this book of the backup: with its id, or with a highlight that shows it. */
+const notesOf = (book: BackupBook, notes: readonly BookNote[]): BookNote[] => {
+  const earlier = new Set(earlierNotes(book, notes));
+  return notes.filter(note => earlier.has(note) || (note.source?.from === "readera" && note.source.id === book.sourceId));
 };
 
+const MAX_CHANGE_RETRIES = 10;
+
 const DETACHED_META_NOTE =
-  "Book isn't in the vault yet, so reading progress and shelf weren't saved. Re-run this import after adding the file to fill them in without duplicating highlights.";
+  "Reading progress and shelf aren't saved, as the book isn't in the vault. Import again once it is: nothing is added twice.";
 
 export async function runImport(plan: readonly ImportPlanItem[], options: RunImportOptions): Promise<ImportReport> {
   const { services, readBook, signal, onProgress } = options;
@@ -123,48 +124,36 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
         continue;
       }
       try {
-        // Check all existing notes (both attached and detached) for this ReadEra document so
-        // re-importing while the book file is unavailable never creates a duplicate detached note
-        // or copies citations already held in a detached note into an attached note.
+        // Whatever is in a note already isn't added again, whether that has a file or not.
         const currentNotes = await services.highlights.notes();
-        const existingForBook = currentNotes.filter(note => belongsToBook(note, book.sourceId));
-        const existingAttached = existingForBook.filter(note => note.sha256 !== null);
+        const own = notesOf(book, currentNotes);
+        const attached = own.find(note => note.sha256 !== null);
         const existingSourceIds = new Set(
-          existingForBook.flatMap(n => n.highlights.map(readeraSourceId).filter((id): id is string => id !== null)),
+          currentNotes.flatMap(n => n.highlights.map(readeraSourceId).filter((id): id is string => id !== null)),
         );
-        const batchSeen = new Set<string>();
-        const missing: Highlight[] = [];
-        for (const candidate of candidates) {
-          const sid = readeraSourceId(candidate);
-          if (sid && (existingSourceIds.has(sid) || batchSeen.has(sid))) continue;
-          if (sid) batchSeen.add(sid);
-          missing.push(candidate);
-        }
-        if (existingAttached.length > 0) {
-          report.detached = false;
-          if (missing.length === 0) {
-            report.alreadyThere = found;
-            report.notes.push("All highlights are already in an existing book note in the vault.");
-          } else {
-            const primary = existingAttached[0]!;
-            const existingRef: BookRef = {
-              path: primary.bookPath ?? "",
-              sha256: primary.sha256!,
-              title: primary.title || book.title,
-              author: primary.author || book.author,
-            };
-            const addedIds = await services.highlights.addMany(existingRef, missing);
-            report.unplaced = addedIds.length;
-            report.alreadyThere = found - addedIds.length;
-            if (hasDeferredMeta) report.notes.push(DETACHED_META_NOTE);
-          }
-        } else if (missing.length === 0) {
+        const missing = candidates.filter(candidate => !existingSourceIds.has(readeraSourceId(candidate)!));
+        if (missing.length === 0) {
           report.alreadyThere = found;
+          const ids = new Set(candidates.map(readeraSourceId));
+          report.detached = !currentNotes.some(note => note.sha256 !== null && note.highlights.some(h => ids.has(readeraSourceId(h))));
+          if (!report.detached) report.notes.push("All highlights are already in an existing book note in the vault.");
+          else if (hasDeferredMeta) report.notes.push(DETACHED_META_NOTE);
+        } else if (attached) {
+          report.detached = false;
+          const existingRef: BookRef = {
+            path: attached.bookPath ?? "",
+            sha256: attached.sha256!,
+            title: attached.title || book.title,
+            author: attached.author || book.author,
+          };
+          const addedIds = await services.highlights.addMany(existingRef, missing);
+          report.unplaced = addedIds.length;
+          report.alreadyThere = found - addedIds.length;
           if (hasDeferredMeta) report.notes.push(DETACHED_META_NOTE);
         } else {
           const addedIds = await services.highlights.addDetached(
             { title: book.title, author: book.author, language: "" },
-            { from: "readera", id: book.sourceId },
+            own.find(({ source }) => source?.from === "readera")?.source ?? { from: "readera", id: book.sourceId },
             missing,
           );
           report.unplaced = addedIds.length;
@@ -197,6 +186,7 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
     };
 
     let bookFile: BookFile | null = null;
+    let info: BookInfo | null = null;
     try {
       // Always read and hash the file from disk before passing bytes to openBookFile (PDF.js may transfer the buffer).
       const bytes = await readBook(target.path);
@@ -208,9 +198,7 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
 
       // Fail closed if notes() rejects so we never miss an earlier detached note or overwrite an existing shelf.
       const currentNotes: BookNote[] = await services.highlights.notes();
-      const detachedNotes = currentNotes.filter(
-        note => note.sha256 === null && note.source?.from === "readera" && note.source.id === book.sourceId,
-      );
+      const detachedNotes = notesOf(book, currentNotes).filter(({ sha256, source }) => sha256 === null && source?.from === "readera");
 
       const needsBookFile = found > 0 || book.progress !== null || detachedNotes.length > 0 || !target.sha256;
       if (needsBookFile) {
@@ -218,7 +206,7 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
           const openFile = await services.openBookFile(target.format);
           bookFile = await openFile(bytes);
           if (!target.sha256) {
-            const info = await bookFile.info().catch(() => null);
+            info = await bookFile.info().catch(() => null);
             services.library.learn(target.path, sha256, info ?? { title: target.title, author: target.author, language: target.language });
           }
         } catch (error) {
@@ -230,8 +218,9 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
       const bookRef: BookRef = {
         path: target.path,
         sha256,
-        title: book.title || target.title || target.path.split(/[\\/]/).pop() || "Untitled book",
-        author: book.author || target.author || "",
+        // As the reader has them: ReadEra often knows only the file's name.
+        title: info?.title || target.title || book.title,
+        author: info?.author || target.author || book.author,
       };
 
       // If any detached note already existed for this ReadEra book, attach it before adding highlights.
@@ -260,14 +249,7 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
         const existingSourceIds = new Set(
           loaded.highlights.map(readeraSourceId).filter((id): id is string => id !== null),
         );
-        const batchSeen = new Set<string>();
-        const toAdd: Highlight[] = [];
-        for (const candidate of candidates) {
-          const sid = readeraSourceId(candidate);
-          if (sid && (existingSourceIds.has(sid) || batchSeen.has(sid))) continue;
-          if (sid) batchSeen.add(sid);
-          toAdd.push(candidate);
-        }
+        const toAdd = candidates.filter(candidate => !existingSourceIds.has(readeraSourceId(candidate)!));
 
         if (toAdd.length === 0) {
           report.alreadyThere = found;

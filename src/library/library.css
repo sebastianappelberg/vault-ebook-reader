@@ -1,5 +1,37 @@
 /* Styles for the Library tab (Books & Quotes). Uses only Obsidian and --ver-* variables. */
 
+/* The library brings its own padding and scrolling. */
+.workspace-leaf-content[data-type="vault-ebook-library"] .view-content {
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Obsidian gives every button one line, a fixed height and a surface. These hold a whole book or quote. */
+.ver-library button:is(.ver-book-card-open, .ver-book-row-open, .ver-quote-card) {
+  justify-content: flex-start;
+  height: auto;
+  white-space: normal;
+}
+
+.ver-library button:is(.ver-book-card-open, .ver-book-row-open) {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.ver-library button:is(.ver-book-card-open, .ver-book-row-open, .ver-quote-card):not(:focus-visible) {
+  box-shadow: none;
+}
+
+.ver-library button.ver-quote-card {
+  padding: var(--size-4-3);
+  background: var(--background-secondary);
+}
+
+.ver-library button.ver-quote-card:hover {
+  background: var(--background-modifier-hover);
+}
+
 .ver-library {
   display: flex;
   flex-direction: column;
@@ -162,12 +194,8 @@
   flex: 0 1 auto;
   min-height: 44px;
   max-width: 100%;
-  padding: 0 var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-m);
-  background: var(--interactive-normal);
-  color: var(--text-normal);
-  font-size: var(--font-ui-small);
 }
 
 .ver-library-select:focus-visible {
@@ -183,6 +211,11 @@
   overscroll-behavior: contain;
   padding: var(--size-4-3);
   padding-bottom: calc(var(--size-4-6) + var(--safe-area-inset-bottom, 0px));
+}
+
+/* Obsidian's navigation floats over the end of the page. */
+.is-phone .ver-library-scroll {
+  padding-bottom: calc(72px + var(--safe-area-inset-bottom, 0px));
 }
 
 .ver-library-error {
@@ -309,6 +342,7 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
+  align-items: stretch;
   min-width: 0;
   width: 100%;
   padding: 0;
@@ -354,6 +388,7 @@
 }
 
 .ver-cover-title {
+  flex: none;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
@@ -362,6 +397,12 @@
   font-weight: var(--font-semibold);
   line-height: 1.25;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .ver-cover-title {
+    -webkit-line-clamp: 3;
+  }
 }
 
 .ver-cover-author {
@@ -466,6 +507,10 @@
   overflow-wrap: anywhere;
 }
 
+.ver-book-problem::first-letter {
+  text-transform: uppercase;
+}
+
 .ver-book-progress {
   height: 3px;
   margin-top: var(--size-2-1);
@@ -559,6 +604,7 @@
 .ver-quote-card {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: var(--size-2-2);
   width: 100%;
   box-sizing: border-box;
@@ -572,10 +618,6 @@
   cursor: pointer;
 }
 
-.ver-quote-card:hover {
-  background: var(--background-modifier-hover);
-}
-
 .ver-quote-card:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px var(--background-modifier-border-focus);
@@ -586,6 +628,11 @@
 .ver-quote-card[data-color="blue"] { border-left-color: var(--ver-blue); }
 .ver-quote-card[data-color="red"] { border-left-color: var(--ver-red); }
 .ver-quote-card[data-color="purple"] { border-left-color: var(--ver-purple); }
+
+.ver-quote-text,
+.ver-quote-comment {
+  text-align: start;
+}
 
 .ver-quote-text {
   white-space: pre-line;

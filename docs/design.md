@@ -1,6 +1,6 @@
 # Design: shared interfaces, notes and positions
 
-Written for stage 0, and brought up to date for the full reader, which `docs/full-design.md` describes. Where the two differ, that one wins. Not all of it is built yet: `// STAND-IN` in the source says what is missing. Change it only through the orchestrating session. Code must match it; if it proves wrong, say so in your final reply instead of quietly diverging.
+Written for stage 0, and brought up to date for the full reader, which `docs/full-design.md` describes. Where the two differ, that one wins. Change it only through the orchestrating session. Code must match it; if it proves wrong, say so in your final reply instead of quietly diverging.
 
 ## Modules and who may edit them
 

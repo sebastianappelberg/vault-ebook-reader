@@ -1,5 +1,5 @@
 // Moves highlights and reading progress over from a ReadEra backup.
-import { Notice, TFile, type Plugin } from "obsidian";
+import { Notice, Platform, TFile, type Plugin } from "obsidian";
 import type { Services } from "../contract";
 import type { Sheet } from "../ui";
 import { openImportSheet } from "./sheet";
@@ -28,6 +28,7 @@ export function registerImport(plugin: Plugin, services: Services): () => Promis
     activeSheet = openImportSheet({
       container: plugin.app.workspace.containerEl ?? document.body,
       services,
+      isMobile: Platform.isMobile,
       listVaultBackups: () => plugin.app.vault.getFiles()
         .filter(file => file.extension.toLowerCase() === "bak")
         .map(file => ({ path: file.path, name: file.name, size: file.stat.size }))
@@ -43,7 +44,8 @@ export function registerImport(plugin: Plugin, services: Services): () => Promis
   plugin.addCommand({
     id: "import-readera",
     name: "Import from ReadEra backup",
-    callback: () => { void startImport(); },
+    // The vault's books are read in only while the library is open, and without that few would be found.
+    callback: () => { void services.openLibrary().then(startImport); },
   });
 
   return startImport;

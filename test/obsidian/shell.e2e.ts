@@ -265,7 +265,7 @@ it("changes the size through Appearance, and the highlight stays on its text", a
   await expect.poll(misplaced).toBeLessThan(2);
 });
 
-it("keeps full-bleed layout, enters/exits full screen, opens Panel/Menu, and handles Library whether built or stand-in", async () => {
+it("keeps full-bleed layout, enters/exits full screen, opens Panel/Menu, and goes to the library", async () => {
   app = await openApp({ books: [EPUB.file], files: { "Note.md": "Another tab" } });
   await app.openBook("Books/" + EPUB.file, UNIQUE);
 
@@ -300,7 +300,7 @@ it("keeps full-bleed layout, enters/exits full screen, opens Panel/Menu, and han
   await app.press("Close");
   await app.noSheet();
 
-  // Library button invokes services.openLibrary(), opening the real Library or showing the stand-in notice.
+  // Library button invokes services.openLibrary(), which opens it.
   await app.run(`
     const s = app.plugins.plugins["vault-ebook-reader"].services;
     const orig = s.openLibrary;
@@ -317,8 +317,7 @@ it("keeps full-bleed layout, enters/exits full screen, opens Panel/Menu, and han
       const state = await app.run<{ called: number; resolved: boolean }>(
         `return { called: window.__verLib.called, resolved: window.__verLib.resolved }`
       );
-      const notices = (await app.notices()).join();
-      return state.called === 1 && (state.resolved || notices.includes("isn't built yet"));
+      return state.called === 1 && state.resolved;
     }).toBe(true);
   } finally {
     await app.run(`window.__verLib?.restore(); delete window.__verLib;`);

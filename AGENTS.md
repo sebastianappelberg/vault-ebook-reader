@@ -12,27 +12,25 @@ This repository is public. Commit only generated or public-domain books, and no 
 | EPUB | `src/epub/` | `test/epub*`, `test/engines/epub.engine.ts`, `test/obsidian/epub.e2e.ts` |
 | PDF | `src/pdf/` | `test/pdf*`, `test/engines/pdf.engine.ts`, `test/obsidian/pdf.e2e.ts` |
 | Reader | `src/shell/`, `src/main.ts` | `test/shell*`, `test/report.test.ts`, `test/engines/shell.engine.ts`, `test/engines/shell.page.ts`, `test/obsidian/shell.e2e.ts`, `test/obsidian/journey.e2e.ts`, `test/obsidian/reading.e2e.ts` |
-| Library | `src/library/` | `test/library*`, `test/engines/library.engine.ts`, `test/engines/library.page.ts`, `test/obsidian/library.e2e.ts` |
+| Library | `src/library/` | `test/library*`, `test/engines/library.engine.ts`, `test/engines/library.page.ts`, `test/obsidian/library.e2e.ts`, `test/obsidian/collection.e2e.ts` |
 | Import | `src/import/` | `test/import*`, `test/obsidian/import.e2e.ts` |
 | Shared | `src/ui/`, `src/anchor/`, `src/shared/`, `src/contract.ts`, `test/fakes/`, `test/support/`, the harness and `app.ts` | `test/ui*`, `test/anchor*`, `test/fakes.test.ts`, `test/boundaries.test.ts`, `test/engines/ui.engine.ts`, `contract.engine.ts`, `support.engine.ts`, `test/obsidian/ui.e2e.ts` |
 
-**The parts are built at the same time, and merged separately and in any order.** So:
-- Edit only your own part's files. Others may still be stand-ins when yours is merged, or real by then: your code and tests must hold either way. Test against the fakes, not against another part's stand-in.
+**Several sessions can work on the parts at the same time, and are merged separately and in any order.** So:
+- Edit only your own part's files. Test a part against the fakes, and what happens between parts in Obsidian.
 - If you need something of another part or a change to a shared file, say so to the orchestrating session. A small addition to a shared file, such as a missing variable in `test/support/obsidian.css`, is fine if it changes nothing for the others.
-- The plugin must work after every merge. A part that yours relies on may still be a stand-in: show what fails, and break nothing else.
-
-**Stand-ins:** `grep -rn "STAND-IN" src` finds everything that isn't built yet, each with the part that replaces it, as `// STAND-IN (PDF)`. A stand-in gives an empty result, does nothing, or fails with "… isn't built yet" (`notBuilt`). Your part is complete when none of yours is left. The small tests that came with the new parts are placeholders: replace them.
-
+- The plugin must work after every merge.
 - Merging to `main` publishes a release if the version in `manifest.json` has none yet (`release.yml`). 0.0.1 has one, so nothing is published until the version changes: leave it alone. It waits only for the Test workflow, not for the other two, so run those before.
 - Put CSS in a file of your own anywhere in `src/`: `styles.css` is built from all of them (`styles.ts`), and the harness page of the engine tests loads the same. CSS for inside the EPUB's frame has to be a string in TypeScript.
+- Obsidian gives every `button` a fixed height, one line, centred content and a surface of its own, with `button:not(.clickable-icon)`, which outweighs a single class. The harness page doesn't have those rules, so look at a button that holds more than a label in Obsidian itself.
 - All packages are there already. `@codemirror/state` and `@codemirror/view` are Obsidian's own at run time: never bundle them. `vendor/foliate-js/` holds foliate-js with type declarations of ours; add to those what you use.
 
 ## Between the parts
 
 - `src/main.ts` is wired already: it makes the stores, the library and `services`, and calls `registerLibrary` and `registerImport`, which return what `services.openLibrary` and `services.startImport` then run. Keep the entry points and their signatures.
 - Reach the plugin's parts from an Obsidian test with `app.plugins.plugins["vault-ebook-reader"].services`.
-- The reader sets how much its bars cover with `setRoom(container, { top, bottom })`; views read it with `roomOf(container)`. Nothing is set yet, which reads as 0.
-- Scrolling inside a view is known only through its `onScroll`, which `onPlace` always follows. The reader (not built yet) calls `library.pause()` while it loads or scrolls, and the library then starts reading no further file in the background.
+- The reader sets how much its bars cover with `setRoom(container, { top, bottom })`; views read it with `roomOf(container)`, which is 0 where nothing is set, as for a view without the reader.
+- Scrolling inside a view is known only through its `onScroll`, which `onPlace` always follows. The reader calls `library.pause()` while it loads or scrolls, and the library then starts reading no further file in the background.
 - The EPUB view passes key presses in its frame on to its container. `docs/full-design.md` says how.
 
 ## What the shell does for a view
@@ -47,7 +45,7 @@ This repository is public. Commit only generated or public-domain books, and no 
 
 ## Helpers
 
-`src/shared`: `sha256Hex`, `newId`, `now` (a time as in notes), `newHighlight(capture)`, `formatOf(extension)`, `DEFAULT_APPEARANCE`.
+`src/shared`: `sha256Hex`, `newId`, `now` (a time as in notes), `newHighlight(capture)`, `formatOf(extension)`, `DEFAULT_APPEARANCE`, `isReadInBackground(size, isMobile)` (whether the library reads a file of this size before it is opened).
 
 `src/anchor`:
 - `findQuote(text, quote, { before, after, hint })` returns `{ start, end }` in the original text, or null. `hint` runs from 0 to 1 over the given text, whitespace included. For many quotes in one text, make `indexText(text)` once and pass that.

@@ -62,7 +62,7 @@ export interface AppOptions {
   /** Names of files in test/fixtures, copied to Books/ in the vault. */
   books?: string[];
   /** Other files of the vault, by path. */
-  files?: Record<string, string>;
+  files?: Record<string, string | Uint8Array>;
 }
 
 /** Starts an Obsidian for this test. It is closed after it, with a screenshot in test-results/ if it failed. */
@@ -228,7 +228,7 @@ export class App {
 
   // The vault
 
-  write(path: string, text: string) {
+  write(path: string, text: string | Uint8Array) {
     const file = join(this.vault, path);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text);
@@ -360,8 +360,9 @@ export class App {
     return this.tap(place, 700);
   }
 
-  swipe(from: Place, to: Place, steps = 10): Promise<void> {
-    return this.moveFingers([from], [to], steps);
+  /** Ends at full speed, so that a tap right after it only stops the fling, unless the finger rests for some ms first. */
+  swipe(from: Place, to: Place, steps = 10, rest = 0): Promise<void> {
+    return this.moveFingers([from], [to], steps, rest);
   }
 
   /** Two fingers side by side around a place, from one distance to another. */
@@ -370,11 +371,15 @@ export class App {
     return this.moveFingers(fingers(from), fingers(to), steps);
   }
 
-  private async moveFingers(from: Place[], to: Place[], steps: number) {
+  private async moveFingers(from: Place[], to: Place[], steps: number, rest = 0) {
     await this.touch("touchStart", from);
     for (let i = 1; i <= steps; i++) {
       await sleep(16);
       await this.touch("touchMove", from.map(({ x, y }, k) => ({ x: x + (to[k]!.x - x) * i / steps, y: y + (to[k]!.y - y) * i / steps })));
+    }
+    if (rest) {
+      await sleep(rest);
+      await this.touch("touchMove", to);
     }
     await this.touch("touchEnd", []);
   }

@@ -5,7 +5,7 @@ import { COLORS, iconButton, logError, openSheet, segmented, type Sheet } from "
 import { renderFallbackCover } from "./cover";
 import {
   buildBookItems, buildQuotes, filterAndSortBooks, filterAndSortQuotes, findDetachedMatches, groupBooks, quoteBookOptions,
-  type BookItem, type QuoteItem,
+  type BookItem, type DetachedMatch, type QuoteItem,
 } from "./match";
 import {
   bookGeneration, loadPrefs, savePrefs,
@@ -124,6 +124,7 @@ export class LibraryUI {
   private readonly quoteBookSelect: HTMLSelectElement;
   private readonly colorButtons = new Map<Color | "all", HTMLButtonElement>();
   private readonly quotesScroll: HTMLElement;
+  private readonly arranged = new WeakMap<HTMLElement, Map<string, HTMLElement>>();
 
   constructor(container: HTMLElement, host: LibraryHost) {
     this.doc = container.ownerDocument;
@@ -222,7 +223,7 @@ export class LibraryUI {
       this.renderQuotes();
     });
 
-    this.quoteBookSelect = this.make(quoteToolbar, "select", "ver-library-select");
+    this.quoteBookSelect = this.make(quoteToolbar, "select", "dropdown ver-library-select");
     this.quoteBookSelect.setAttribute("aria-label", "Filter by book");
     this.quoteBookSelect.addEventListener("change", () => {
       this.quoteBookKey = this.quoteBookSelect.value || "all";
@@ -294,6 +295,30 @@ export class LibraryUI {
     return el;
   }
 
+  /**
+   * Shows these elements in this order. A key says all that its element shows: one with the same key stays as it is, as
+   * replacing what is under a finger loses the tap, and books are read in all the time.
+   */
+  private arrange<T extends HTMLElement>(parent: HTMLElement, items: readonly { key: string; make(): T }[]): T[] {
+    const before = this.arranged.get(parent) as Map<string, T> | undefined;
+    const now = new Map(items.map(({ key, make }) => [key, before?.get(key) ?? make()]));
+    for (const [key, element] of before ?? []) if (!now.has(key)) element.remove();
+    let next = parent.firstElementChild;
+    for (const element of now.values()) {
+      if (element === next) next = next.nextElementSibling;
+      else parent.insertBefore(element, next);
+    }
+    this.arranged.set(parent, now);
+    return [...now.values()];
+  }
+
+  private textElement(tag: "div" | "h3", className: string, text: string): HTMLElement {
+    const element = this.doc.createElement(tag);
+    element.className = className;
+    element.textContent = text;
+    return element;
+  }
+
   private updatePrefs(change: Partial<LibraryPrefs>) {
     this.prefs = { ...this.prefs, ...change };
     savePrefs(this.prefs, this.host.storage);
@@ -354,7 +379,7 @@ export class LibraryUI {
     value: T,
     onChange: (value: T) => void,
   ): HTMLSelectElement {
-    const select = this.make(parent, "select", "ver-library-select");
+    const select = this.make(parent, "select", "dropdown ver-library-select");
     select.setAttribute("aria-label", label);
     for (const choice of choices) {
       const option = this.make(select, "option", "");
@@ -415,7 +440,6 @@ export class LibraryUI {
   }
 
   private renderConnectBanner() {
-    this.connectList.replaceChildren();
     const matchKey = (note: BookNote, books: readonly LibraryBook[]) =>
       `${note.path}\0${books.map(b => b.path).sort().join("\0")}`;
     const matches = findDetachedMatches(this.notes, this.books)
@@ -426,60 +450,67 @@ export class LibraryUI {
       if (!activeKeys.has(key)) this.selectedMatchPaths.delete(key);
     }
 
-    for (const match of matches) {
+    this.arrange(this.connectList, matches.map(match => {
       const key = matchKey(match.note, match.books);
       const busy = this.connectingNotes.has(match.note.path);
-      const card = this.make(this.connectList, "div", "ver-connect-card");
-      const info = this.make(card, "div", "ver-connect-info");
-      const text = this.make(info, "div", "ver-connect-text");
+      const shown = match.books.map(({ path, title, author }) => [path, title, author]);
+      return { key: JSON.stringify([key, match.note, busy, shown]), make: () => this.renderConnectCard(match, key, busy) };
+    }));
+  }
 
-      let selectedPath = this.selectedMatchPaths.get(key);
-      if (!selectedPath || !match.books.some(b => b.path === selectedPath)) {
-        selectedPath = match.books[0]!.path;
+  private renderConnectCard(match: DetachedMatch, key: string, busy: boolean): HTMLElement {
+    const card = this.doc.createElement("div");
+    card.className = "ver-connect-card";
+    const info = this.make(card, "div", "ver-connect-info");
+    const text = this.make(info, "div", "ver-connect-text");
+
+    let selectedPath = this.selectedMatchPaths.get(key);
+    if (!selectedPath || !match.books.some(b => b.path === selectedPath)) {
+      selectedPath = match.books[0]!.path;
+      this.selectedMatchPaths.set(key, selectedPath);
+    }
+
+    if (match.books.length === 1) {
+      text.textContent = `Found matching book for imported notes: ${match.note.title}`;
+      const pathEl = this.make(info, "div", "ver-connect-path");
+      pathEl.textContent = match.books[0]!.path;
+    } else {
+      text.textContent = `Found ${match.books.length} matching books for imported notes: ${match.note.title}`;
+      const select = this.make(info, "select", "dropdown ver-library-select ver-connect-select");
+      select.setAttribute("aria-label", `Choose book for ${match.note.title}`);
+      select.disabled = busy;
+      for (const candidate of match.books) {
+        const option = this.make(select, "option", "");
+        option.value = candidate.path;
+        option.textContent = candidate.author ? `${candidate.path} — ${candidate.author}` : candidate.path;
+        if (candidate.path === selectedPath) option.selected = true;
+      }
+      select.addEventListener("change", () => {
+        selectedPath = select.value;
         this.selectedMatchPaths.set(key, selectedPath);
-      }
-
-      if (match.books.length === 1) {
-        text.textContent = `Found matching book for imported notes: ${match.note.title}`;
-        const pathEl = this.make(info, "div", "ver-connect-path");
-        pathEl.textContent = match.books[0]!.path;
-      } else {
-        text.textContent = `Found ${match.books.length} matching books for imported notes: ${match.note.title}`;
-        const select = this.make(info, "select", "ver-library-select ver-connect-select");
-        select.setAttribute("aria-label", `Choose book for ${match.note.title}`);
-        select.disabled = busy;
-        for (const candidate of match.books) {
-          const option = this.make(select, "option", "");
-          option.value = candidate.path;
-          option.textContent = candidate.author ? `${candidate.path} — ${candidate.author}` : candidate.path;
-          if (candidate.path === selectedPath) option.selected = true;
-        }
-        select.addEventListener("change", () => {
-          selectedPath = select.value;
-          this.selectedMatchPaths.set(key, selectedPath);
-        });
-      }
-
-      const actions = this.make(card, "div", "ver-connect-actions");
-      const connectBtn = this.make(actions, "button", "mod-cta");
-      connectBtn.type = "button";
-      connectBtn.disabled = busy;
-      connectBtn.textContent = busy ? "Connecting…" : "Connect";
-      connectBtn.addEventListener("click", () => {
-        const chosen = match.books.find(b => b.path === selectedPath) ?? match.books[0]!;
-        void this.connectMatch(match.note, chosen);
-      });
-
-      const dismissBtn = this.make(actions, "button", "");
-      dismissBtn.type = "button";
-      dismissBtn.disabled = busy;
-      dismissBtn.textContent = "Dismiss";
-      dismissBtn.addEventListener("click", () => {
-        this.dismissedMatches.add(key);
-        this.selectedMatchPaths.delete(key);
-        this.renderConnectBanner();
       });
     }
+
+    const actions = this.make(card, "div", "ver-connect-actions");
+    const connectBtn = this.make(actions, "button", "mod-cta");
+    connectBtn.type = "button";
+    connectBtn.disabled = busy;
+    connectBtn.textContent = busy ? "Connecting…" : "Connect";
+    connectBtn.addEventListener("click", () => {
+      const chosen = match.books.find(b => b.path === selectedPath) ?? match.books[0]!;
+      void this.connectMatch(match.note, chosen);
+    });
+
+    const dismissBtn = this.make(actions, "button", "");
+    dismissBtn.type = "button";
+    dismissBtn.disabled = busy;
+    dismissBtn.textContent = "Dismiss";
+    dismissBtn.addEventListener("click", () => {
+      this.dismissedMatches.add(key);
+      this.selectedMatchPaths.delete(key);
+      this.renderConnectBanner();
+    });
+    return card;
   }
 
   private isBookUnchanged(
@@ -612,29 +643,21 @@ export class LibraryUI {
     });
     const groups = groupBooks(filtered, this.prefs.group);
 
-    this.booksContent.replaceChildren();
     if (!filtered.length) {
-      const empty = this.make(this.booksContent, "div", "ver-library-empty");
-      empty.textContent = this.books.length === 0
-        ? "No EPUB or PDF books in this vault yet."
-        : "No books match the current filter.";
+      const text = this.books.length === 0 ? "No EPUB or PDF books in this vault yet." : "No books match the current filter.";
+      this.arrange(this.booksContent, [{ key: text, make: () => this.textElement("div", "ver-library-empty", text) }]);
       return;
     }
 
-    for (const group of groups) {
-      if (group.label) {
-        const heading = this.make(this.booksContent, "h3", "ver-group-heading");
-        heading.textContent = group.label;
-      }
-      const listEl = this.make(
-        this.booksContent,
-        "div",
-        this.prefs.viewMode === "grid" ? "ver-books-grid" : "ver-books-list",
-      );
-      for (const item of group.items) {
-        listEl.append(this.prefs.viewMode === "grid" ? this.renderBookCard(item) : this.renderBookRow(item));
-      }
-    }
+    const isGrid = this.prefs.viewMode === "grid";
+    const sections = this.arrange(this.booksContent, groups.flatMap(({ label }) => [
+      ...(label ? [{ key: `heading ${label}`, make: () => this.textElement("h3", "ver-group-heading", label) }] : []),
+      { key: `${this.prefs.viewMode} ${label ?? ""}`, make: () => this.textElement("div", isGrid ? "ver-books-grid" : "ver-books-list", "") },
+    ])).filter(element => element.tagName === "DIV");
+    groups.forEach(({ items }, i) => this.arrange(sections[i]!, items.map(item => ({
+      key: JSON.stringify([item.book, item.shelf, item.favorite, item.highlightCount, item.notes.map(({ path }) => path), progressPercent(item.place)]),
+      make: () => (isGrid ? this.renderBookCard(item) : this.renderBookRow(item)),
+    }))));
   }
 
   private renderCoverElement(book: LibraryBook): HTMLElement {
@@ -851,13 +874,13 @@ export class LibraryUI {
     const items: LibraryMenuItem[] = [
       {
         label: "To Read",
-        icon: "bookmark",
+        icon: "book-marked",
         checked: item.shelf === "to-read",
         onClick: () => void this.setBookShelf(item, { shelf: "to-read" }, menuStamp, menuGen),
       },
       {
         label: "Have Read",
-        icon: "check",
+        icon: "check-circle",
         checked: item.shelf === "have-read",
         onClick: () => void this.setBookShelf(item, { shelf: "have-read" }, menuStamp, menuGen),
       },
@@ -1060,15 +1083,17 @@ export class LibraryUI {
     if (this.quoteBookKey !== "all" && !validKeys.has(this.quoteBookKey)) {
       this.quoteBookKey = "all";
     }
-    this.quoteBookSelect.replaceChildren();
-    const allOpt = this.make(this.quoteBookSelect, "option", "");
-    allOpt.value = "all";
-    allOpt.textContent = "All books";
-    for (const option of options) {
-      const opt = this.make(this.quoteBookSelect, "option", "");
-      opt.value = option.key;
-      opt.textContent = option.detached ? `${option.title} (not in vault)` : option.title;
-    }
+    const choices: [value: string, label: string][] = [["all", "All books"], ...options.map(({ key, title, detached }): [string, string] => (
+      [key, detached ? `${title} (not in vault)` : title]))];
+    this.arrange(this.quoteBookSelect, choices.map(([value, label]) => ({
+      key: JSON.stringify([value, label]),
+      make: () => {
+        const option = this.doc.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        return option;
+      },
+    })));
     this.quoteBookSelect.value = this.quoteBookKey;
 
     const filtered = filterAndSortQuotes(allQuotes, {
@@ -1078,40 +1103,45 @@ export class LibraryUI {
       sort: this.prefs.quoteSort,
     });
 
-    this.quotesScroll.replaceChildren();
     if (!filtered.length) {
-      const empty = this.make(this.quotesScroll, "div", "ver-library-empty");
-      empty.textContent = allQuotes.length === 0
-        ? "No highlights yet."
-        : "No quotes match the current filter.";
+      const text = allQuotes.length === 0 ? "No highlights yet." : "No quotes match the current filter.";
+      this.arrange(this.quotesScroll, [{ key: text, make: () => this.textElement("div", "ver-library-empty", text) }]);
       return;
     }
+    const [list] = this.arrange(this.quotesScroll, [{ key: "list", make: () => this.textElement("div", "ver-quotes-list", "") }]);
+    this.arrange(list!, filtered.map(item => ({
+      key: JSON.stringify([item.bookKey, item.note.path, item.book?.path, item.book?.sha256, item.bookTitle, item.bookAuthor, item.highlight]),
+      make: () => this.renderQuote(item),
+    })));
+  }
 
-    const list = this.make(this.quotesScroll, "div", "ver-quotes-list");
-    for (const item of filtered) {
-      const card = this.make(list, "button", "ver-quote-card");
-      card.type = "button";
-      card.dataset["color"] = item.highlight.color;
-      card.dataset["highlightId"] = item.highlight.id;
+  private renderQuote(item: QuoteItem): HTMLElement {
+    const card = this.doc.createElement("button");
+    card.className = "ver-quote-card";
+    card.type = "button";
+    card.dataset["color"] = item.highlight.color;
+    card.dataset["highlightId"] = item.highlight.id;
 
-      const quoteEl = this.make(card, "div", "ver-quote-text");
-      quoteEl.textContent = item.highlight.quote;
+    const quoteEl = this.make(card, "div", "ver-quote-text");
+    quoteEl.dir = "auto"; // by the text's own direction
+    quoteEl.textContent = item.highlight.quote;
 
-      if (item.highlight.comment) {
-        const commentEl = this.make(card, "div", "ver-quote-comment");
-        commentEl.textContent = item.highlight.comment;
-      }
-
-      const footer = this.make(card, "div", "ver-quote-footer");
-      const metaParts = [item.bookTitle];
-      if (item.bookAuthor) metaParts.push(item.bookAuthor);
-      if (item.highlight.chapter) metaParts.push(item.highlight.chapter);
-      if (item.detached) metaParts.push("Not in vault");
-      const meta = this.make(footer, "span", "");
-      meta.textContent = metaParts.join(" · ");
-
-      card.addEventListener("click", () => void this.openQuote(item));
+    if (item.highlight.comment) {
+      const commentEl = this.make(card, "div", "ver-quote-comment");
+      commentEl.dir = "auto";
+      commentEl.textContent = item.highlight.comment;
     }
+
+    const footer = this.make(card, "div", "ver-quote-footer");
+    const metaParts = [item.bookTitle];
+    if (item.bookAuthor) metaParts.push(item.bookAuthor);
+    if (item.highlight.chapter) metaParts.push(item.highlight.chapter);
+    if (item.detached) metaParts.push("Not in vault");
+    const meta = this.make(footer, "span", "");
+    meta.textContent = metaParts.join(" · ");
+
+    card.addEventListener("click", () => void this.openQuote(item));
+    return card;
   }
 
   private async openQuote(item: QuoteItem) {

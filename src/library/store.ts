@@ -1,7 +1,7 @@
 // What this device knows about the vault's book files, indexed one at a time in the background and cached in IndexedDB.
 import { Platform, type Plugin, type TFile } from "obsidian";
 import type { BookFile, BookInfo, Library, LibraryBook, Services } from "../contract";
-import { formatOf, sha256Hex } from "../shared";
+import { formatOf, isReadInBackground, sha256Hex } from "../shared";
 import { logError } from "../ui";
 import { openBookCache, type CachedBook } from "./cache";
 import { linkedFromNotes } from "./find";
@@ -9,7 +9,6 @@ import { registerBookGeneration } from "./state";
 
 export const LIBRARY_VIEW_TYPE = "vault-ebook-library";
 export const READER_VIEW_TYPE = "vault-ebook-reader";
-export const MOBILE_MAX_BYTES = 60 * 1024 * 1024;
 export const COVER_WIDTH = 320;
 
 export interface CreateLibraryOptions {
@@ -184,7 +183,7 @@ export function createLibrary(
   const pickNext = (): TFile | null => {
     const mobile = isMobile();
     const candidates = bookFiles().filter(file => {
-      if (mobile && file.stat.size > MOBILE_MAX_BYTES) return false;
+      if (!isReadInBackground(file.stat.size, mobile)) return false;
       if (failedInSession.has(fileKey(file.path, file.stat.size, file.stat.mtime, currentGen(file.path)))) return false;
       const entry = validEntry(file);
       if (!entry) return true;
@@ -206,7 +205,7 @@ export function createLibrary(
     const gen = currentGen(path);
     const format = formatOf(extension);
     if (!format) return;
-    if (isMobile() && size > MOBILE_MAX_BYTES) return;
+    if (!isReadInBackground(size, isMobile())) return;
 
     const sameEntry = (): CachedBook | undefined => {
       const cur = entries.get(path);

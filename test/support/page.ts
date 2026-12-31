@@ -28,8 +28,11 @@ function docs(doc = document, x = 0, y = 0, clip: Rect = { left: 0, top: 0, righ
   return found;
 }
 
-/** The part of a document that holds the book. */
-const bookIn = (doc: Document) => doc.querySelector(".ver-book") ?? doc.body;
+/** The part of a document that holds the book: of several tabs, the one that is on screen. */
+const bookIn = (doc: Document) => {
+  const books = [...doc.querySelectorAll<HTMLElement>(".ver-book")];
+  return books.find(book => book.offsetParent) ?? books[0] ?? doc.body;
+};
 
 /** Where a text is in the page, if it is loaded. Of several loaded places, the one with this number (from 0). */
 function rangeOf(quote: string, nth: number): (Doc & { range: Range }) | null {

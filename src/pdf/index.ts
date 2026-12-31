@@ -576,9 +576,17 @@ class PdfView implements BookView {
   private heightOf(page: number) { return this.widthOf() * this.ratioOf(page); }
   private textOf(page: number) { return this.pages[page - 1]?.text; }
 
+  /** How far the book is scrolled, and how much of it shows. While its tab is hidden, the scroller itself says 0 to all. */
+  private get port() {
+    const { scrollTop, scrollLeft, scrollHeight, clientHeight, clientWidth } = this.scroller;
+    if (clientWidth || !this.wide) return { scrollTop, scrollLeft, scrollHeight, clientHeight, clientWidth };
+    const { top, left } = this.seen;
+    return { scrollTop: top, scrollLeft: left, scrollHeight: parseFloat(this.content.style.height), clientHeight: this.tall, clientWidth: this.wide };
+  }
+
   /** Desired Y inside the scroller viewport for a `goTo` target: upper third, clear of bars. */
   private targetY(): number {
-    const usable = Math.max(0, this.scroller.clientHeight - this.room.top - this.room.bottom);
+    const usable = Math.max(0, this.port.clientHeight - this.room.top - this.room.bottom);
     return this.room.top + usable * 0.25;
   }
 
@@ -791,16 +799,17 @@ class PdfView implements BookView {
 
   private isAtBottom(bottomY?: number): boolean {
     if (!this.count) return false;
+    const { port } = this;
     const lastPageBottom = this.tops[this.count - 1]! + MARGIN + this.heightOf(this.count);
-    const maxScroll = Math.max(0, this.scroller.scrollHeight - this.scroller.clientHeight);
-    const topY = this.scroller.scrollTop + this.room.top;
-    const usableBottom = this.scroller.scrollTop + this.scroller.clientHeight - this.room.bottom;
+    const maxScroll = Math.max(0, port.scrollHeight - port.clientHeight);
+    const topY = port.scrollTop + this.room.top;
+    const usableBottom = port.scrollTop + port.clientHeight - this.room.bottom;
     const viewBottom = bottomY ?? Math.max(
       topY + 1,
-      usableBottom > topY ? usableBottom : this.scroller.scrollTop + this.scroller.clientHeight,
+      usableBottom > topY ? usableBottom : port.scrollTop + port.clientHeight,
     );
-    return this.scroller.scrollTop + this.targetY() >= lastPageBottom - 1
-      || (this.scroller.scrollTop >= maxScroll - 2 && lastPageBottom <= viewBottom + 1);
+    return port.scrollTop + this.targetY() >= lastPageBottom - 1
+      || (port.scrollTop >= maxScroll - 2 && lastPageBottom <= viewBottom + 1);
   }
 
   private readonly scrolled = () => {
@@ -1526,11 +1535,12 @@ class PdfView implements BookView {
 
   private computePlace(): { place: ReadingPlace; provisional: boolean } | null {
     if (this.destroyed || !this.pdf) return null;
-    const topY = this.scroller.scrollTop + this.room.top;
+    const { port } = this;
+    const topY = port.scrollTop + this.room.top;
     const firstPage = this.pageAt(topY);
-    const usableBottom = this.scroller.scrollTop + this.scroller.clientHeight - this.room.bottom;
-    const bottomY = Math.max(topY + 1, usableBottom > topY ? usableBottom : this.scroller.scrollTop + this.scroller.clientHeight);
-    const hasHorizontal = this.scroller.clientWidth > 0;
+    const usableBottom = port.scrollTop + port.clientHeight - this.room.bottom;
+    const bottomY = Math.max(topY + 1, usableBottom > topY ? usableBottom : port.scrollTop + port.clientHeight);
+    const hasHorizontal = port.clientWidth > 0;
 
     const findCharOnSlot = (slot: Slot, page: number, withHorizontal: boolean): number | null => {
       const dims = this.dimsOf(page);
@@ -1545,10 +1555,10 @@ class PdfView implements BookView {
       }
       const parsedLeft = parseFloat(slot.element.style.left);
       const pageLeft = Number.isFinite(parsedLeft) ? parsedLeft : this.leftOf();
-      const localLeft = this.scroller.scrollLeft - pageLeft;
+      const localLeft = port.scrollLeft - pageLeft;
       const bounds = {
         left: crop.left + localLeft / scale,
-        right: crop.left + (localLeft + this.scroller.clientWidth) / scale,
+        right: crop.left + (localLeft + port.clientWidth) / scale,
         bottom: crop.top + Math.max(0, bottomY - pageTop) / scale,
       };
       return findFirstCharBelow(slot.content, slot.proxy.getViewport({ scale: 1 }).transform, uprightY, bounds);
@@ -1559,8 +1569,8 @@ class PdfView implements BookView {
       const parsedLeft = slot ? parseFloat(slot.element.style.left) : NaN;
       const pageLeft = Number.isFinite(parsedLeft) ? parsedLeft : this.leftOf();
       const pageWidth = Math.max(1, slot?.width || this.widthOf());
-      const cx = this.scroller.clientWidth > 0
-        ? clamp01((this.scroller.scrollLeft + this.scroller.clientWidth / 2 - pageLeft) / pageWidth)
+      const cx = port.clientWidth > 0
+        ? clamp01((port.scrollLeft + port.clientWidth / 2 - pageLeft) / pageWidth)
         : 0.5;
       const dims = this.dimsOf(page);
       const crop = slot ? this.appliedCrop(slot) : this.cropOf(page);
@@ -1579,9 +1589,9 @@ class PdfView implements BookView {
 
     const atBottom = this.isAtBottom(bottomY);
     if (!atBottom) this.explicitEnd = false;
-    const atEnd = (this.scroller.scrollTop > 0 || this.explicitEnd) && atBottom;
+    const atEnd = (port.scrollTop > 0 || this.explicitEnd) && atBottom;
 
-    if (atEnd && (firstPage < this.count || (this.explicitEnd && this.scroller.scrollTop <= 0))) {
+    if (atEnd && (firstPage < this.count || (this.explicitEnd && port.scrollTop <= 0))) {
       return areaPlace(this.count, 1, 1, !this.slots.has(this.count));
     }
 

@@ -140,7 +140,7 @@ describe("LibraryUI", () => {
     m.ui.destroy();
   });
 
-  it("hashes unindexed book on shelf action and handles stand-in setShelf errors gracefully", async () => {
+  it("hashes unindexed book on shelf action and says so when a shelf can't be saved", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const m = mountUi();
     await flush();
@@ -153,13 +153,30 @@ describe("LibraryUI", () => {
     expect(m.library.books().find(b => b.path === "Books/Manual.pdf")!.sha256).toBe(sha("book-bytes"));
     expect((await m.highlights.notes())[0]).toMatchObject({ shelf: "to-read", bookPath: "Books/Manual.pdf" });
 
-    // Stand-in rejection shows notice instead of throwing
-    vi.spyOn(m.highlights, "setShelf").mockRejectedValueOnce(new Error("Putting a book on a shelf isn't built yet"));
+    vi.spyOn(m.highlights, "setShelf").mockRejectedValueOnce(new Error("The disk is full"));
     m.container.querySelector<HTMLButtonElement>('button[aria-label="Actions for Field Manual"]')!.click();
     const haveRead = [...document.querySelectorAll<HTMLButtonElement>(".ver-menu-sheet button")].find(b => b.textContent?.includes("Have Read"))!;
     haveRead.click();
     await flush();
-    expect(m.notices.some(n => n.includes("isn't built yet"))).toBe(true);
+    expect(m.notices.some(n => n.includes("The disk is full"))).toBe(true);
+    m.ui.destroy();
+  });
+
+  it("leaves the elements of books and quotes that stay the same, as one may be under a finger", async () => {
+    const [one, two] = [libraryBook({ path: "One.epub", title: "One", sha256: "a".repeat(64) }), libraryBook({ path: "Two.epub", title: "Two" })];
+    const m = mountUi({ books: [one, two], notes: [{
+      path: "Book notes/One.md", sha256: one.sha256, bookPath: one.path, title: "One", author: "", shelf: null, favorite: false,
+      highlights: [makeHighlight()], problems: [],
+    }] });
+    await flush();
+    const element = (selector: string) => m.container.querySelector(selector)!;
+    const [first, second, quote] = [element('[data-path="One.epub"]'), element('[data-path="Two.epub"]'), element(".ver-quote-card")];
+    m.library.set([{ ...two, title: "Now it is known" }, one, libraryBook({ path: "Three.epub", title: "Three" })]);
+    await flush();
+    expect(element('[data-path="One.epub"]')).toBe(first);
+    expect(element(".ver-quote-card")).toBe(quote);
+    expect(element('[data-path="Two.epub"]')).not.toBe(second);
+    expect([...m.container.querySelectorAll(".ver-book-title")].map(title => title.textContent).sort()).toEqual(["Now it is known", "One", "Three"]);
     m.ui.destroy();
   });
 

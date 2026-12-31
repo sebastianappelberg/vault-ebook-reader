@@ -1,8 +1,9 @@
 // Sheet UI for importing a ReadEra backup (.bak): choose, preview, import, and report.
-import type { LibraryBook, Services } from "../contract";
+import type { BookNote, LibraryBook, Services } from "../contract";
+import { isReadInBackground } from "../shared";
 import { logError, openSheet, type Sheet } from "../ui";
 import { describeStructure, parseBackup, readBackupZip, type ParsedBackup } from "./backup";
-import { matchBooks, type BookMatch } from "./match";
+import { basenameOf, matchBooks, type BookMatch } from "./match";
 import { runImport, type ImportReport } from "./run";
 
 export interface VaultBackupFile {
@@ -14,6 +15,7 @@ export interface VaultBackupFile {
 export interface ImportSheetOptions {
   container: HTMLElement;
   services: Services;
+  isMobile: boolean;
   listVaultBackups(): VaultBackupFile[];
   readVaultFile(path: string): Promise<ArrayBuffer>;
   readBook(path: string): Promise<ArrayBuffer>;
@@ -55,6 +57,11 @@ const formatVaultLabel = (book: LibraryBook): string => {
 
 const sortedVaultBooks = (books: readonly LibraryBook[]): LibraryBook[] =>
   books.slice().sort((a, b) => a.path.localeCompare(b.path));
+
+const stillReading = (books: readonly LibraryBook[], isMobile: boolean): string => {
+  const count = books.filter(({ sha256, problem, size }) => sha256 === null && problem === null && isReadInBackground(size, isMobile)).length;
+  return count ? `Still reading ${count} ${count === 1 ? "book" : "books"} of your vault. More matches can turn up until that is done.` : "";
+};
 
 const removeNode = (node: Node): void => {
   node.parentNode?.removeChild(node);
@@ -110,10 +117,13 @@ interface PreviewRow {
   reason: HTMLElement | null;
   selectWrap: HTMLElement;
   select: HTMLSelectElement;
+  /** Whether a better match is waiting until the owner has left the selector. */
+  isWaiting: boolean;
 }
 
 interface PreviewUi {
   summaryDetailsEl: HTMLElement;
+  readingEl: HTMLElement;
   rows: Map<string, PreviewRow>;
 }
 
@@ -155,12 +165,13 @@ const updateRowReason = (row: PreviewRow, reason: string | null): void => {
 };
 
 export function openImportSheet(options: ImportSheetOptions): Sheet {
-  const { container, services, listVaultBackups, readVaultFile, readBook, copyText, notify, onClose } = options;
+  const { container, services, isMobile, listVaultBackups, readVaultFile, readBook, copyText, notify, onClose } = options;
 
   let stage: Stage = "choose";
   let parsed: ParsedBackup | null = null;
   let backupLabel = "";
   let matches: BookMatch[] = [];
+  let notes: BookNote[] = [];
   let selectedPaths = new Map<string, string>(); // book.sourceId -> vault path or ""
   let manualChoices = new Set<string>();
   let errorText: string | null = null;
@@ -195,10 +206,11 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
       const data = await read();
       const raw = await readBackupZip(data);
       const nextParsed = await parseBackup(raw);
+      notes = await services.highlights.notes();
       parsed = nextParsed;
       backupLabel = name;
       manualChoices = new Set();
-      matches = matchBooks(parsed.books, sortedVaultBooks(services.library.books()));
+      matches = matchBooks(parsed.books, sortedVaultBooks(services.library.books()), notes);
       selectedPaths = new Map(matches.map(match => [match.book.sourceId, match.target?.path ?? ""]));
       stage = "preview";
     } catch (error) {
@@ -324,6 +336,7 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
     el(summary, "div", "ver-import-summary-title", backupLabel || "ReadEra backup");
     const summaryDetailsEl = el(summary, "div", "ver-import-muted");
     updateSummaryDetails(summaryDetailsEl);
+    const readingEl = el(summary, "div", "ver-import-reading", stillReading(vaultBooks, isMobile));
 
     if (errorText) el(body, "div", "ver-import-error", errorText);
 
@@ -370,11 +383,11 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
 
       const selectWrap = el(card, "label", "ver-import-match-row");
       el(selectWrap, "span", "ver-import-match-label", "Vault book");
-      const select = el(selectWrap, "select", "ver-import-select");
+      const select = el(selectWrap, "select", "dropdown ver-import-select");
       select.setAttribute("aria-label", `Vault book for ${book.title}`);
       syncSelectOptions(select, vaultBooks);
 
-      const row: PreviewRow = { card, head, badge: null, reason: null, selectWrap, select };
+      const row: PreviewRow = { card, head, badge: null, reason: null, selectWrap, select, isWaiting: false };
       updateRowBadge(row, match.confidence);
       updateRowReason(row, match.reason);
 
@@ -384,10 +397,11 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
         manualChoices.add(book.sourceId);
         selectedPaths.set(book.sourceId, select.value);
       });
+      select.addEventListener("blur", () => { if (row.isWaiting) refreshPreview(); });
       rows.set(book.sourceId, row);
     }
 
-    previewUi = { summaryDetailsEl, rows };
+    previewUi = { summaryDetailsEl, readingEl, rows };
     return startBtn;
   };
 
@@ -395,7 +409,7 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
     if (stage !== "preview" || !parsed || !previewUi) return;
     const vaultBooks = sortedVaultBooks(services.library.books());
     const vaultByPath = new Map(vaultBooks.map(vb => [vb.path, vb]));
-    const nextMatches = matchBooks(parsed.books, vaultBooks);
+    const nextMatches = matchBooks(parsed.books, vaultBooks, notes);
     const nextById = new Map(nextMatches.map(m => [m.book.sourceId, m]));
     const activeEl = bodyEl?.ownerDocument.activeElement ?? null;
     const isValid = (p: string) => p !== "" && vaultByPath.has(p);
@@ -416,21 +430,33 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
       const isFocused = activeEl === row.select;
       const autoPath = nextMatch.target && isValid(nextMatch.target.path) ? nextMatch.target.path : "";
 
+      const selectedBook = vaultByPath.get(prevPath);
+      const selfMatch = selectedBook ? matchBooks([prevMatch.book], [selectedBook], notes)[0]! : null;
+      // The file of an earlier import replaces any other suggestion once it is read. Otherwise only an empty one is filled:
+      // uncertain without the owner having cleared it, it waited for that file.
+      const isLastTimes = !!nextMatch.isEarlier && !selfMatch?.isEarlier;
+      const isBetter = !manualChoices.has(id) && autoPath !== ""
+        && (isLastTimes || (prevPath === "" && (nextMatch.confidence === "certain" || prevMatch.confidence === "uncertain")));
+      row.isWaiting = isBetter && isFocused;
+
       let nextPath: string;
       let displayMatch: BookMatch;
-      if (prevPath !== "") {
-        const selectedBook = vaultByPath.get(prevPath);
-        if (selectedBook) {
+      if (isBetter && !isFocused) {
+        nextPath = autoPath;
+        displayMatch = nextMatch;
+      } else if (prevPath !== "") {
+        if (selectedBook && selfMatch) {
           nextPath = prevPath;
           if (autoPath === prevPath) {
             displayMatch = nextMatch;
           } else {
-            const selfMatch = matchBooks([prevMatch.book], [selectedBook])[0]!;
-            const reason = selfMatch.confidence === "none"
-              ? "Selected file no longer matches; please verify"
-              : nextMatch.confidence === "uncertain"
-                ? nextMatch.reason
-                : "Another vault file also matches; please verify";
+            const reason = isLastTimes
+              ? `Last time it went into ${basenameOf(autoPath)}; please check`
+              : selfMatch.confidence === "none"
+                ? "Selected file no longer matches; please verify"
+                : nextMatch.confidence === "uncertain"
+                  ? nextMatch.reason
+                  : "Another vault file also matches; please verify";
             displayMatch = { book: prevMatch.book, target: selectedBook, confidence: "uncertain", reason };
           }
         } else {
@@ -440,9 +466,6 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
             ? nextMatch
             : { ...nextMatch, target: null, confidence: "none", reason: "Previously selected file is no longer in vault" };
         }
-      } else if (!manualChoices.has(id) && !isFocused && nextMatch.confidence === "certain" && autoPath !== "") {
-        nextPath = autoPath;
-        displayMatch = nextMatch;
       } else {
         nextPath = "";
         displayMatch = nextMatch.confidence === "none" ? nextMatch : prevMatch;
@@ -461,6 +484,7 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
 
     matches = updatedMatches;
     updateSummaryDetails(previewUi.summaryDetailsEl);
+    previewUi.readingEl.textContent = stillReading(vaultBooks, isMobile);
   };
 
   const renderImporting = (body: HTMLElement): HTMLElement => {
@@ -504,7 +528,7 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
         body,
         "p",
         "ver-import-note",
-        `${report.detachedCount} ${report.detachedCount === 1 ? "book isn't" : "books aren't"} in the vault. Highlights were saved as detached notes; reading progress and shelf will be filled in when you re-run import after adding the book file.`,
+        `${report.detachedCount} ${report.detachedCount === 1 ? "book isn't" : "books aren't"} in the vault. The highlights are kept in notes all the same, and the library offers to connect them once a book's file is there. Import again after that for its reading progress and shelf.`,
       );
     }
 

@@ -56,8 +56,8 @@ it("previews, copies sanitized structure, and imports with real EPUB placement i
   await app.until("Obsidian to know the backup and epub", `
     return !!app.vault.getFileByPath("${backupPath}") && !!app.vault.getFileByPath("Books/${EPUB.file}")`);
 
-  // Wire in-memory stores onto plugin.services (so the E2E test verifies real UI + real openEpubFile
-  // regardless of whether Storage/Library are still stand-ins) and capture clipboard writes.
+  // In-memory stores, for the import's UI and the real openEpubFile alone, and a clipboard to look into.
+  // collection.e2e.ts has the whole of it.
   await app.run(`
     window.copiedText = "";
     navigator.clipboard.writeText = async text => { window.copiedText = text; };

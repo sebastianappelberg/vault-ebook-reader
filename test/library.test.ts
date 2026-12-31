@@ -2,13 +2,14 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BookInfo, BookNote, Highlight, LibraryBook, Services } from "../src/contract";
+import { MOBILE_MAX_BYTES } from "../src/shared";
 import { libraryBook } from "./fakes";
 
 vi.mock("obsidian", () => ({
   Platform: { isMobile: false },
 }));
 
-const { createLibrary, LIBRARY_VIEW_TYPE, MOBILE_MAX_BYTES, READER_VIEW_TYPE } = await import("../src/library/store");
+const { createLibrary, LIBRARY_VIEW_TYPE, READER_VIEW_TYPE } = await import("../src/library/store");
 const {
   buildBookItems, buildQuotes, filterAndSortBooks, filterAndSortQuotes, findDetachedMatches, groupBooks,
 } = await import("../src/library/match");
@@ -16,12 +17,28 @@ const { bookGeneration } = await import("../src/library/state");
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
+// Node hashes in another thread, which takes any number of turns on a busy machine.
+let hashing = 0;
+const digest = crypto.subtle.digest.bind(crypto.subtle);
+crypto.subtle.digest = async (...args) => {
+  hashing++;
+  try {
+    return await digest(...args);
+  } finally {
+    hashing--;
+  }
+};
+
+/** Lets this many turns pass in which nothing is being hashed. */
 const flush = async (ticks = 10) => {
-  for (let i = 0; i < ticks; i++) {
+  for (let quiet = 0; quiet < ticks; quiet = hashing ? 0 : quiet + 1) {
     await new Promise<void>(resolve => setTimeout(resolve, 0));
     await Promise.resolve();
   }
 };
+
+/** Only how long to wait before giving up, for a busy machine. */
+const WAIT = { timeout: 4000, interval: 1 };
 
 type EventCallback = (...args: unknown[]) => void;
 
@@ -276,17 +293,16 @@ describe("createLibrary", () => {
       activeLeaves: [READER_VIEW_TYPE],
     });
 
-    await flush(5);
-    expect(maxConcurrent).toBe(1);
-    expect(resolvers).toHaveLength(1);
-    resolvers.shift()!();
-
-    await flush(5);
-    expect(maxConcurrent).toBe(1);
-    expect(resolvers).toHaveLength(1);
-    resolvers.shift()!();
-
-    await flush(5);
+    // Hashing takes as long as it takes, so wait for each read itself. The flush after it is time in which a second one would start.
+    for (const read of [1, 2]) {
+      await vi.waitFor(() => expect(resolvers).toHaveLength(1), WAIT);
+      await flush();
+      expect(resolvers).toHaveLength(1);
+      expect(maxConcurrent).toBe(1);
+      expect(h.readBinary).toHaveBeenCalledTimes(read);
+      resolvers.shift()!();
+    }
+    await vi.waitFor(() => expect(h.library.books().map(({ title }) => title)).toEqual(["Title", "Title"]), WAIT);
     expect(h.readBinary).toHaveBeenCalledTimes(2);
     expect(maxConcurrent).toBe(1);
     h.unload();
