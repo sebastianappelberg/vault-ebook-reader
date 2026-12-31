@@ -1466,6 +1466,12 @@ export class EpubView implements BookView {
       let fixed: Spot = which === "start" ? { ...adjusting.span.end } : { ...adjusting.span.start };
       let beforeDrag: Span = { start: { ...adjusting.span.start }, end: { ...adjusting.span.end } };
       let moveCleanup: (() => void) | null = null;
+      /** How far the finger is from the end that it moves, which then doesn't jump to the finger. */
+      let grip = { x: 0, y: 0 };
+      const grab = ({ clientX, clientY }: { clientX: number; clientY: number }) => {
+        const pin = handle.firstElementChild!.getBoundingClientRect();
+        grip = { x: clientX - (pin.left + pin.right) / 2, y: clientY - (pin.top + pin.bottom) / 2 };
+      };
 
       const restore = () => {
         adjusting.span = { start: { ...beforeDrag.start }, end: { ...beforeDrag.end } };
@@ -1491,7 +1497,7 @@ export class EpubView implements BookView {
 
       const updateAt = (clientX: number, clientY: number) => {
         if (this.adjusting !== adjusting || this.destroyed) return;
-        const candidate = this.spotAtPoint(clientX, clientY, which === "end");
+        const candidate = this.spotAtPoint(clientX - grip.x, clientY - grip.y, which === "end");
         if (!candidate) return;
         const next = this.trimSpan(
           this.spotOrder(fixed, candidate) <= 0 ? { start: fixed, end: candidate } : { start: candidate, end: fixed },
@@ -1506,6 +1512,7 @@ export class EpubView implements BookView {
         event.preventDefault();
         event.stopPropagation();
         activePointer = event.pointerId;
+        grab(event);
         this.touching = true;
         beforeDrag = { start: { ...adjusting.span.start }, end: { ...adjusting.span.end } };
         fixed = which === "start" ? { ...adjusting.span.end } : { ...adjusting.span.start };
@@ -1538,6 +1545,7 @@ export class EpubView implements BookView {
         event.preventDefault();
         event.stopPropagation();
         activeTouch = true;
+        grab(event.touches[0]!);
         this.touching = true;
         beforeDrag = { start: { ...adjusting.span.start }, end: { ...adjusting.span.end } };
         fixed = which === "start" ? { ...adjusting.span.end } : { ...adjusting.span.start };

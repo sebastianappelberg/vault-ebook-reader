@@ -211,7 +211,7 @@ export interface Services {
 - **Panel** (a side panel on wide screens, a full sheet on phones) with three tabs: Contents with the current chapter marked, Highlights in the order of the book with colour, comment and chapter, and those that couldn't be placed at the end with the reason; and Search with results as they come, a count, and next / previous.
 - **Appearance:** theme, brightness, and for EPUB size, font, weight, line spacing, margins and hyphenation, for PDF zoom, crop and original colours. Changes show at once behind the sheet. Theme, brightness and text settings apply to all books of this device; zoom and crop per book. Kept in the device's local storage.
 - **Brightness** dims the page with a layer that takes no touches. It says that it can't go above the device's own.
-- **Opening** goes to this device's last place. If another device has a newer one more than one percent away, a bar offers "Go to 43 %, from iPhone" and doesn't go away until used, dismissed or the reader has scrolled on for a while. If this device's own last place can be read only after the reader has moved, it is offered in the same way, before another device's, and isn't overwritten while it is offered, unless it is within that one percent, which counts as the same place. A link to a highlight goes to the highlight instead.
+- **Opening** goes to this device's last place. If another device has a newer one more than one percent away, a bar offers "Go to 43 %, from iPhone" and doesn't go away until used, dismissed or the reader has scrolled on for a while. If this device's own last place can be read only after the reader has moved, it is offered in the same way, before another device's, and isn't overwritten while it is offered, unless it is within that one percent, which counts as the same place. If a sync brings a newer place of another device while the book is open, it is offered under the same rules, unless the owner has already moved in this book since opening it here: then the next opening offers it. A link to a highlight goes to the highlight instead.
 - At the end of a book the reader offers to put it on Have Read.
 
 ### Failures
@@ -222,7 +222,7 @@ Several independent failures in a row, and the app being killed during a write, 
 
 The same book open in several tabs shares its highlights and its place; the last movement counts. Nothing else is kept in step between tabs.
 
-Accepted limits: a failed Adjust has to be drawn again. A newer place synced after opening is offered at the next opening. If the book's file is replaced while it is open, highlights go to the old version until it is opened again.
+Accepted limits: a failed Adjust has to be drawn again. A newer place that is synced after the owner has moved in the open book is offered at the next opening. If the book's file is replaced while it is open, highlights go to the old version until it is opened again.
 
 ## The library
 

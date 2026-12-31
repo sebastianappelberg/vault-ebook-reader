@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BookRef, BookView, Capture, Highlight, HighlightStore, OpenedBook, Placement, SearchHit } from "../src/contract";
 import { DEFAULT_APPEARANCE, newHighlight, newId, sha256Hex } from "../src/shared";
+import { keeperOf } from "../src/shell/progress";
 import { Reader, type ReaderOptions } from "../src/shell/reader";
 import { Settings } from "../src/shell/settings";
 import { lastErrors, roomOf } from "../src/ui";
@@ -399,18 +400,6 @@ describe("a link to a highlight", () => {
     expect(s.message()).toBe("");
     expect(s.notify).not.toHaveBeenCalled();
   });
-});
-
-it("changes the scale in steps, within limits", async () => {
-  const s = setup();
-  await s.reader.open();
-  const [smaller, larger] = s.root.querySelectorAll<HTMLButtonElement>(".ver-scale");
-  larger!.click();
-  expect(s.view.setAppearance).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, fontSize: 1.15, zoom: 1 });
-  smaller!.click();
-  expect(s.view.setAppearance).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, fontSize: 1, zoom: 1 });
-  for (let i = 0; i < 20; i++) smaller!.click();
-  expect(s.view.setAppearance).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, fontSize: 0.5, zoom: 1 });
 });
 
 describe("full reader lifecycle", () => {
@@ -1255,6 +1244,26 @@ describe("full reader lifecycle", () => {
     const errors = lastErrors().join("\n");
     for (const where of ["reader settings couldn't be read", "reader settings couldn't be saved", "the library can't be opened"]) expect(errors).toContain(where);
     expect(errors).not.toContain("secret");
+  });
+
+  it("shows what is around a search result as the view gives it, without guessing whether it goes on", async () => {
+    const s = setupFull();
+    const { openPanelSheet } = await import("../src/shell/panel");
+    const [whole, cut] = ["a passage of thirty-five characters", "\u2026short"];
+    openPanelSheet(s.root, {
+      title: "", initialTab: "search", toc: [], currentChapter: () => null,
+      getHighlights: () => ({ highlights: [], placements: new Map(), problems: [] }),
+      onGoToToc() {}, onGoToHighlight() {}, onClearMark() {}, onSelectHit() {},
+      async *search() {
+        yield { at: { start: "", end: "" }, pos: 0, chapter: null, before: whole + " ", match: "one", after: " " + whole };
+        yield { at: { start: "", end: "" }, pos: 0, chapter: null, before: cut + " ", match: "two", after: "." };
+      },
+    });
+    const input = document.querySelector<HTMLInputElement>(".ver-search-input")!;
+    input.value = "x";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect([...document.querySelectorAll(".ver-search-snippet")].map(e => e.textContent)).toEqual([`${whole} one ${whole}`, `${cut} two.`]);
   });
 
   it("neither copies nor goes through all search results for each new one (F25)", async () => {
@@ -3323,6 +3332,165 @@ describe("full reader lifecycle", () => {
 
     s.view().scrollTo(0.2);
     expect(s.bannerText()).not.toContain("Go to 60 %, from iPhone x9z8");
+  });
+
+  describe("a newer place of another device that is synced after opening", () => {
+    const book = { path: "Books/test.epub", sha256: HASH, title: "test", author: "" };
+    const at = (hour: number) => `2026-01-02T${hour}:00:00Z`;
+    const opened = async () => {
+      const s = setupFull();
+      s.places.saveFrom("Computer a1b2", book, { at: null, pos: 0.2 }, at(10));
+      await s.reader.open();
+      expect(s.bannerText()).toBe("");
+      return s;
+    };
+
+    it("is offered in the open book, then an even newer one, and not again once dismissed", async () => {
+      const s = await opened();
+      s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.5 }, at(11));
+      await settle();
+      expect(s.bannerText()).toContain("Go to 50 %, from iPhone x9z8");
+      s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.6 }, at(12));
+      await settle();
+      expect(s.bannerText()).toContain("Go to 60 %");
+      expect(s.root.querySelectorAll(".ver-banner")).toHaveLength(1);
+
+      s.pressBtn("Dismiss", s.root);
+      s.places.saveFrom("iPhone x9z8", { ...book, sha256: "0".repeat(64) }, { at: null, pos: 0.7 }, at(13));
+      await settle();
+      expect(s.bannerText()).toBe("");
+      s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.8 }, at(14));
+      await settle();
+      s.pressBtn("Go", s.root);
+      await settle();
+      expect(s.view().place()!.pos).toBeCloseTo(0.8, 1);
+      expect(s.bannerText()).toBe("");
+    });
+
+    it("isn't if it is older than this device's or near it", async () => {
+      const s = await opened();
+      s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.5 }, "2026-01-01T10:00:00Z");
+      await settle();
+      s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.205 }, at(11));
+      await settle();
+      expect(s.bannerText()).toBe("");
+    });
+
+    it("that can't be read is told to the owner, once, and offered as soon as it can be", async () => {
+      const s = await opened();
+      const load = vi.spyOn(s.places, "load").mockRejectedValue(new Error("busy"));
+      for (const hour of [11, 12]) {
+        s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.5 }, at(hour));
+        await settle();
+      }
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(s.bannerText()).toBe("");
+      expect(s.notify.mock.calls).toEqual([["Your saved reading place couldn't be loaded: busy"]]);
+      load.mockRestore();
+      s.places.saveFrom("iPhone x9z8", { ...book, sha256: "0".repeat(64) }, { at: null, pos: 0.7 }, at(13));
+      await settle();
+      expect(s.bannerText()).toContain("Go to 50 %, from iPhone x9z8");
+    });
+
+    it("is offered, after this device's own, if the places couldn't be read at opening", async () => {
+      for (const own of [null, 0.4]) {
+        const s = setupFull();
+        if (own) s.places.saveFrom("Computer a1b2", book, { at: null, pos: own }, at(10));
+        vi.spyOn(s.places, "load").mockRejectedValueOnce(new Error("busy"));
+        await s.reader.open();
+        expect(s.bannerText()).toBe("");
+        s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.7 }, at(11));
+        await settle();
+        if (own) {
+          expect(s.bannerText()).toContain("Go to 40 %, where you were");
+          s.pressBtn("Dismiss", s.root.querySelector(".ver-banners")!);
+        }
+        expect(s.bannerText()).toContain("Go to 70 %, from iPhone x9z8");
+        expect(s.notify).toHaveBeenCalledOnce();
+      }
+    });
+
+    it("is the newest one, however slowly and in whatever order the store answers", async () => {
+      for (const isOpen of [true, false]) {
+        const places = new FakePlaceStore();
+        const answers: (() => void)[] = [];
+        let atOnce = true;
+        const { load } = places;
+        places.load = async sha256 => {
+          const found = await load.call(places, sha256);
+          if (!atOnce) await new Promise<void>(resolve => { answers.push(resolve); });
+          return found;
+        };
+        const keeper = keeperOf(places, HASH);
+        keeper.join(() => {}, () => {});
+        await keeper.open();
+        if (isOpen) keeper.arrived(0);
+        atOnce = false;
+        places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.6 }, at(11));
+        await settle();
+        places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.8 }, at(12));
+        await settle();
+        while (answers.length) { // the last one first
+          answers.pop()!();
+          await settle();
+        }
+        if (!isOpen) keeper.arrived(0);
+        expect(keeper.offer?.place.pos).toBe(0.8);
+      }
+    });
+
+    it("waits for the next opening once the owner has moved, also while it is being read", async () => {
+      for (const moveFirst of [true, false]) {
+        const s = await opened();
+        if (moveFirst) s.view().scrollTo(0.3);
+        s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.6 }, "2099-01-01T10:00:00Z");
+        if (!moveFirst) s.view().scrollTo(0.3);
+        await settle();
+        expect(s.bannerText()).toBe("");
+        s.reader.destroy();
+        await settle();
+        const next = setupFull({ readerOptions: { places: s.places } });
+        await next.reader.open();
+        expect(next.bannerText()).toContain("Go to 60 %");
+        next.reader.destroy();
+      }
+    });
+
+    it("is still the only one offered if the view shows text far above the place it opened at", async () => {
+      const s = setupFull({ readerOptions: { createView: () => container => {
+        const view = new FakeBookView(BOOK, container);
+        const { place } = view;
+        view.place = () => { const seen = place.call(view); return seen && { ...seen, pos: Math.max(0, seen.pos - 0.1) }; };
+        return view;
+      } } });
+      s.places.saveFrom("Computer a1b2", book, { at: null, pos: 0.5 }, at(10));
+      await s.reader.open();
+      expect(s.bannerText()).toBe(""); // not this device's own
+      s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.8 }, at(11));
+      await settle();
+      expect(s.bannerText()).toContain("Go to 80 %");
+    });
+
+    it("is offered where the book opens if it comes while the first places are still being read", async () => {
+      const s = setupFull();
+      s.places.saveFrom("Computer a1b2", book, { at: null, pos: 0.2 }, at(10));
+      const { load } = s.places;
+      let answer = () => {};
+      const answered = new Promise<void>(resolve => { answer = resolve; });
+      const first = vi.spyOn(s.places, "load").mockImplementationOnce(async sha256 => {
+        const found = await load.call(s.places, sha256);
+        await answered;
+        return found;
+      });
+      const opening = s.reader.open();
+      await vi.waitFor(() => expect(first).toHaveBeenCalled());
+      s.places.saveFrom("iPhone x9z8", book, { at: null, pos: 0.6 }, at(11));
+      answer();
+      await opening;
+      await settle();
+      expect(s.view().place()!.pos).toBeCloseTo(0.2, 1);
+      expect(s.bannerText()).toContain("Go to 60 %");
+    });
   });
 });
 

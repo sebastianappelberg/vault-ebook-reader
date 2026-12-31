@@ -53,7 +53,6 @@ export interface ReaderOptions {
   settings?: Settings;
 }
 
-const SCALES = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3];
 const COLOR_LIST = Object.keys(COLORS) as Color[];
 const COLOR_LABELS: Readonly<Record<Color, string>> = {
   yellow: "Yellow",
@@ -449,18 +448,6 @@ export class Reader {
     this.percentEl = element(infoRow, "span", "ver-percent");
     this.percentEl.textContent = "0 %";
 
-    // Temporary hidden scale controls kept for test/obsidian/pdf.e2e.ts compatibility
-    // (that test clicks document.querySelectorAll(".ver-scale")[1] directly).
-    for (const [label, step] of [["Smaller", -1], ["Larger", 1]] as const) {
-      const btn = element(root, "button", "ver-scale");
-      btn.type = "button";
-      btn.hidden = true;
-      btn.tabIndex = -1;
-      btn.setAttribute("aria-hidden", "true");
-      btn.setAttribute("aria-label", label);
-      btn.addEventListener("click", () => void this.changeScale(step));
-    }
-
     // Room measurement for overlay bars, updated even while bars are hidden.
     this.updateRoom();
     this.enterWindow();
@@ -596,10 +583,12 @@ export class Reader {
   private async restorePlace(keeper: PlaceKeeper) {
     const last = await keeper.open();
     if (this.destroyed || this.hasMoved) return;
+    let opened: number | undefined;
     if (last) {
       this.restoringPlace = true;
       try {
         await this.goToSpot(last);
+        opened = last.pos;
       } catch (error) {
         logError("a saved place can't be opened", error);
         this.options.notify(`The place where you were couldn't be opened: ${reason(error)}`);
@@ -608,7 +597,7 @@ export class Reader {
       }
       if (this.destroyed || this.hasMoved) return;
     }
-    keeper.arrived(this.view?.place()?.pos ?? last?.pos ?? 0);
+    keeper.arrived(this.view?.place()?.pos ?? last?.pos ?? 0, opened);
   }
 
   private async goToSpot({ at, pos }: Spot) {
@@ -1932,20 +1921,6 @@ export class Reader {
 
   private appearance(): Appearance {
     return toAppearance(this.globalSettings, this.pdfSettings);
-  }
-
-  private changeScale(step: number) {
-    const current = this.format === "pdf" ? this.pdfSettings.zoom : this.globalSettings.fontSize;
-    let index = 0;
-    let best = Infinity;
-    SCALES.forEach((value, i) => {
-      const diff = Math.abs(value - current);
-      if (diff < best) { best = diff; index = i; }
-    });
-    const next = Math.min(Math.max(index + step, 0), SCALES.length - 1);
-    const value = SCALES[next]!;
-    if (this.format === "pdf") this.setPdfSettings({ zoom: value });
-    else this.setGlobalSettings({ fontSize: value });
   }
 
   /** Shows what went wrong. Also if the book was closed meanwhile, over whatever is on screen then. */

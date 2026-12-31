@@ -63,7 +63,8 @@ export class ReaderView extends FileView {
       read: () => this.app.vault.readBinary(file),
       createView: () => this.context.createView(format),
       notify: (message, unsaved) => {
-        if (unsaved === undefined) new Notice(message, 10000);
+        // As long as it takes to read: it can lie over the buttons at the top.
+        if (unsaved === undefined) new Notice(message, Math.min(2000 + 150 * message.length, 10000));
         else this.keepText(message, unsaved);
       },
     });

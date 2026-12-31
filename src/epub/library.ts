@@ -1,5 +1,5 @@
 // The chapters of an open book as text, and finding places in them, without showing anything.
-import { findQuote, indexText, sameText, type TextIndex } from "../anchor";
+import { findQuote, hitContext, indexText, sameText, type TextIndex } from "../anchor";
 import type { Anchor, BookInfo, Highlight, Placement, Point, SearchHit, TocItem } from "../contract";
 import type { Contributor, LocalizedText, TocItem as FoliateTocItem } from "../../vendor/foliate-js/epub.js";
 import { parse } from "../../vendor/foliate-js/epubcfi.js";
@@ -29,7 +29,6 @@ const UNREAD = "this part of the book can't be read";
 const EMPTY_IDS: ReadonlyMap<string, number> = new Map();
 const INVISIBLE_SEARCH = /[\u00ad\u200b\u2060]/;
 const COMBINING_MARK = /\p{M}/u;
-const SEARCH_CONTEXT = 40;
 
 /** Documents take much memory, so only the last few are kept. Texts are small enough to keep them all. */
 const KEPT = 3;
@@ -430,18 +429,6 @@ export class Library {
       return parts.join(" ");
     };
 
-    const beforeText = (start: Spot): string => {
-      const text = this.texts[start.chapter] ?? "";
-      return cleanSearchContext(text.slice(Math.max(0, start.offset - SEARCH_CONTEXT * 8), start.offset))
-        .slice(-SEARCH_CONTEXT).replace(/^[\udc00-\udfff]/, "").trim();
-    };
-
-    const afterText = (end: Spot): string => {
-      const text = this.texts[end.chapter] ?? "";
-      return cleanSearchContext(text.slice(end.offset, end.offset + SEARCH_CONTEXT * 8))
-        .slice(0, SEARCH_CONTEXT).replace(/[\ud800-\udbff]$/, "").trim();
-    };
-
     for (let i = 0; i < this.sections.length; i++) {
       await Promise.resolve();
       if (signal.aborted || this.closed) return;
@@ -493,9 +480,8 @@ export class Library {
           at: atAnchor,
           pos: this.pos(start),
           chapter: this.heading(start, firstSource.content.ids),
-          before: beforeText(start),
-          match: cleanSearchContext(rawSlice(start, end)),
-          after: afterText(end),
+          match: cleanMatch(rawSlice(start, end)),
+          ...hitContext((this.texts[start.chapter] ?? "").slice(0, start.offset), (this.texts[end.chapter] ?? "").slice(end.offset)),
         };
         yield hit;
         if (signal.aborted || this.closed) return;
@@ -657,6 +643,6 @@ function normalizeSearchText(text: string, chapter: number): NormalizedSearch {
   return { plain: chars.join(""), chapters, starts, ends };
 }
 
-function cleanSearchContext(text: string): string {
+function cleanMatch(text: string): string {
   return text.replace(/[\u00ad\u200b\u2060]+/g, "").replace(/\s+/g, " ").trim();
 }

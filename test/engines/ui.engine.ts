@@ -17,8 +17,8 @@ describe.each(ENGINES)("%s", engine => {
     const { page, errors } = await openPage(engine);
     // From src/shell/shell.css.
     const height = await page.evaluate(() => {
-      document.querySelector("#bar")!.innerHTML = '<div class="ver-toolbar"><button class="ver-scale">A</button></div>';
-      return getComputedStyle(document.querySelector(".ver-scale")!).height;
+      document.querySelector("#bar")!.innerHTML = '<div class="ver-action-colors"><button class="ver-color-button"></button></div>';
+      return getComputedStyle(document.querySelector(".ver-color-button")!).height;
     });
     expect(height).toBe("44px");
     expect(errors).toEqual([]);

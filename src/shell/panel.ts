@@ -109,6 +109,10 @@ export function openPanelSheet(near: HTMLElement, options: PanelOptions): PanelH
       }
     };
     appendItems(toc, 0);
+    // In a long book the current chapter can be far down.
+    const current = list.querySelector(".is-current");
+    const scroller = list.closest(".ver-sheet-body");
+    if (current && scroller) scroller.scrollTop += current.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 2;
   };
 
   const renderHighlights = () => {
@@ -345,6 +349,7 @@ export function openPanelSheet(near: HTMLElement, options: PanelOptions): PanelH
     title: options.title,
     wide: "side",
     tall: true,
+    clear: true, // the match or highlight in the book is to be seen beside it
     content(body) {
       body.classList.add("ver-panel-body");
       tabs = segmented<PanelTab>(body, {

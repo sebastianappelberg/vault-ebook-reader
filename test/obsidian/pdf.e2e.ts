@@ -24,7 +24,15 @@ it("highlights real pages, and keeps them in place in every size", async () => {
   expect((await app.select(quote)).trim()).toBe(quote);
   const id = await app.highlight(quote);
   expect(await offset(id, quote)).toBeLessThan(1);
-  for (let i = 0; i < 4; i++) await app.run(`document.querySelectorAll(".ver-scale")[1].click()`);
+  await app.press("Appearance");
+  await app.sheet();
+  await app.run(`
+    const input = document.querySelector('.ver-sheet input[aria-label="Zoom"]');
+    input.value = "1.75";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));`);
+  await app.press("Close");
+  await app.noSheet();
   await expect.poll(() => offset(id, quote)).toBeLessThan(1);
   await app.screenshot("pdf-dark-zoomed");
   // In dark mode with default originalColors: false, page is darkened.

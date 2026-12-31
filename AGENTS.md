@@ -11,7 +11,7 @@ This repository is public. Commit only generated or public-domain books, and no 
 | Storage | `src/notes/` (store, format, places, editor extension) | `test/notes*`, `test/places*`, `test/obsidian/notes.e2e.ts` |
 | EPUB | `src/epub/` | `test/epub*`, `test/engines/epub.engine.ts`, `test/obsidian/epub.e2e.ts` |
 | PDF | `src/pdf/` | `test/pdf*`, `test/engines/pdf.engine.ts`, `test/obsidian/pdf.e2e.ts` |
-| Reader | `src/shell/`, `src/main.ts` | `test/shell*`, `test/report.test.ts`, `test/engines/shell.engine.ts`, `test/engines/shell.page.ts`, `test/obsidian/shell.e2e.ts`, `test/obsidian/journey.e2e.ts` |
+| Reader | `src/shell/`, `src/main.ts` | `test/shell*`, `test/report.test.ts`, `test/engines/shell.engine.ts`, `test/engines/shell.page.ts`, `test/obsidian/shell.e2e.ts`, `test/obsidian/journey.e2e.ts`, `test/obsidian/reading.e2e.ts` |
 | Library | `src/library/` | `test/library*`, `test/engines/library.engine.ts`, `test/engines/library.page.ts`, `test/obsidian/library.e2e.ts` |
 | Import | `src/import/` | `test/import*`, `test/obsidian/import.e2e.ts` |
 | Shared | `src/ui/`, `src/anchor/`, `src/shared/`, `src/contract.ts`, `test/fakes/`, `test/support/`, the harness and `app.ts` | `test/ui*`, `test/anchor*`, `test/fakes.test.ts`, `test/boundaries.test.ts`, `test/engines/ui.engine.ts`, `contract.engine.ts`, `support.engine.ts`, `test/obsidian/ui.e2e.ts` |
@@ -52,6 +52,7 @@ This repository is public. Commit only generated or public-domain books, and no 
 `src/anchor`:
 - `findQuote(text, quote, { before, after, hint })` returns `{ start, end }` in the original text, or null. `hint` runs from 0 to 1 over the given text, whitespace included. For many quotes in one text, make `indexText(text)` once and pass that.
 - `describeQuote(text, start, end)` gives `quote`, `before` and `after` for a Capture. `collapse` applies the whitespace rule, and `sameText` compares by the search's rules, for checking a stored position.
+- `hitContext(before, after)` gives `before` and `after` of a search result, with "…" where text was left out. The panel shows them as they are.
 
 `src/ui`:
 - `lineRects(range, { gap, vertical })` gives one rectangle per line, in the coordinates of the range's window. For PDF text layers use a `gap` of about 1, as they have no text between words. `mergeLines` does the same for rectangles you already have.

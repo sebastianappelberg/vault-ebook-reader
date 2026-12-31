@@ -2,6 +2,7 @@
 //
 // Only pages near the screen, and those that hold the selection, are in the document. Every page keeps its
 // place in the scroll. Positions count in the text of the file, so they don't depend on any of this.
+import { hitContext } from "../anchor";
 import type {
   Anchor, Appearance, BookFile, BookInfo, BookView, Capture, Color, CreateView, Highlight, OpenBookFile, OpenedBook,
   Place as ReadingPlace, Placement, Point, SearchHit, Tap, TocItem,
@@ -1831,14 +1832,13 @@ class PdfView implements BookView {
         const end: Place = { page: last.page, char: last.char + 1 };
         if (lastYieldedEnd && compare(start, lastYieldedEnd) < 0) continue;
         lastYieldedEnd = end;
-        const before = collapseSpaces(full.slice(Math.max(0, origStart - 200), origStart)).slice(-40).replace(/^[\udc00-\udfff]/, "").trim();
         const match = collapseSpaces(full.slice(origStart, origEnd));
-        const after = collapseSpaces(full.slice(origEnd, origEnd + 200)).slice(0, 40).replace(/[\ud800-\udbff]$/, "").trim();
         yield {
           at: { start: toPoint(start), end: toPoint(end) },
           pos: this.posOf(start),
           chapter: this.chapterFor(start.page),
-          before, match, after,
+          match,
+          ...hitContext(full.slice(0, origStart), full.slice(origEnd)),
         };
       }
 
@@ -1889,6 +1889,8 @@ class PdfView implements BookView {
 
     const handles = new Map<"start" | "end", HTMLElement>();
     let dropTurn = 0;
+    /** How far the finger is from the end that it moves, which then doesn't jump to the finger. */
+    let grip = { x: 0, y: 0 };
     const draft: PlacedEntry = entry.kind === "area"
       ? { kind: "area", area: { ...entry.area }, highlight: entry.highlight }
       : { kind: "text", start: { ...entry.start }, end: { ...entry.end }, highlight: entry.highlight };
@@ -1935,6 +1937,8 @@ class PdfView implements BookView {
       session.beforeDrag = cloneEntry(session.draft);
       session.dragging = end;
       session.capturedHandle = hitEnd;
+      const box = handles.get(end)!.getBoundingClientRect();
+      grip = { x: event.clientX - (box.left + box.right) / 2, y: event.clientY - (box.top + box.bottom) / 2 };
       session.pointerId = event.pointerId;
       if (session.draft.kind === "area") {
         const { area } = session.draft;
@@ -1955,7 +1959,7 @@ class PdfView implements BookView {
         const slot = this.slots.get(session.draft.area.page);
         const anchor = session.areaAnchor;
         if (!slot || !anchor) return;
-        const norm = this.clientToNormalized(slot, event.clientX, event.clientY);
+        const norm = this.clientToNormalized(slot, event.clientX - grip.x, event.clientY - grip.y);
         if (!norm) return;
         const enforceMin = (fixed: number, moved: number): [number, number] => {
           if (Math.abs(moved - fixed) >= MIN_AREA_FRAC) {
@@ -1976,9 +1980,10 @@ class PdfView implements BookView {
         return;
       }
 
-      const slot = this.slotAtY(event.clientY);
+      const [x, y] = [event.clientX - grip.x, event.clientY - grip.y];
+      const slot = this.slotAtY(y);
       if (!slot?.text) return;
-      const char = slot.text.charAtPoint(event.clientX, event.clientY);
+      const char = slot.text.charAtPoint(x, y);
       if (char === null) return;
       const next: Place = { page: slot.number, char };
       let { start, end } = session.draft;

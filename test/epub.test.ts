@@ -346,10 +346,15 @@ describe("search", () => {
     expect(hits.map(hit => hit.match.normalize("NFC").toLowerCase())).toEqual(["cafe", "café", "cafe"]);
     expect(hits[0]!.pos).toBeLessThan(hits[1]!.pos);
     expect(hits[1]!.pos).toBeLessThan(hits[2]!.pos);
-    expect(hits[1]!.before).toBe("Intro text before the cafe. The");
-    expect(hits[1]!.after).toBe("was extraordinary.");
+    expect(hits[1]!.before).toBe("Intro text before the cafe. The ");
+    expect(hits[1]!.after).toBe(" was extraordinary.");
     expect(hits[1]!.chapter).toBe("Part 1");
     expect(hits[2]!.chapter).toBe("Part 2");
+    // Only where text of the chapter was left out: 32 characters before the second are all there are.
+    expect(hits[0]!.after).toBe(". The caf\u00e9 was extraordinary.".normalize("NFD"));
+    const long = await collect(library, "extraordinary");
+    expect(long[0]!.before).toMatch(/^\u2026.{38,40}$/u);
+    expect(long[0]!.after).toBe(".");
 
     const soft = await collect(library, "extraordinary");
     expect(soft).toHaveLength(1);

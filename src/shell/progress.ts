@@ -49,10 +49,14 @@ export class PlaceKeeper {
   private known = false;
   /** What was read, until it is known where the owner is and so what to offer. */
   private found: SavedPlaces & { isFirst: boolean } | null = null;
+  /** When the newest place of another device was saved, among those that were compared already. */
+  private seen: string | null = null;
   /** The first is offered now, and the others after it. */
   private offers: Offer[] = [];
   /** Where the owner is, also if they only opened the book there. */
   private pos = 0;
+  /** What the view said when the book was open. Reading on is measured from there. Null until then. */
+  private shown: number | null = null;
   /** Movements are numbered as they happen, as each tab tells of its own only once it has settled. */
   private movements = 0;
   /** The number of the movement that led to `latest`. */
@@ -62,8 +66,12 @@ export class PlaceKeeper {
   /** Since the first offer: where the owner went first, and how many movements followed. */
   private since: { pos: number; movements: number } | null = null;
   private loading: Promise<boolean> | null = null;
+  /** How many tabs are waiting for the places to open the book at one. */
+  private opening = 0;
   private writing: Promise<void> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Stops listening to what a sync brings. */
+  private unwatch: (() => void) | null = null;
 
   constructor(store: PlaceStore, sha256: string, forget: () => void) {
     this.store = store;
@@ -78,8 +86,13 @@ export class PlaceKeeper {
   join(onOffer: () => void, tell: (message: string) => void): () => void {
     this.tabs.add(onOffer);
     this.tell = tell; // whichever tab does: it is the same owner, and it may be closed by then
+    this.unwatch ??= this.store.onChange(() => void this.look());
     return () => {
       this.tabs.delete(onOffer);
+      if (!this.tabs.size) {
+        this.unwatch?.();
+        this.unwatch = null;
+      }
       // The next opening begins anew, unless a place is still waiting to be written.
       void this.flush().then(() => { if (!this.tabs.size && (!this.unsaved || this.offer?.isOwn)) this.forget(); });
     };
@@ -87,13 +100,19 @@ export class PlaceKeeper {
 
   /** Where to open the book: the last place of any tab, or the saved one. Null if there is none, or it can't be read. */
   async open(): Promise<Spot | null> {
+    this.opening++;
     await this.load();
+    this.opening--;
     return this.latest ?? this.saved;
   }
 
-  /** The book is open here, without the owner having moved. */
-  arrived(pos: number) {
-    this.pos = pos;
+  /**
+   * The book is open here, without the owner having moved. `opened` is the place it was opened at: the view shows some
+   * text above it as well, so in a short book `pos` can be more than one percent before it.
+   */
+  arrived(pos: number, opened = pos) {
+    this.pos = opened;
+    this.shown = pos;
     if (!this.found) return;
     this.compare();
     this.since = { pos, movements: 0 };
@@ -158,12 +177,18 @@ export class PlaceKeeper {
     }
   }
 
+  /** One reading at a time, so the last one done is also the last one begun. */
   private load(): Promise<boolean> {
-    return this.loading ??= this.store.load(this.sha256).then(found => {
-      this.found = { ...found, isFirst: !this.known };
-      if (!this.known) this.saved = found.own;
-      this.known = true;
+    return this.loading ??= this.store.load(this.sha256).then(({ own, other }) => {
       this.failures.works(NOT_LOADED);
+      if (this.known && !this.opening) { // only a sync asked for it
+        const last = this.found?.other?.time ?? this.seen;
+        const isNewer = !!other && (last === null || Date.parse(other.time) > Date.parse(last));
+        if (this.movements || !isNewer) return true;
+      }
+      this.found = { own, other, isFirst: !this.known || !!this.found?.isFirst };
+      if (!this.known) this.saved = own;
+      this.known = true;
       if (this.unsaved && this.latest) this.compare();
       return true;
     }, error => {
@@ -172,10 +197,25 @@ export class PlaceKeeper {
     }).finally(() => { this.loading = null; });
   }
 
+  /**
+   * A sync often brings another device's place just after the book was opened. It is offered as if it had been there then,
+   * but not once the owner has moved: they are reading here now, and the next opening offers it. If the places couldn't be
+   * read at opening, this makes up for it.
+   */
+  private async look() {
+    if (this.movements) return;
+    await this.loading; // it may have begun before the change
+    if (this.movements || !this.tabs.size) return;
+    await this.load();
+    // `arrived` follows if the book is still on its way to where it opens, and `moved` if the owner is moving.
+    if (this.found && this.shown !== null && !this.movements) this.arrived(this.shown, this.pos);
+  }
+
   /** Offers the places found, and still those that the owner hasn't answered. */
   private compare() {
     const { own, other, isFirst } = this.found!;
     this.found = null;
+    if (other) this.seen = other.time;
     const waiting = this.offers.find(({ isOwn }) => !isOwn);
     // Read again for another tab, this device's is only what we wrote. One that is offered already still is.
     const offers = isFirst && own ? [{ place: own, isOwn: true }] : this.offers.filter(({ isOwn }) => isOwn);

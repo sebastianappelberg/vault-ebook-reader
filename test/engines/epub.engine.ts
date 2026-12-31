@@ -2338,8 +2338,8 @@ describe.each(ENGINES)("%s", engine => {
       }, highlight.id);
 
       const sizes = await inFrame(book, doc => [...doc.querySelectorAll<HTMLElement>(".ver-handle")].map(h => {
-        const r = h.getBoundingClientRect();
-        return { which: h.dataset.handle, w: r.width, h: r.height, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        const r = h.getBoundingClientRect(), pin = h.firstElementChild!.getBoundingClientRect();
+        return { which: h.dataset.handle, w: r.width, h: r.height, x: pin.left + pin.width / 2, y: pin.top + pin.height / 2 };
       }));
       expect(sizes).toHaveLength(2);
       for (const s of sizes) {
@@ -2356,7 +2356,7 @@ describe.each(ENGINES)("%s", engine => {
 
       // Reversed drag: drag start handle past end of text to "theta"
       const curStart = await inFrame(book, doc => {
-        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="start"]')!.getBoundingClientRect();
+        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="start"] .ver-handle-pin')!.getBoundingClientRect();
         return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       });
       const thetaRect = (await book.textRects("theta"))[0]!;
@@ -2368,6 +2368,51 @@ describe.each(ENGINES)("%s", engine => {
       // Stop removes handles
       await book.page.evaluate(() => (window as unknown as { adj: { stop(): void } }).adj.stop());
       expect(await inFrame(book, doc => doc.querySelectorAll(".ver-handle").length)).toBe(0);
+      clean(book);
+    });
+
+    it("moves an end by as much as the finger, wherever its handle is grabbed", async () => {
+      const book = await openMade(engine, {
+        chapters: [`<p>Alpha beta gamma delta epsilon zeta eta theta.</p>`],
+      });
+      const { highlight } = await book.highlight("gamma delta");
+      await book.page.evaluate(id => {
+        const drops: Capture[] = (window as unknown as { gripDrops: Capture[] }).gripDrops = [];
+        (window as unknown as { gripAdj: { stop(): void } }).gripAdj = window.harness.view!.adjust(id, c => drops.push(c));
+      }, highlight.id);
+      const drop = async (count: number) => {
+        await expect.poll(() => book.page.evaluate(() => (window as unknown as { gripDrops: Capture[] }).gripDrops.length)).toBe(count);
+        return book.page.evaluate(() => (window as unknown as { gripDrops: Capture[] }).gripDrops.at(-1)!.quote);
+      };
+      const edge = async (word: string) => { // WebKit may give a word in parts
+        const parts = await book.textRects(word);
+        return { left: Math.min(...parts.map(r => r.left)), right: Math.max(...parts.map(r => r.right)) };
+      };
+      const [beta, gamma, delta, epsilon] = [await edge("beta"), await edge("gamma"), await edge("delta"), await edge("epsilon")];
+
+      // With the mouse, at the outer side of the end's handle: 30 px from its pin, which is more than a letter or two.
+      const box = await inFrame(book, doc => doc.querySelector('.ver-handle[data-handle="end"]')!.getBoundingClientRect().toJSON() as DOMRect);
+      const from = { x: box.right - 4, y: box.bottom - 6 };
+      await book.drag(from, { x: from.x + epsilon.right - delta.right, y: from.y });
+      expect(await drop(1)).toBe("gamma delta epsilon");
+
+      // With a finger, at the outer side of the start's.
+      await inFrame(book, (doc, by) => {
+        const win = doc.defaultView!;
+        const handle = doc.querySelector<HTMLElement>('.ver-handle[data-handle="start"]')!;
+        const r = handle.getBoundingClientRect();
+        const touch = (target: EventTarget, type: string, x: number) => {
+          const event = new win.Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [{ clientX: x, clientY: r.top + 6 }] });
+          target.dispatchEvent(event);
+        };
+        touch(handle, "touchstart", r.left + 4);
+        touch(win, "touchmove", r.left + 4 + by);
+        touch(win, "touchend", 0);
+      }, beta.left - gamma.left);
+      expect(await drop(2)).toBe("beta gamma delta epsilon");
+
+      await book.page.evaluate(() => (window as unknown as { gripAdj: { stop(): void } }).gripAdj.stop());
       clean(book);
     });
 
@@ -2440,7 +2485,7 @@ describe.each(ENGINES)("%s", engine => {
 
       // Subsequent drag of start handle to "beta" still ends at "delta" (not cancelled "zeta").
       const startHandle = await inFrame(book, doc => {
-        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="start"]')!.getBoundingClientRect();
+        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="start"] .ver-handle-pin')!.getBoundingClientRect();
         return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       });
       const betaRect = (await book.textRects("beta"))[0]!;
@@ -2466,7 +2511,7 @@ describe.each(ENGINES)("%s", engine => {
       }, highlight.id);
 
       const endHandle = await inFrame(book, doc => {
-        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="end"]')!.getBoundingClientRect();
+        const r = doc.querySelector<HTMLElement>('.ver-handle[data-handle="end"] .ver-handle-pin')!.getBoundingClientRect();
         return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       });
       const zetaRect = (await book.textRects("zeta"))[0]!;
@@ -2512,7 +2557,8 @@ describe.each(ENGINES)("%s", engine => {
         const read = (which: "start" | "end") => {
           const el = doc.querySelector<HTMLElement>(`.ver-handle[data-handle="${which}"]`)!;
           const r = el.getBoundingClientRect();
-          return { side: el.dataset.side, left: r.left, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          const pin = el.firstElementChild!.getBoundingClientRect();
+          return { side: el.dataset.side, left: r.left, x: pin.left + pin.width / 2, y: pin.top + pin.height / 2 };
         };
         return { start: read("start"), end: read("end") };
       });

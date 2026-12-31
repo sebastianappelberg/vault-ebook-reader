@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { collapse, describeQuote, findQuote, indexText, sameText } from "../src/anchor";
+import { collapse, describeQuote, findQuote, hitContext, indexText, sameText } from "../src/anchor";
 import { paragraph, random } from "./fixtures/text.ts";
 
 const found = (text: string, ...rest: [string, Parameters<typeof findQuote>[2]?]) => {
@@ -116,6 +116,22 @@ describe("findQuote", () => {
     const done = performance.now();
     console.log(`${(text.length / 1e6).toFixed(1)} million characters: index ${(indexed - started).toFixed(0)} ms, 21 searches ${(done - indexed).toFixed(0)} ms`);
     expect(done - started).toBeLessThan(5000); // slow CI machines
+  });
+});
+
+describe("what is around a search result", () => {
+  it("has an ellipsis only where something was left out", () => {
+    for (const length of [0, 1, 30, 31, 39, 40]) {
+      const text = "abcdefghij".repeat(4).slice(0, length);
+      expect(hitContext(text, text)).toEqual({ before: text, after: text });
+    }
+    expect(hitContext("x" + "a".repeat(40), "b".repeat(40) + "x")).toEqual({ before: "\u2026" + "a".repeat(40), after: "b".repeat(40) + "\u2026" });
+    expect(hitContext(" \n\u00ad " + "a".repeat(40), "b".repeat(40) + " \n\u200b")).toEqual({ before: "a".repeat(40), after: "b".repeat(40) });
+    expect(hitContext("x" + " ".repeat(500) + "near ", " near" + " ".repeat(500) + "x")).toEqual({ before: "\u2026near ", after: " near\u2026" });
+  });
+  it("keeps a space next to the match, and no half of a character", () => {
+    expect(hitContext("one\n two ", ", three\n")).toEqual({ before: "one two ", after: ", three" });
+    expect(hitContext("\u{1f600}" + "a".repeat(39), "b".repeat(39) + "\u{1f600}")).toEqual({ before: "\u2026" + "a".repeat(39), after: "b".repeat(39) + "\u2026" });
   });
 });
 

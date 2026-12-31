@@ -17,12 +17,6 @@
   color: #7fd88f;
 }
 
-/* Kept for ui.engine.ts which checks the height of .ver-toolbar .ver-scale. */
-.ver-toolbar .ver-scale {
-  min-width: 44px;
-  height: 44px;
-}
-
 /* The view's own space. Obsidian turns selecting off for everything but notes. */
 .ver-book {
   position: absolute;
@@ -60,8 +54,8 @@
   transition: opacity 150ms ease-out, visibility 150ms ease-out;
 }
 
+/* Obsidian's own header is above it and leaves a phone's top edge free. */
 .is-mobile .ver-top-bar {
-  padding-top: calc(var(--size-4-1) + var(--safe-area-inset-top, 0px));
   padding-left: calc(var(--size-4-2) + var(--safe-area-inset-left, 0px));
   padding-right: calc(var(--size-4-2) + var(--safe-area-inset-right, 0px));
 }
@@ -96,6 +90,13 @@
 .clickable-icon.ver-exit-fullscreen.is-hidden {
   display: none;
 }
+
+/* It lies over the text, so it only shows for a while that there is a way out. A tap anywhere is one, and so is Escape. */
+.clickable-icon.ver-exit-fullscreen:not(:hover, :focus-visible) {
+  animation: ver-exit-fades 500ms 4s forwards;
+}
+
+@keyframes ver-exit-fades { to { opacity: 0; visibility: hidden; } }
 
 .ver-title {
   flex: 1;
@@ -194,8 +195,9 @@
   min-width: 0;
 }
 
-.ver-banner-action {
+.ver-banner button.ver-banner-action {
   flex: none;
+  min-width: 64px;
   min-height: 44px;
   padding: 0 var(--size-4-3);
 }
@@ -218,6 +220,11 @@
   padding-bottom: calc(var(--size-4-2) + max(var(--view-bottom-spacing, 0px), var(--safe-area-inset-bottom, 0px)));
 }
 
+/* Obsidian's status bar floats over the lower right corner. */
+body:not(.is-mobile) :is(.ver-action-bar, .ver-mode-bar, .ver-bottom-bar) {
+  padding-bottom: 28px;
+}
+
 /* On its side, an iPhone's camera is on the right as often as on the left. */
 .is-mobile:not(.is-android) .ver-top-bar {
   padding-right: calc(var(--size-4-2) + var(--safe-area-inset-right, 0px));
@@ -231,8 +238,9 @@
   gap: var(--size-4-1);
 }
 
-/* Swatch drawn with ::before so elementFromPoint hits the button itself (required by app.button()). */
-.ver-color-button {
+/* Swatch drawn with ::before so elementFromPoint hits the button itself (required by app.button()).
+ * Here and below, `button` with a class around it outweighs Obsidian's own rules for buttons. */
+.ver-action-colors button.ver-color-button {
   position: relative;
   flex: none;
   display: flex;
@@ -251,6 +259,7 @@
 
 .ver-color-button::before {
   content: "";
+  flex: none;
   width: 28px;
   height: 28px;
   border-radius: 50%;
@@ -268,7 +277,7 @@
   pointer-events: none;
 }
 
-.ver-color-button:focus-visible {
+.ver-action-colors button.ver-color-button:focus-visible {
   box-shadow: 0 0 0 3px var(--background-modifier-border-focus);
 }
 
@@ -351,6 +360,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* "1 / 8" and "0 %" next to each other read as one number. */
+.ver-page {
+  margin-inline-end: var(--size-4-2);
+}
+
 /* Landscape phone: single compact row for action bars. */
 @media (max-height: 480px) {
   .ver-action-bar {
@@ -365,12 +379,38 @@
   }
 }
 
-/* Full screen: hide Obsidian chrome on mobile, fill window on desktop. */
+/* Full screen: the reader fills the window, without Obsidian's own bars. */
 body.ver-fullscreen .ver-fullscreen-leaf {
+  -webkit-app-region: no-drag; /* the tabs' bar below would take the clicks at the top */
   position: fixed;
   inset: 0;
   z-index: 35;
   background: var(--background-primary);
+}
+
+/* Obsidian keeps a tab's content, also what is fixed, inside the tab, with a rule that is important itself. */
+body.ver-fullscreen .workspace-leaf:has(> .ver-fullscreen-leaf) {
+  isolation: auto;
+  contain: none !important;
+}
+
+/* It fades out what is under a phone's floating bars. */
+body.ver-fullscreen .workspace-split.mod-root {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+body.ver-fullscreen .ver-fullscreen-leaf > .view-content.ver-reader {
+  margin: 0;
+}
+
+/* The text stays clear of a phone's clock and camera. */
+body.ver-fullscreen.is-mobile .ver-fullscreen-leaf .ver-book {
+  top: var(--safe-area-inset-top, 0px);
+}
+
+body.ver-fullscreen .titlebar {
+  display: none;
 }
 
 body.ver-fullscreen .ver-fullscreen-leaf > .view-header {
@@ -547,52 +587,60 @@ body.ver-fullscreen.is-mobile .mobile-navbar {
   gap: var(--size-2-1);
 }
 
-.ver-toc-item {
+.ver-panel-body :is(button, div).ver-toc-item {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   width: 100%;
+  height: auto;
   min-height: 44px;
   padding: var(--size-4-1) var(--size-4-2);
   padding-left: calc(var(--size-4-2) + var(--ver-depth, 0) * var(--size-4-4));
   border: 0;
   border-radius: var(--radius-s);
   background: transparent;
+  box-shadow: none;
   color: var(--text-normal);
   text-align: left;
+  white-space: normal;
   cursor: pointer;
 }
 
-.ver-toc-item.is-label {
+.ver-panel-body div.ver-toc-item.is-label {
   cursor: default;
   color: var(--text-muted);
 }
 
-.ver-toc-item:not(.is-label):hover,
-.ver-toc-item:not(.is-label):focus-visible {
+.ver-panel-body button.ver-toc-item:hover,
+.ver-panel-body button.ver-toc-item:focus-visible {
   background: var(--background-modifier-hover);
 }
 
-.ver-toc-item.is-current {
+.ver-panel-body :is(button, div).ver-toc-item.is-current {
   color: var(--text-accent);
   font-weight: var(--font-semibold);
 }
 
-.ver-highlight-item {
+.ver-panel-body :is(button, div).ver-highlight-item {
   display: flex;
   align-items: flex-start;
+  justify-content: flex-start;
   gap: var(--size-4-2);
   width: 100%;
+  height: auto;
   min-height: 44px;
   padding: var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
   background: var(--background-primary);
+  box-shadow: none;
   color: var(--text-normal);
   text-align: left;
+  white-space: normal;
   cursor: pointer;
 }
 
-.ver-highlight-item.is-unplaced {
+.ver-panel-body div.ver-highlight-item.is-unplaced {
   cursor: default;
   background: var(--background-secondary);
 }
@@ -609,6 +657,7 @@ body.ver-fullscreen.is-mobile .mobile-navbar {
 .ver-highlight-content {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: var(--size-2-1);
@@ -627,7 +676,7 @@ body.ver-fullscreen.is-mobile .mobile-navbar {
 
 .ver-highlight-meta,
 .ver-highlight-reason {
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: var(--font-ui-smaller);
 }
 
@@ -662,28 +711,33 @@ body.ver-fullscreen.is-mobile .mobile-navbar {
   font-variant-numeric: tabular-nums;
 }
 
-.ver-search-hit {
+.ver-panel-body button.ver-search-hit {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: flex-start;
   gap: var(--size-2-1);
   width: 100%;
+  height: auto;
   min-height: 44px;
   padding: var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
   background: var(--background-primary);
+  box-shadow: none;
   color: var(--text-normal);
   text-align: left;
+  white-space: normal;
   cursor: pointer;
 }
 
-.ver-search-hit.is-active {
+.ver-panel-body button.ver-search-hit.is-active {
   border-color: var(--interactive-accent);
   background: var(--background-modifier-hover);
 }
 
 .ver-search-snippet {
+  overflow-wrap: anywhere;
   font-size: var(--font-ui-small);
 }
 

@@ -140,6 +140,25 @@ export function collapse(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** Enough to have CONTEXT characters left once the whitespace is collapsed. */
+const NEARBY = CONTEXT * 8;
+const HAS_TEXT = /[^\s\u00ad\u200b\u2060]/;
+const readable = (text: string) => text.replace(/[\u00ad\u200b\u2060]+/g, "").replace(/\s+/g, " ");
+
+/**
+ * What a search result shows around its match, from all the text before and after it: a chapter's or a page's. Only here
+ * is it known whether some was left out, so "\u2026" says it here. A space next to the match stays.
+ */
+export function hitContext(before: string, after: string): { before: string; after: string } {
+  const [left, right] = [readable(before.slice(-NEARBY)), readable(after.slice(0, NEARBY))];
+  const isCutBefore = HAS_TEXT.test(left.slice(0, -CONTEXT)) || HAS_TEXT.test(before.slice(0, -NEARBY));
+  const isCutAfter = HAS_TEXT.test(right.slice(CONTEXT)) || HAS_TEXT.test(after.slice(NEARBY));
+  return {
+    before: (isCutBefore ? "\u2026" : "") + left.slice(-CONTEXT).replace(/^[\udc00-\udfff]/, "").trimStart(),
+    after: right.slice(0, CONTEXT).replace(/[\ud800-\udbff]$/, "").trimEnd() + (isCutAfter ? "\u2026" : ""),
+  };
+}
+
 /** The quote and its surroundings, as a Capture holds them, for a stretch of a text. */
 export function describeQuote(text: string, start: number, end: number): { quote: string; before: string; after: string } {
   const far = CONTEXT * 8; // enough to fill the context even with much whitespace

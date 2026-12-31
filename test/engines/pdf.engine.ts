@@ -1325,6 +1325,10 @@ describe.each(ENGINES)("%s", engine => {
       });
       expect(hits).toHaveLength(2);
       expect(hits[0]!.pos).toBeLessThan(hits[1]!.pos);
+      // An ellipsis only where text was left out, and 31 to 40 characters are no sign of it.
+      expect(hits.map(({ before, after }) => [before, after])).toEqual([
+        ["Visit the ", " at noon. Split across"], ["\u2026" + "at noon. Split across two pages here. Another ".slice(-40), " visit."],
+      ]);
 
       const crossHits = await book.page.evaluate(async () => {
         const res = [];
@@ -2968,6 +2972,82 @@ describe.each(ENGINES)("%s", engine => {
       expect(ay1).toBeLessThan(0.40);
       expect(ax2).toBeCloseTo(0.43, 2);
       expect(ay2).toBeCloseTo(0.43, 2);
+      clean();
+    });
+
+    it("moves an end by as much as the finger, wherever its handle is grabbed", async () => {
+      await openCustom([{
+        content: ["Alpha beta gamma delta epsilon", "Zulu yankee xray whiskey victor", "Uniform tango sierra romeo quebec"]
+          .map((line, i) => text(line, 72, 700 - 18 * i, 14)).join(""),
+      }]);
+      await show(1);
+      const adjust = (id: string) => book.page.evaluate(id => {
+        (window as any).drops = [];
+        (window as any).session = window.harness.view!.adjust(id, cap => (window as any).drops.push(cap));
+      }, id);
+      const pin = (end: "start" | "end") => book.page.evaluate(end => {
+        const { left, right, top, bottom } = document.querySelector(`[data-handle="${end}"]`)!.getBoundingClientRect();
+        return { x: (left + right) / 2, y: (top + bottom) / 2 };
+      }, end);
+      /** Drags the handle by this much, held this far from its centre, and gives what was dropped. */
+      const pull = async (end: "start" | "end", by: { x: number; y: number }, held: { x: number; y: number }) => {
+        const at = await pin(end);
+        const from = { x: at.x + held.x, y: at.y + held.y };
+        const count = await book.page.evaluate(() => (window as any).drops.length);
+        await book.drag(from, { x: from.x + by.x, y: from.y + by.y });
+        await expect.poll(() => book.page.evaluate(() => (window as any).drops.length)).toBe(count + 1);
+        return book.page.evaluate(() => (window as any).drops.at(-1));
+      };
+      const stop = () => book.page.evaluate(() => (window as any).session.stop());
+
+      // Text. Held so far off that the finger is over another line, and other letters.
+      await book.select("yankee xray");
+      const words = (await book.capture())!;
+      await book.page.evaluate(() => window.harness.view!.clearSelection());
+      await book.show([highlight("words", words)]);
+      await adjust("words");
+      const edge = async (word: string) => { // WebKit may give a word in parts
+        const parts = await book.textRects(word);
+        return { left: Math.min(...parts.map(r => r.left)), right: Math.max(...parts.map(r => r.right)) };
+      };
+      const [xray, whiskey, yankee, zulu] = [await edge("xray"), await edge("whiskey"), await edge("yankee"), await edge("Zulu")];
+      const further = await pull("end", { x: whiskey.right - xray.right, y: 0 }, { x: 18, y: 18 });
+      expect(further.quote).toBe("yankee xray whiskey");
+      const earlier = await pull("start", { x: zulu.left - yankee.left, y: 0 }, { x: -18, y: -18 });
+      expect(earlier.quote).toBe("Zulu yankee xray whiskey");
+      await stop();
+
+      // An area. Each corner moves by exactly as much, and the other stays.
+      const page = await book.page.evaluate(() => document.querySelector('[data-page="1"] .ver-pdf-page')!.getBoundingClientRect().toJSON());
+      const corner = (at: string) => {
+        const [, x, y] = /^page=1&area=([\d.]+),([\d.]+)$/.exec(at)!.map(Number);
+        return { x: x! * page.width, y: y! * page.height };
+      };
+      const near = (at: string, x: number, y: number) => {
+        expect(Math.abs(corner(at).x - x)).toBeLessThan(1);
+        expect(Math.abs(corner(at).y - y)).toBeLessThan(1);
+      };
+      const area = (id: string, start: string, end: string) =>
+        highlight(id, { area: true, quote: "Area on page 1", at: { start: `page=1&area=${start}`, end: `page=1&area=${end}` }, pos: 0.2 });
+      await book.show([area("box", "0.2,0.2", "0.6,0.4")]);
+      await adjust("box");
+      const [left, top, right, bottom] = [0.2 * page.width, 0.2 * page.height, 0.6 * page.width, 0.4 * page.height];
+      const grown = await pull("end", { x: 30, y: 25 }, { x: -17, y: 15 });
+      near(grown.at.start, left, top);
+      near(grown.at.end, right + 30, bottom + 25);
+      const shrunk = await pull("start", { x: 20, y: 35 }, { x: 16, y: -18 });
+      near(shrunk.at.start, left + 20, top + 35);
+      near(shrunk.at.end, right + 30, bottom + 25);
+      await stop();
+
+      // The handle of the end lies over that of the start, but the finger is nearer to the start.
+      const small = 12 / page.width, low = 12 / page.height;
+      await book.show([area("small", "0.4,0.3", `${(0.4 + small).toFixed(4)},${(0.3 + low).toFixed(4)}`)]);
+      await adjust("small");
+      const moved = await pull("start", { x: -40, y: -30 }, { x: -5, y: -4 });
+      near(moved.at.start, 0.4 * page.width - 40, 0.3 * page.height - 30);
+      near(moved.at.end, 0.4 * page.width + 12, 0.3 * page.height + 12);
+      await stop();
       clean();
     });
 
