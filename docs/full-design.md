@@ -206,13 +206,23 @@ export interface Services {
 - **Bottom bar:** a slider through the book with the percentage, the page for PDFs, and the chapter. After any jump, a button leads back to where the reader was.
 - **Selecting text** shows a bar at the bottom: five colours, comment, copy, translate. A tap on a colour highlights at once. The colour used last is marked. Copy keeps line breaks. Translate opens `https://translate.google.com/?sl=auto&tl=<Obsidian's language>&op=translate&text=…` in the browser, only when tapped; for long text it says that it was shortened.
 - **A tap on a highlight** shows the same bar for it: colours to change it, comment, adjust, copy, translate, delete. Deleting asks nothing but offers Undo for some seconds. If highlights overlap, the shortest is meant.
-- **Comments** are written in a sheet that stays above the phone's keyboard, starts focused, and never loses text: closing it saves, and if saving fails the text stays on screen.
+- **Comments** are written in a sheet that stays above the phone's keyboard, starts focused, and never loses text: closing it saves, and if saving fails the text stays on screen. Accepted limit: text typed since the last save is lost if the app is killed without first going to the background, or if the notice that holds an unsaved text is dismissed.
 - **Adjust** shows the view's handles and Done / Cancel. Each new passage is saved on Done.
 - **Panel** (a side panel on wide screens, a full sheet on phones) with three tabs: Contents with the current chapter marked, Highlights in the order of the book with colour, comment and chapter, and those that couldn't be placed at the end with the reason; and Search with results as they come, a count, and next / previous.
 - **Appearance:** theme, brightness, and for EPUB size, font, weight, line spacing, margins and hyphenation, for PDF zoom, crop and original colours. Changes show at once behind the sheet. Theme, brightness and text settings apply to all books of this device; zoom and crop per book. Kept in the device's local storage.
 - **Brightness** dims the page with a layer that takes no touches. It says that it can't go above the device's own.
-- **Opening** goes to this device's last place. If another device has a newer one more than one percent away, a bar offers "Go to 43 %, from iPhone" and doesn't go away until used, dismissed or the reader has scrolled on for a while. A link to a highlight goes to the highlight instead.
+- **Opening** goes to this device's last place. If another device has a newer one more than one percent away, a bar offers "Go to 43 %, from iPhone" and doesn't go away until used, dismissed or the reader has scrolled on for a while. If this device's own last place can be read only after the reader has moved, it is offered in the same way, before another device's, and isn't overwritten while it is offered, unless it is within that one percent, which counts as the same place. A link to a highlight goes to the highlight instead.
 - At the end of a book the reader offers to put it on Have Read.
+
+### Failures
+
+The reader handles one failure at a time: a read or write that fails, is slow, or succeeds but is reported as failed; a change synced from another device between showing something and acting on it; a tab that is closed, hidden or moved to another window at any moment. In all of these no highlight or comment is lost, overwritten or deleted without the owner's say, and the reader says what went wrong.
+
+Several independent failures in a row, and the app being killed during a write, may cost what was being done at that moment: the last text typed, an Undo, a highlight that has to be made again or is there twice, or a reading place that is somewhat old. They never damage highlights or comments that were stored before.
+
+The same book open in several tabs shares its highlights and its place; the last movement counts. Nothing else is kept in step between tabs.
+
+Accepted limits: a failed Adjust has to be drawn again. A newer place synced after opening is offered at the next opening. If the book's file is replaced while it is open, highlights go to the old version until it is opened again.
 
 ## The library
 

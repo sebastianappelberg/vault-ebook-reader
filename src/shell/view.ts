@@ -1,14 +1,18 @@
-import { FileView, Notice, type TFile, type WorkspaceLeaf } from "obsidian";
-import type { CreateView, Format, HighlightStore } from "../contract";
+import { FileView, getLanguage, Menu, Notice, type TFile, type WorkspaceLeaf } from "obsidian";
+import type { BookRef, CreateView, Format, Services } from "../contract";
 import { formatOf } from "../shared";
-import { type Added, Reader } from "./reader";
+import { logError } from "../ui";
+import { type MenuAction, Reader } from "./reader";
+import type { Settings } from "./settings";
 
 export const VIEW_TYPE = "vault-ebook-reader";
 
 export interface ReaderContext {
-  store: HighlightStore;
+  services: Services;
+  settings: Settings;
   createView(format: Format): CreateView | Promise<CreateView>;
-  added(sha256: string): Added[];
+  copyReport(): Promise<void>;
+  openNote(book: BookRef): Promise<void>;
 }
 
 /** Obsidian's tab around a Reader. FileView remembers the file, so a restart opens it again. */
@@ -16,11 +20,20 @@ export class ReaderView extends FileView {
   override allowNoFile = false;
   reader: Reader | null = null;
   private readonly context: ReaderContext;
+  /** The window that is without Obsidian's own bars for us. The tab can be moved to another one meanwhile. */
+  private fullScreen: Document | null = null;
 
   constructor(leaf: WorkspaceLeaf, context: ReaderContext) {
     super(leaf);
     this.context = context;
     this.navigation = true;
+    this.register(this.containerEl.onWindowMigrated(() => this.reader?.windowChanged()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", active => {
+      if (active !== this.leaf) {
+        this.reader?.exitFullScreen();
+        void this.reader?.flushPlace();
+      }
+    }));
   }
 
   override getViewType() { return VIEW_TYPE; }
@@ -30,15 +43,29 @@ export class ReaderView extends FileView {
 
   override async onLoadFile(file: TFile) {
     this.reader?.destroy();
+    const format = formatOf(file.extension)!;
+    const { services } = this.context;
     this.reader = new Reader({
       root: this.contentEl,
       path: file.path,
       name: file.basename,
-      store: this.context.store,
+      format,
+      store: services.highlights,
+      places: services.places,
+      library: services.library,
+      settings: this.context.settings,
+      openLibrary: () => services.openLibrary(),
+      openNote: book => this.context.openNote(book),
+      copyReport: () => this.context.copyReport(),
+      language: () => getLanguage(),
+      openMenu: (event, items) => this.showMenu(event, items),
+      onFullScreen: active => this.setFullScreen(active),
       read: () => this.app.vault.readBinary(file),
-      createView: () => this.context.createView(formatOf(file.extension)!),
-      notify: message => { new Notice(message, 10000); },
-      added: this.context.added,
+      createView: () => this.context.createView(format),
+      notify: (message, unsaved) => {
+        if (unsaved === undefined) new Notice(message, 10000);
+        else this.keepText(message, unsaved);
+      },
     });
     // Not awaited: Obsidian would hold back the rest of the window for a large book.
     void this.reader.open();
@@ -47,10 +74,54 @@ export class ReaderView extends FileView {
   override async onUnloadFile() {
     this.reader?.destroy();
     this.reader = null;
+    this.setFullScreen(false);
+  }
+
+  override async onClose() {
+    this.reader?.destroy();
+    this.reader = null;
+    this.setFullScreen(false);
   }
 
   override async onRename(file: TFile) {
     await super.onRename(file);
     this.reader?.moved(file.path);
+  }
+
+  /** The last place a text can be when it couldn't be saved and its sheet is gone. */
+  private keepText(message: string, text: string) {
+    const content = createFragment();
+    content.createDiv({ text: message });
+    // A tap on a notice dismisses it, but not one that selects the text or copies it.
+    content.createDiv({ cls: "ver-unsaved-text", text }).addEventListener("click", event => event.stopPropagation());
+    const copy = content.createEl("button", { cls: "mod-cta", text: "Copy" });
+    copy.addEventListener("click", event => {
+      event.stopPropagation();
+      navigator.clipboard.writeText(text).then(() => copy.setText("Copied"), error => {
+        logError("an unsaved comment can't be copied", error);
+        copy.setText("Couldn't be copied. Tap to try again");
+      });
+    });
+    new Notice(content, 0);
+  }
+
+  private setFullScreen(active: boolean) {
+    this.containerEl.classList.toggle("ver-fullscreen-leaf", active);
+    this.fullScreen?.body.classList.remove("ver-fullscreen");
+    this.fullScreen = active ? this.containerEl.ownerDocument : null;
+    this.fullScreen?.body.classList.add("ver-fullscreen");
+  }
+
+  private showMenu(event: MouseEvent, items: readonly MenuAction[]) {
+    const menu = new Menu();
+    for (const item of items) {
+      menu.addItem(menuItem => {
+        menuItem.setTitle(item.label);
+        if (item.icon) menuItem.setIcon(item.icon);
+        if (item.checked !== undefined) menuItem.setChecked(item.checked);
+        menuItem.onClick(() => item.onClick());
+      });
+    }
+    menu.showAtMouseEvent(event);
   }
 }

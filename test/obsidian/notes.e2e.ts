@@ -20,7 +20,8 @@ const make = (id: string, more: Partial<Highlight> = {}): Highlight => ({
 });
 const noteWith = (...highlights: Highlight[]) => highlights.reduce((text, h) => insertHighlight(text, SHA, h), newNote(BOOK));
 const ids = (text: string | null) => parseNote(text ?? "").entries.map(entry => entry.highlight.id);
-const markdown = () => app.files().filter(path => path.endsWith(".md"));
+/** Every Markdown file but the reading places, which the reader may save at any time. */
+const markdown = () => app.files().filter(path => path.endsWith(".md") && !path.startsWith("Book notes/Reading places/"));
 const shown = (count: number) => app.until(`${count} highlights`, `return Object.keys(testing.highlights()).length === ${count}`);
 
 let app: App;
@@ -28,6 +29,13 @@ afterEach(() => {
   expect(app.errors).toEqual([]);
   expect(app.requests).toEqual([]);
 });
+
+/** Taps a highlight on this text, which shows its bar. */
+async function tapHighlight(text: string) {
+  const { start } = await app.locate(text);
+  await app.click({ x: start.x + 20, y: start.y });
+  await app.until("the bar of the highlight", `return !document.querySelector(".ver-action-bar.is-highlight").classList.contains("is-hidden")`);
+}
 
 /** Opens a note beside the book, and waits until its text is there. */
 async function openNote(path: string, mode: "source" | "preview") {
@@ -132,7 +140,8 @@ it.each([
   expect(await app.run(`return noteLeaf.view.getViewData()`)).toBe(text);
 
   expect(await app.run(`app.workspace.setActiveLeaf(app.workspace.getLeavesOfType("vault-ebook-reader")[0]); return true`)).toBe(true);
-  expect(await app.command("remove-last-highlight")).toBe(true);
+  await tapHighlight(SECOND);
+  await app.press("Delete");
   await expect.poll(() => ids(app.read(NOTE))).toEqual(["aaaaaaaaaa"]);
   expect(app.read(NOTE)).toContain(TYPED);
 });
@@ -218,13 +227,15 @@ it("refuses to remove a highlight that is also in another note, and names both",
   expect(ids(text)).toEqual([id]);
   app.write("Other copy.md", text);
   await app.until("Obsidian to know the copy", `return !!app.vault.getFileByPath("Other copy.md")`);
-  expect(await app.command("remove-last-highlight")).toBe(true);
+  await tapHighlight(UNIQUE);
+  await app.press("Delete");
   await expect.poll(() => app.message()).toMatch(/more than once, in Elsewhere\/Copy\.md and Other copy\.md\./);
   expect(app.read("Elsewhere/Copy.md")).toBe(text);
   expect(app.read("Other copy.md")).toBe(text);
   rmSync(join(app.vault, "Other copy.md"));
   await app.until("the copy to be gone", `return !app.vault.getFileByPath("Other copy.md")`);
-  expect(await app.command("remove-last-highlight")).toBe(true);
+  await tapHighlight(UNIQUE);
+  await app.press("Delete");
   await expect.poll(() => ids(app.read("Elsewhere/Copy.md"))).toEqual([]);
   // The note is still the book's.
   await app.highlight(SECOND);
@@ -266,13 +277,14 @@ it("leaves a comment alone that was written since, and removes it only for whoev
   app = await openApp({ books: [EPUB.file] });
   await app.openBook(PATH, UNIQUE);
   await app.highlight(UNIQUE);
+  await tapHighlight(UNIQUE);
   const text = app.read(NOTE)!;
   const quote = text.split("\n").find(line => line.startsWith("> [!quote"))!;
   app.write(NOTE, text.replace(quote, quote + "\n> My comment"));
   await app.until("the reader to have the comment", `return app.workspace.getLeavesOfType("vault-ebook-reader")[0].view.reader.highlights[0]?.comment === "My comment"`);
   const edited = app.read(NOTE);
-  expect(await app.command("remove-last-highlight")).toBe(true);
-  await expect.poll(() => app.message()).toContain("it was changed in the note since it was added");
+  await app.press("Delete"); // of the highlight as its bar was opened for, before the comment
+  await expect.poll(() => app.message()).toContain("couldn't be removed: it has changed in the note meanwhile");
   expect(app.read(NOTE)).toBe(edited);
   await app.run(`
     const { highlights } = app.plugins.plugins["vault-ebook-reader"].services;
@@ -351,9 +363,10 @@ it("removes a highlight from a note that was moved, although Obsidian hasn't not
   renameSync(join(app.vault, NOTE), join(app.vault, moved));
   await new Promise(resolve => setTimeout(resolve, 500));
   expect(await app.run(`return [!!app.vault.getFileByPath(${JSON.stringify(NOTE)}), !!app.vault.getFileByPath("${moved}")]`)).toEqual([true, false]);
-  expect(await app.command("remove-last-highlight")).toBe(true);
+  await tapHighlight(UNIQUE);
+  await app.press("Delete");
   await expect.poll(() => ids(app.read(moved))).toEqual([]);
-  await expect.poll(() => app.command("remove-last-highlight")).toBe(false);
+  expect(await app.message()).toBe("");
   await shown(0);
   expect(markdown().sort()).toEqual(["Deep/er/Mine.md", moved].sort());
 });

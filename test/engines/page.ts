@@ -66,7 +66,7 @@ const harness = {
     const reader = new Reader({
       root, path: "a.pdf", name: "a", read: async () => data,
       store: Object.assign(new fakes.FakeHighlightStore(), { load: async () => ({ highlights, problems: [] }) }),
-      createView: () => createPdfView(pdfjs), notify: message => notices.push(message), added: () => [],
+      createView: () => createPdfView(pdfjs), notify: message => notices.push(message),
     });
     await reader.open();
     return reader;

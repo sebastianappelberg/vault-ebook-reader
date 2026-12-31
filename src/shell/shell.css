@@ -1,19 +1,23 @@
-.workspace-leaf-content .view-content.ver-reader {
-  display: flex;
-  flex-direction: column;
+/* Full-bleed reader layout. Do NOT override color or background-color for the default "obsidian" theme,
+ * because epub.e2e.ts compares the EPUB frame against getComputedStyle(leaf.view.contentEl). */
+.workspace-leaf-content .view-content.ver-reader,
+.ver-reader {
+  position: relative;
   overflow: hidden;
   padding: 0;
 }
 
-.ver-toolbar {
-  display: flex;
-  flex: none;
-  justify-content: flex-end;
-  gap: var(--size-4-2);
-  padding: var(--size-2-2) var(--size-4-3);
-  border-bottom: 1px solid var(--background-modifier-border);
+.ver-reader[data-theme="sepia"] {
+  background: #f4ecd8;
+  color: #4a3a28;
 }
 
+.ver-reader[data-theme="console"] {
+  background: #0c0f0c;
+  color: #7fd88f;
+}
+
+/* Kept for ui.engine.ts which checks the height of .ver-toolbar .ver-scale. */
 .ver-toolbar .ver-scale {
   min-width: 44px;
   height: 44px;
@@ -21,78 +25,694 @@
 
 /* The view's own space. Obsidian turns selecting off for everything but notes. */
 .ver-book {
-  position: relative;
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   overflow: hidden;
   -webkit-user-select: text;
   user-select: text;
 }
 
-/* Always there and always at least this tall, so that the book doesn't move when Highlight appears. */
-.ver-bar {
+/* Brightness dimming overlay: never intercepts touches. */
+.ver-dimmer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  background: #000;
+  opacity: calc(1 - var(--ver-brightness, 1));
+}
+
+/* Overlay top bar. */
+.ver-top-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
   display: flex;
-  flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--size-4-3);
-  min-height: 64px;
-  padding: var(--size-4-2) var(--size-4-3);
-  border-top: 1px solid var(--background-modifier-border);
+  gap: var(--size-4-1);
+  min-height: 52px;
+  padding: var(--size-4-1) var(--size-4-2);
+  border-bottom: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
+  color: var(--text-normal);
+  transition: opacity 150ms ease-out, visibility 150ms ease-out;
 }
 
-/* Obsidian's status bar covers the bottom right corner of the window. */
-body:not(.is-mobile) .ver-bar {
-  flex-direction: row-reverse;
+.is-mobile .ver-top-bar {
+  padding-top: calc(var(--size-4-1) + var(--safe-area-inset-top, 0px));
+  padding-left: calc(var(--size-4-2) + var(--safe-area-inset-left, 0px));
+  padding-right: calc(var(--size-4-2) + var(--safe-area-inset-right, 0px));
 }
 
-/* Above the phone's own navigation. */
-.is-mobile .ver-bar {
-  padding-bottom: calc(var(--size-4-2) + max(var(--view-bottom-spacing, 0px), var(--safe-area-inset-bottom, 0px)));
+.ver-top-bar.is-hidden,
+.ver-bottom-bar.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
-/* On its side, an iPhone's camera is on the right as often as on the left. Obsidian leaves room on the left only. */
-.is-mobile:not(.is-android) .workspace-leaf-content .view-content.ver-reader {
-  padding-right: var(--safe-area-inset-right, 0px);
+.clickable-icon.ver-exit-fullscreen {
+  position: absolute;
+  top: calc(var(--size-4-2) + var(--safe-area-inset-top, 0px));
+  right: calc(var(--size-4-2) + var(--safe-area-inset-right, 0px));
+  z-index: 11;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 50%;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  opacity: 0.45;
+  box-shadow: var(--shadow-s, 0 2px 6px rgb(0 0 0 / 15%));
 }
 
-/* A phone on its side: one row for all buttons, or there is hardly a line of the book left. */
-@media (max-height: 480px) {
-  .workspace-leaf-content .view-content.ver-reader {
-    display: grid;
-    grid-template: "book book" minmax(0, 1fr) "size bar" auto / auto minmax(0, 1fr);
-  }
-
-  .ver-book { grid-area: book; }
-  .ver-bar { grid-area: bar; }
-
-  .ver-toolbar {
-    grid-area: size;
-    padding-block: var(--size-4-2);
-    border-top: 1px solid var(--background-modifier-border);
-    border-bottom: 0;
-  }
+.clickable-icon.ver-exit-fullscreen:hover,
+.clickable-icon.ver-exit-fullscreen:focus-visible {
+  opacity: 0.95;
 }
 
-.ver-message {
+.clickable-icon.ver-exit-fullscreen.is-hidden {
+  display: none;
+}
+
+.ver-title {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Overlay bottom chrome stack. */
+.ver-bottom-chrome {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.ver-bottom-chrome > * {
+  pointer-events: auto;
+}
+
+.ver-bottom-chrome > .is-hidden {
+  display: none;
+}
+
+/* Bottom bar keeps layout space when hidden for consistent room, while becoming inert. */
+.ver-bottom-chrome > .ver-bottom-bar.is-hidden {
+  display: flex;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Let touches/swipes pass through non-interactive regions of the overlay bottom bar to the book below. */
+.ver-bottom-chrome > .ver-bottom-bar {
+  pointer-events: none;
+}
+
+.ver-bottom-bar:not(.is-hidden) .ver-slider-input,
+.ver-bottom-bar:not(.is-hidden) button {
+  pointer-events: auto;
+}
+
+/* Hide normal bottom bar visually when an action/mode bar is active in its place. */
+.ver-bottom-chrome.has-mode > .ver-bottom-bar {
+  display: none;
+}
+
+/* Status / error bar. Empty takes no vertical space. */
+.ver-message {
+  padding: var(--size-4-1) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
+}
+
+.ver-message:empty {
+  display: none;
 }
 
 .ver-message.is-error {
   color: var(--text-error);
 }
 
-.ver-bar .ver-highlight {
-  flex: none;
-  min-width: 128px;
-  height: 48px;
-  font-size: var(--font-ui-medium);
+/* Banners (Continue reading, Undo delete, Have Read). */
+.ver-banners {
+  display: flex;
+  flex-direction: column;
 }
 
-.ver-bar .ver-highlight.is-hidden {
+.ver-banners:empty {
+  display: none;
+}
+
+.ver-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  min-height: 52px;
+  padding: var(--size-4-1) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+}
+
+.ver-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ver-banner-action {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--size-4-3);
+}
+
+/* Selection & tap-highlight bars. */
+.ver-action-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+.is-mobile .ver-action-bar,
+.is-mobile .ver-mode-bar,
+.is-mobile .ver-bottom-bar {
+  padding-left: calc(var(--size-4-3) + var(--safe-area-inset-left, 0px));
+  padding-right: calc(var(--size-4-3) + var(--safe-area-inset-right, 0px));
+  padding-bottom: calc(var(--size-4-2) + max(var(--view-bottom-spacing, 0px), var(--safe-area-inset-bottom, 0px)));
+}
+
+/* On its side, an iPhone's camera is on the right as often as on the left. */
+.is-mobile:not(.is-android) .ver-top-bar {
+  padding-right: calc(var(--size-4-2) + var(--safe-area-inset-right, 0px));
+}
+
+.ver-action-colors,
+.ver-action-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: var(--size-4-1);
+}
+
+/* Swatch drawn with ::before so elementFromPoint hits the button itself (required by app.button()). */
+.ver-color-button {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.ver-color-button::before {
+  content: "";
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--ver-swatch);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 20%);
+  pointer-events: none;
+}
+
+.ver-color-button.is-selected::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 2px solid var(--text-normal);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.ver-color-button:focus-visible {
+  box-shadow: 0 0 0 3px var(--background-modifier-border-focus);
+}
+
+.ver-color-button:disabled {
+  opacity: 0.4;
+}
+
+.ver-color-button.is-hidden {
   visibility: hidden;
+}
+
+/* Mode bars (Adjust, PDF Area pick, mobile Search navigation). */
+.ver-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  min-height: 56px;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.ver-mode-label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.ver-mode-button {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--size-4-3);
+}
+
+/* Normal bottom progress bar. */
+.ver-bottom-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+  padding: var(--size-2-2) var(--size-4-3) var(--size-4-2);
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  transition: opacity 150ms ease-out, visibility 150ms ease-out;
+}
+
+.ver-bottom-info {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  min-height: 24px;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.ver-jump-back {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--size-4-2);
+  font-size: var(--font-ui-small);
+}
+
+.ver-jump-back.is-hidden {
+  display: none;
+}
+
+.ver-chapter {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ver-page,
+.ver-percent {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Landscape phone: single compact row for action bars. */
+@media (max-height: 480px) {
+  .ver-action-bar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .ver-action-colors,
+  .ver-action-buttons {
+    gap: 2px;
+  }
+}
+
+/* Full screen: hide Obsidian chrome on mobile, fill window on desktop. */
+body.ver-fullscreen .ver-fullscreen-leaf {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  background: var(--background-primary);
+}
+
+body.ver-fullscreen .ver-fullscreen-leaf > .view-header {
+  display: none;
+}
+
+body.ver-fullscreen.is-mobile .mobile-navbar {
+  display: none;
+}
+
+/* Fallback popover menu (used in jsdom / harness without Obsidian's Menu). */
+.menu.ver-menu {
+  position: fixed;
+  z-index: var(--layer-menu, 65);
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: var(--size-4-1);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-l);
+}
+
+.menu.ver-menu .menu-item {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--size-4-3);
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-normal);
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu.ver-menu .menu-item:hover,
+.menu.ver-menu .menu-item:focus-visible {
+  background: var(--background-modifier-hover);
+}
+
+.menu.ver-menu .menu-item.is-checked::before {
+  content: "✓ ";
+  margin-right: var(--size-4-1);
+}
+
+/* Comment sheet. */
+.ver-comment-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-3);
+}
+
+.ver-comment-quote {
+  padding: var(--size-4-2) var(--size-4-3);
+  border-left: 3px solid var(--ver-quote-color, var(--ver-yellow));
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  white-space: pre-line;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.ver-comment-input {
+  width: 100%;
+  min-height: 110px;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font: inherit;
+}
+
+.ver-comment-error {
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+}
+
+.ver-comment-error.is-saving {
+  color: var(--text-muted);
+}
+
+.ver-comment-error:empty {
+  display: none;
+}
+
+.ver-comment-theirs {
+  max-height: 140px;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-left: 3px solid var(--text-error);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+  white-space: pre-line;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ver-comment-theirs[hidden] {
+  display: none;
+}
+
+.ver-comment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--size-4-2);
+}
+
+.ver-comment-button {
+  min-width: 96px;
+  min-height: 44px;
+}
+
+.ver-comment-button[hidden] {
+  display: none;
+}
+
+/* In a notice, when the reader was closed and the comment couldn't be saved. */
+.ver-unsaved-text {
+  max-height: 40vh;
+  margin: var(--size-4-2) 0;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.ver-unsaved-text + button {
+  min-height: 44px;
+}
+
+/* Panel sheet (Contents, Highlights, Search). */
+.ver-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-3);
+}
+
+.ver-panel-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.ver-panel-empty,
+.ver-panel-problem {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  padding: var(--size-4-2) 0;
+}
+
+.ver-panel-problem {
+  color: var(--text-error);
+}
+
+.ver-panel-heading {
+  margin-top: var(--size-4-3);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
+}
+
+.ver-toc-list,
+.ver-highlights-list,
+.ver-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+}
+
+.ver-toc-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: var(--size-4-1) var(--size-4-2);
+  padding-left: calc(var(--size-4-2) + var(--ver-depth, 0) * var(--size-4-4));
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-normal);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ver-toc-item.is-label {
+  cursor: default;
+  color: var(--text-muted);
+}
+
+.ver-toc-item:not(.is-label):hover,
+.ver-toc-item:not(.is-label):focus-visible {
+  background: var(--background-modifier-hover);
+}
+
+.ver-toc-item.is-current {
+  color: var(--text-accent);
+  font-weight: var(--font-semibold);
+}
+
+.ver-highlight-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ver-highlight-item.is-unplaced {
+  cursor: default;
+  background: var(--background-secondary);
+}
+
+.ver-highlight-dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--ver-item-color, var(--ver-yellow));
+}
+
+.ver-highlight-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+}
+
+.ver-highlight-quote {
+  white-space: pre-line;
+  font-size: var(--font-ui-small);
+}
+
+.ver-highlight-comment {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  white-space: pre-line;
+}
+
+.ver-highlight-meta,
+.ver-highlight-reason {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.ver-search-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.ver-search-input {
+  width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0 var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.ver-search-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.ver-search-status {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.ver-search-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--size-2-1);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ver-search-hit.is-active {
+  border-color: var(--interactive-accent);
+  background: var(--background-modifier-hover);
+}
+
+.ver-search-snippet {
+  font-size: var(--font-ui-small);
+}
+
+.ver-search-match {
+  background: var(--ver-yellow);
+  color: #000;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+/* Appearance sheet. */
+.ver-appearance-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-3);
+}
+
+.ver-appearance-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+}
+
+.ver-appearance-label {
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.ver-appearance-note {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
 }

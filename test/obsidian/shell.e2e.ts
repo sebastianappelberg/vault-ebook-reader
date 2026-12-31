@@ -1,6 +1,6 @@
 // The shell: opening, the bar, links, restart and the phone's layout. Holds for any view and any store.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { EPUB, fixture, PDF, UNIQUE } from "../fixtures/books.ts";
@@ -8,6 +8,11 @@ import { openApp, type App } from "./app.ts";
 
 const VIEW = `app.workspace.getLeavesOfType("vault-ebook-reader")`;
 const collapsed = (text: string) => text.replace(/\s+/g, " ").trim();
+/** The middle of the first line of a text. */
+async function onText(text: string) {
+  const { start } = await app.locate(text);
+  return { x: start.x + 20, y: start.y };
+}
 let app: App;
 afterEach(() => {
   expect(app.errors).toEqual([]);
@@ -26,10 +31,21 @@ it.each([
   expect(await app.selectedText()).toBe("");
   expect(await app.message()).toBe("");
 
-  expect(await app.command("remove-last-highlight")).toBe(true);
+  await app.click(await onText(UNIQUE));
+  await app.press("Delete");
   await app.until("the highlight to go", `return !Object.keys(testing.highlights()).length`);
-  expect(await app.command("remove-last-highlight")).toBe(false);
+  expect(await app.message()).toBe("");
   expect(readFileSync(join(app.vault, "Books", file)).equals(fixture(file))).toBe(true); // the book is untouched
+});
+
+it("has no command that removes a highlight, as only the owner can point at one", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  await app.highlight(UNIQUE);
+  expect(await app.command("copy-test-report")).toBe(true); // so this is how ours are found
+  const ours = await app.run<string[]>(`return Object.keys(app.commands.commands).filter(id => id.startsWith("vault-ebook-reader:"))`);
+  expect(ours).toContain("vault-ebook-reader:open-in-reader");
+  expect(ours.filter(id => /remove|delete|last/.test(id))).toEqual([]);
 });
 
 it("leaves PDFs to Obsidian unless asked", async () => {
@@ -57,6 +73,13 @@ it("says so when a file isn't a book", async () => {
   await app.until("the message", `return document.querySelector(".ver-message.is-error")`);
   expect(await app.message()).toMatch(/^This book couldn't be opened: /);
   expect((await app.notices()).join()).toContain("couldn't be opened");
+
+  // The whole file has arrived by now: the same tab opens it.
+  writeFileSync(join(app.vault, "Books/broken.epub"), fixture(EPUB.file));
+  await app.until("Obsidian to know it", `return app.vault.getFileByPath("Books/broken.epub").stat.size > 100`);
+  await app.run(`await app.plugins.plugins["vault-ebook-reader"].services.openBook("Books/broken.epub")`);
+  await app.until("the book's text", `return testing.has(${JSON.stringify(UNIQUE)})`);
+  expect(await app.message()).toBe("");
   app.errors.length = 0; // a view may log the reason
 });
 
@@ -84,6 +107,129 @@ it("opens a link to a highlight, in a book that is closed and has been moved", a
   await app.until("the notice", `return [...document.querySelectorAll(".notice")].some(e => e.innerText.includes("isn't in the vault"))`);
 });
 
+it("keeps a comment that can't be saved on screen, and in a notice once the book is closed", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  await app.select(UNIQUE);
+  await app.run(`app.plugins.plugins["vault-ebook-reader"].services.highlights.add = async () => { throw new Error("read-only"); }`);
+  await app.press("Comment");
+  await app.sheet();
+  await app.type("My only copy");
+  await app.press("Save");
+  await app.until("the message", `return document.querySelector(".ver-comment-error").textContent.includes("read-only")`);
+  await app.screenshot("comment-failed");
+  await app.press("Copy text");
+  await app.until("the copy", `return await navigator.clipboard.readText() === "My only copy"`);
+  await app.run(`await navigator.clipboard.writeText(""); ${VIEW}[0].detach()`);
+  await app.noSheet();
+
+  const middle = (selector: string): Promise<{ x: number; y: number }> => app.until(selector, `
+    const box = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
+    return box?.width && { x: box.x + box.width / 2, y: box.y + box.height / 2 };`);
+  await app.until("the notice", `return document.querySelector(".notice .ver-unsaved-text")?.textContent === "My only copy"`);
+  await app.screenshot("comment-notice");
+  await app.click(await middle(".notice .ver-unsaved-text"));
+  await app.click(await middle(".notice button"));
+  await app.until("the copy", `return await navigator.clipboard.readText() === "My only copy"`);
+  await new Promise(resolve => setTimeout(resolve, 11_000)); // longer than other notices stay
+  expect((await app.notices()).join()).toContain("The comment couldn't be saved: read-only");
+  await app.click(await middle(".notice .ver-unsaved-text + button")); // still there to be tapped
+  expect(readdirSync(join(app.vault), { recursive: true }).filter(name => String(name).endsWith(".md"))).toEqual([]);
+  app.errors.length = 0;
+});
+
+it("changes a comment in the note, and shows what is stored after a failure was given up", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  await app.select(UNIQUE);
+  const note = () => readdirSync(join(app.vault, "Book notes")).filter(name => name.endsWith(".md")).map(name => app.read("Book notes/" + name)).join();
+  const comment = () => app.run<string>(`return document.querySelector(".ver-comment-input").value`);
+  // Written, but reported as failed, and the note can't be read right after that.
+  await app.run(`
+    const store = app.plugins.plugins["vault-ebook-reader"].services.highlights, { add, load } = store;
+    store.add = async (...args) => {
+      store.add = add;
+      await add(...args);
+      store.load = async () => { store.load = load; throw new Error("busy"); };
+      throw new Error("answer lost");
+    }`);
+  await app.press("Comment");
+  await app.sheet();
+  await app.type("First words");
+  await app.press("Save");
+  await app.until("the message", `return document.querySelector(".ver-comment-error").textContent.includes("answer lost")`);
+  await app.press("Close without saving");
+  await app.noSheet();
+  await app.until("the bar of the highlight", `return !document.querySelector(".ver-action-bar.is-highlight").classList.contains("is-hidden")`);
+  await app.press("Comment");
+  await app.sheet();
+  expect(await comment()).toBe("First words");
+  await app.press("Close");
+  await app.noSheet();
+  expect(note()).toContain("> First words");
+
+  await app.press("Comment");
+  await app.sheet();
+  await app.run(`document.querySelector(".ver-comment-input").value = "Other words\\nand more "`);
+  await app.press("Save");
+  await app.noSheet();
+  await expect.poll(note).toContain("> Other words\n> and more ");
+  expect(note()).not.toContain("First words");
+  await app.press("Comment");
+  await app.sheet();
+  expect(await comment()).toBe("Other words\nand more ");
+  app.errors.length = 0; // the failure above
+});
+
+it("shows a comment that was changed in the note, and replaces it only when asked", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  await app.select(UNIQUE);
+  await app.press("Comment");
+  await app.sheet();
+  await app.type("First words");
+  const path = await app.run<string>(`
+    const { reader } = ${VIEW}[0].view;
+    window.dispatchEvent(new Event("pagehide")); // saves, and the sheet stays
+    while (!reader.highlights.length) await new Promise(resolve => setTimeout(resolve, 50));
+    return (await app.plugins.plugins["vault-ebook-reader"].services.highlights.notes())[0].path`);
+  app.write(path, app.read(path)!.replace("First words", "Words of another device"));
+  await app.until("Obsidian to read it", `return (await app.vault.cachedRead(app.vault.getFileByPath(${JSON.stringify(path)}))).includes("another device")`);
+  await app.type(", and more");
+  await app.press("Save");
+  await app.until("the other comment", `return document.querySelector(".ver-comment-theirs").textContent === "Words of another device"`);
+  await app.screenshot("comment-changed-elsewhere");
+  expect(app.read(path)).toContain("> Words of another device");
+  await app.press("Replace with mine");
+  await app.noSheet();
+  await expect.poll(() => app.read(path)).toContain("> First words, and more");
+  app.errors.length = 0; // the refusal
+});
+
+it("gives a window its bars back when a tab in full screen moves to another one, and listens there (F53)", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  const hidden = `document.body.classList.contains("ver-fullscreen")`;
+  await app.run(`${VIEW}[0].view.reader.setFullScreen(true)`);
+  expect(await app.run(`return ${hidden}`)).toBe(true);
+  await app.run(`app.workspace.moveLeafToPopout(${VIEW}[0])`);
+  await app.until("the tab in the other window", `return ${VIEW}[0].view.containerEl.ownerDocument !== document`);
+  const popout = `${VIEW}[0].view.containerEl.ownerDocument`;
+  await app.until("the book there", `return ${VIEW}[0].view.contentEl.querySelector("iframe")?.contentDocument?.body?.innerText.trim()`);
+  await app.run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  expect(await app.run(`return ${VIEW}[0].view.reader.fullScreen`)).toBe(true);
+  await app.run(`${popout}.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  expect(await app.run(`return ${VIEW}[0].view.reader.fullScreen`)).toBe(false);
+  expect(await app.run(`return ${hidden}`)).toBe(false);
+
+  // Before the five seconds are over.
+  const places = () => app.files().filter(path => path.startsWith("Book notes/Reading places/")).map(path => app.read(path)).join();
+  expect(places()).toBe("");
+  await app.run(`await ${VIEW}[0].view.reader.goToPos(0.5)`);
+  await app.run(`${popout}.defaultView.dispatchEvent(new Event("pagehide"))`);
+  await expect.poll(places, { timeout: 3000 }).toMatch(/ [45]\d % %%/);
+});
+
 it("opens the book again after a restart", async () => {
   app = await openApp({ books: [EPUB.file] });
   await app.openBook("Books/" + EPUB.file, UNIQUE);
@@ -92,7 +238,7 @@ it("opens the book again after a restart", async () => {
   expect(await app.run(`return ${VIEW}.map(leaf => leaf.view.file.path)`)).toEqual(["Books/" + EPUB.file]);
 });
 
-it("changes the size, and the highlight stays on its text", async () => {
+it("changes the size through Appearance, and the highlight stays on its text", async () => {
   app = await openApp({ books: [EPUB.file] });
   await app.openBook("Books/" + EPUB.file, UNIQUE);
   const id = await app.highlight(UNIQUE);
@@ -105,15 +251,109 @@ it("changes the size, and the highlight stays on its text", async () => {
   expect(await misplaced()).toBeLessThan(2);
   const height = () => app.run<number>(`const [r] = testing.textRects(${JSON.stringify(UNIQUE)}); return r.bottom - r.top`);
   const before = await height();
-  await app.run(`const larger = document.querySelectorAll(".ver-scale")[1]; for (let i = 0; i < 3; i++) larger.click()`);
+  await app.press("Appearance");
+  await app.sheet();
+  expect(await app.run(`return document.querySelector(".ver-sheet-layer")?.classList.contains("is-clear")`)).toBe(true);
+  await app.run(`
+    const input = document.querySelector('.ver-sheet input[aria-label="Font size"]');
+    input.value = "1.5";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));`);
+  await app.press("Close");
+  await app.noSheet();
   await expect.poll(height).toBeGreaterThan(before * 1.3);
   await expect.poll(misplaced).toBeLessThan(2);
+});
+
+it("keeps full-bleed layout, enters/exits full screen, opens Panel/Menu, and handles Library whether built or stand-in", async () => {
+  app = await openApp({ books: [EPUB.file], files: { "Note.md": "Another tab" } });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+
+  // Full-bleed book container matches the full tab size when entering full screen.
+  const rect = (sel: string) => app.run<{ width: number; height: number }>(`
+    const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+    return { width: r.width, height: r.height };`);
+
+  await app.press("More");
+  await app.press("Full screen");
+  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(true);
+  expect(await rect(".ver-book")).toEqual(await rect(".view-content.ver-reader"));
+
+  // Leaving the tab restores Obsidian chrome.
+  await app.run(`await app.workspace.getLeaf("tab").openFile(app.vault.getFileByPath("Note.md"))`);
+  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(false);
+
+  // Return to reader and exit full screen via Escape.
+  await app.run(`await app.workspace.revealLeaf(${VIEW}[0]); app.workspace.setActiveLeaf(${VIEW}[0], { focus: true });`);
+  await app.press("More");
+  await app.press("Full screen");
+  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(true);
+  for (const type of ["keyDown", "keyUp"]) {
+    await app.cdp("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  }
+  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(false);
+
+  // Panel opens Contents side sheet.
+  await app.press("Contents");
+  const panel = await app.sheet();
+  expect(panel.narrow).toBe(false);
+  await app.press("Close");
+  await app.noSheet();
+
+  // Library button invokes services.openLibrary(), opening the real Library or showing the stand-in notice.
+  await app.run(`
+    const s = app.plugins.plugins["vault-ebook-reader"].services;
+    const orig = s.openLibrary;
+    window.__verLib = { called: 0, resolved: false, restore: () => { s.openLibrary = orig; } };
+    s.openLibrary = async () => {
+      window.__verLib.called++;
+      await orig();
+      window.__verLib.resolved = true;
+    };
+  `);
+  try {
+    await app.press("Library");
+    await expect.poll(async () => {
+      const state = await app.run<{ called: number; resolved: boolean }>(
+        `return { called: window.__verLib.called, resolved: window.__verLib.resolved }`
+      );
+      const notices = (await app.notices()).join();
+      return state.called === 1 && (state.resolved || notices.includes("isn't built yet"));
+    }).toBe(true);
+  } finally {
+    await app.run(`window.__verLib?.restore(); delete window.__verLib;`);
+  }
 });
 
 it.each(["phone", "tablet"] as const)("works with touch in Obsidian's mobile interface on a %s", async device => {
   app = await openApp({ books: [EPUB.file] });
   await app.emulateMobile(device);
   await app.openBook("Books/" + EPUB.file, UNIQUE);
+
+  // Normal reader controls must be visible and reachable immediately on mobile without tapping the book.
+  await app.press("Appearance");
+  await app.sheet();
+  await app.press("Close");
+  await app.noSheet();
+  for (const label of ["Library", "Contents", "Search", "More"]) {
+    expect(await app.run<boolean>(`return !!testing.control(${JSON.stringify(label)})`)).toBe(true);
+  }
+
+  // Full screen always has a reachable Exit full screen button even when onTap is a no-op.
+  await app.press("More");
+  await app.until("the menu to settle", `
+    const m = document.querySelector(".menu");
+    if (!m || m.getAnimations({ subtree: true }).length) return false;
+    const top = Math.round(m.getBoundingClientRect().top);
+    const prev = m.dataset.verTop;
+    m.dataset.verTop = String(top);
+    return prev === String(top) && top < innerHeight - 100;`);
+  await app.press("Full screen");
+  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(true);
+  await app.press("Exit full screen");
+  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(false);
+  await expect.poll(() => app.run<boolean>(`return !!testing.control("Appearance")`)).toBe(true);
+
   await app.locate(UNIQUE);
   await app.run(`testing.selectByScript(${JSON.stringify(UNIQUE)})`);
   const button = await app.button(); // reachable, so not under the phone's navigation
@@ -131,6 +371,7 @@ it.each(["phone", "tablet"] as const)("works with touch in Obsidian's mobile int
   await across(book.y);
   await new Promise(resolve => setTimeout(resolve, 700));
   expect(await sidebar()).toBe(false);
-  await across(button.y);
+  await app.run(`testing.selectByScript(${JSON.stringify(UNIQUE)})`);
+  await across((await app.button()).y);
   await expect.poll(sidebar).toBe(true);
 });

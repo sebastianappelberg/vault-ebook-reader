@@ -8,7 +8,7 @@ An Obsidian plugin for reading and annotating EPUBs and PDFs.
 
 - EPUBs open in the reader. For a PDF, choose **Open in reader** in the file's menu or in the command palette.
 - Select text, then tap **Highlight** at the bottom.
-- The command **Remove the last highlight added** takes back what you just did. A highlight that you have changed in the note since stays there.
+- To remove a highlight, tap it, then tap **Delete**. **Undo** brings it back.
 
 The plugin never changes a book file and never uses the network.
 

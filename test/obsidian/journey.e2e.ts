@@ -50,11 +50,21 @@ it.each([
   expect(quotes.filter(quote => between.test(quote))).toHaveLength(2);
   await fits(id, UNIQUE);
 
-  // Other sizes, and a narrower window.
-  for (const [button, times] of [[1, 3], [0, 5], [1, 2]] as const) {
-    await app.run(`for (let i = 0; i < ${times}; i++) document.querySelectorAll(".ver-scale")[${button}].click()`);
+  // Other sizes via Appearance sheet, and a narrower window.
+  const isPdf = file.endsWith(".pdf");
+  const sizeLabel = isPdf ? "Zoom" : "Font size";
+  await app.press("Appearance");
+  await app.sheet();
+  for (const value of [1.4, 0.9, 1.15]) {
+    await app.run(`
+      const input = document.querySelector('.ver-sheet input[aria-label=${JSON.stringify(sizeLabel)}]');
+      input.value = String(${value});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));`);
     await fits(id, UNIQUE);
   }
+  await app.press("Close");
+  await app.noSheet();
   await app.cdp("Emulation.setDeviceMetricsOverride", { width: 620, height: 700, deviceScaleFactor: 1, mobile: false });
   await fits(id, UNIQUE);
   await app.cdp("Emulation.clearDeviceMetricsOverride");
@@ -113,9 +123,9 @@ it("leaves room for the book, and for a phone's edges, when the phone is turned"
   await app.screenshot("journey phone turned");
   const { x } = await app.button(); // nothing covers it
   expect(x).toBeLessThan(844 - 59 - 64);
-  expect(await app.run(`return [...document.querySelectorAll(".ver-scale")].every(button => {
+  expect(await app.run(`return [...document.querySelectorAll(".ver-action-bar.is-selection button")].every(button => {
     const { left, top, width, height } = button.getBoundingClientRect();
-    return width >= 44 && height >= 44 && document.elementFromPoint(left + width / 2, top + height / 2) === button;
+    return width >= 44 && height >= 44 && button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
   })`)).toBe(true);
   await app.tap(await app.button());
   await app.until("the highlight", `return Object.keys(testing.highlights()).length === 1`);
