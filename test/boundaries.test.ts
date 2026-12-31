@@ -21,7 +21,7 @@ const ALLOWED: [part: string, allowed: RegExp][] = [
   ["src/ui/", /^src\/contract$/],
   ["src/epub/", /^(src\/(contract|anchor|shared|ui)(\/|$)|vendor\/foliate-js\/|@noble\/hashes\/)/],
   ["src/pdf/", /^src\/(contract|anchor|shared|ui)(\/|$)/],
-  ["src/notes/editor.ts", /^(obsidian$|@codemirror\/(state|view)$|src\/(contract|shared|ui)(\/|$))/],
+  ["src/notes/editor.ts", /^(obsidian$|@codemirror\/(state|view)$|src\/(contract|shared|ui)(\/|$)|src\/notes\/format$)/],
   ["src/notes/format.ts", /^src\/contract$/],
   ["src/notes/", /^(obsidian$|src\/(contract|shared|ui)(\/|$))/],
   // Not each other, nor the reader: they get what they need as `Services`.

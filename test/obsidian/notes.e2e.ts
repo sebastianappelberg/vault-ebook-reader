@@ -357,3 +357,214 @@ it("removes a highlight from a note that was moved, although Obsidian hasn't not
   await shown(0);
   expect(markdown().sort()).toEqual(["Deep/er/Mine.md", moved].sort());
 });
+
+it("renders multi-line quotes and all 5 callout colours in light and dark themes", async () => {
+  const colors = ["yellow", "green", "blue", "red", "purple"] as const;
+  const note = noteWith(
+    make("c100000000", { color: "yellow", at: { start: "a", end: "b" }, pos: 0.1, quote: "First line.\nSecond line.", comment: "My **comment**" }),
+    make("c200000000", { color: "green", at: { start: "a", end: "b" }, pos: 0.2, quote: "Green quote." }),
+    make("c300000000", { color: "blue", at: { start: "a", end: "b" }, pos: 0.3, quote: "Blue quote." }),
+    make("c400000000", { color: "red", at: { start: "a", end: "b" }, pos: 0.4, quote: "Red quote." }),
+    make("c500000000", { color: "purple", at: { start: "a", end: "b" }, pos: 0.5, quote: "Purple quote." }),
+  );
+  app = await openApp({ books: [EPUB.file], files: { [NOTE]: note } });
+  await app.until("Obsidian to know the note", `return !!app.vault.getFileByPath(${JSON.stringify(NOTE)})`);
+  await app.run(`await app.workspace.getLeaf().openFile(app.vault.getFileByPath(${JSON.stringify(NOTE)}), { state: { mode: "preview" } })`);
+  await app.until("first callout", `return !!document.querySelector('.callout[data-callout="quote"][data-callout-metadata="yellow"]')`);
+
+  // Reading view only renders sections near the viewport, so read each colour after scrolling down as needed.
+  const readStyles = async () => {
+    const out: Record<string, { bg: string; border: string }> = {};
+    for (const color of colors) {
+      await app.until(`${color} callout`, `
+        const el = document.querySelector('.callout[data-callout="quote"][data-callout-metadata="${color}"]');
+        if (el) return true;
+        const scroller = document.querySelector('.markdown-preview-view');
+        if (scroller) scroller.scrollTop += 400;
+        return false;`);
+      out[color] = await app.run<{ bg: string; border: string }>(`
+        const el = document.querySelector('.callout[data-callout="quote"][data-callout-metadata="${color}"]');
+        const s = getComputedStyle(el);
+        return { bg: s.backgroundColor, border: s.borderInlineStartColor };`);
+    }
+    return out;
+  };
+
+  const yellowInfo = await app.run<{ text: string; hasHr: boolean; html: string }>(`
+    const el = document.querySelector('.callout[data-callout="quote"][data-callout-metadata="yellow"]');
+    const content = el.querySelector('.callout-content');
+    return { text: el.innerText, hasHr: !!content?.querySelector('hr'), html: content?.innerHTML ?? "" };`);
+  expect(yellowInfo.text).toContain("First line.");
+  expect(yellowInfo.text).toContain("Second line.");
+  expect(yellowInfo.text).toContain("My comment");
+  expect(yellowInfo.text).not.toMatch(/%% \{|"lines"/);
+  expect(yellowInfo.hasHr).toBe(true);
+
+  const light = await readStyles();
+  expect(light).toEqual({
+    yellow: { bg: "rgba(255, 208, 0, 0.18)", border: "rgb(224, 172, 0)" },
+    green: { bg: "rgba(62, 207, 94, 0.18)", border: "rgb(46, 175, 76)" },
+    blue: { bg: "rgba(61, 165, 255, 0.18)", border: "rgb(40, 140, 230)" },
+    red: { bg: "rgba(255, 92, 92, 0.18)", border: "rgb(224, 68, 68)" },
+    purple: { bg: "rgba(176, 115, 255, 0.18)", border: "rgb(148, 86, 230)" },
+  });
+
+  await app.run(`
+    const scroller = document.querySelector('.markdown-preview-view');
+    if (scroller) scroller.scrollTop = 0;
+    app.changeTheme("obsidian");`);
+  await app.until("dark theme", `return document.body.classList.contains("theme-dark")`);
+  const dark = await readStyles();
+  expect(dark).toEqual({
+    yellow: { bg: "rgba(255, 208, 0, 0.18)", border: "rgb(224, 172, 0)" },
+    green: { bg: "rgba(62, 207, 94, 0.18)", border: "rgb(62, 207, 94)" },
+    blue: { bg: "rgba(61, 165, 255, 0.18)", border: "rgb(61, 165, 255)" },
+    red: { bg: "rgba(255, 92, 92, 0.18)", border: "rgb(255, 92, 92)" },
+    purple: { bg: "rgba(176, 115, 255, 0.18)", border: "rgb(176, 115, 255)" },
+  });
+});
+
+it("hides %% JSON lines in Live Preview on book notes and reading-places notes, and keeps them in Source mode", async () => {
+  const PLACE_NOTE = "Book notes/Reading places/iPhone k3f9.md";
+  const placeText = [
+    "Where this device last was in each book. Managed by Vault Ebook Reader.",
+    "",
+    `- ${EPUB.title} — 42 % %% ${JSON.stringify({ sha256: SHA, title: EPUB.title, at: "p1", pos: 0.42, time: "2026-12-28T12:00:00Z" })} %%`,
+    "",
+  ].join("\n");
+  const noteText = noteWith(make("lp12345678", { at: { start: "a", end: "b" }, pos: 0.2, quote: "Live preview check." })) + "\nLine below.\n";
+  app = await openApp({ books: [EPUB.file], files: { [NOTE]: noteText, [PLACE_NOTE]: placeText } });
+
+  const pressKey = async (key: string, vk: number) => {
+    await app.cdp("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: vk });
+    await app.cdp("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: vk });
+  };
+
+  // Book note: Live Preview
+  await app.until("Obsidian to know the book note", `return !!app.vault.getFileByPath(${JSON.stringify(NOTE)})`);
+  await app.run(`
+    const leaf = window.lpLeaf = app.workspace.getLeaf();
+    await leaf.openFile(app.vault.getFileByPath(${JSON.stringify(NOTE)}), { state: { mode: "source", source: false } });`);
+  await app.until("Live Preview editor", `return !!document.querySelector(".cm-content")`);
+  const contentText = () => app.run<string>(`return document.querySelector(".cm-content").innerText`);
+  expect(await contentText()).not.toContain("lp12345678");
+  expect(await contentText()).not.toContain("%% {");
+
+  // Place cursor on the link line (right above the hidden %% line), step with arrows and Delete.
+  const original = await app.run<string>(`
+    const { editor } = lpLeaf.view;
+    editor.focus();
+    const lines = editor.getValue().split("\\n");
+    const jsonLine = lines.findIndex(l => l.startsWith('%% {"id":"lp12345678"'));
+    editor.setCursor({ line: jsonLine - 1, ch: lines[jsonLine - 1].length });
+    return editor.getValue();`);
+  expect(await contentText()).not.toContain("%% {");
+  await pressKey("ArrowRight", 39);
+  await pressKey("ArrowLeft", 37);
+  await pressKey("Delete", 46);
+  await app.run(`await sleep(100)`);
+  expect(await app.run<string>(`return lpLeaf.view.editor.getValue()`)).toBe(original);
+
+  // Place cursor on line below the hidden %% line, press Backspace and ArrowUp.
+  await app.run(`
+    const { editor } = lpLeaf.view;
+    editor.focus();
+    const lines = editor.getValue().split("\\n");
+    const jsonLine = lines.findIndex(l => l.startsWith('%% {"id":"lp12345678"'));
+    editor.setCursor({ line: jsonLine + 1, ch: 0 });`);
+  expect(await contentText()).not.toContain("%% {");
+  await pressKey("Backspace", 8);
+  await pressKey("ArrowUp", 38);
+  await pressKey("ArrowDown", 40);
+  await app.run(`await sleep(100)`);
+  expect(await app.run<string>(`return lpLeaf.view.editor.getValue()`)).toBe(original);
+
+  // Book note: Source mode shows the %% line
+  await app.run(`await lpLeaf.setViewState({ type: "markdown", state: { file: ${JSON.stringify(NOTE)}, mode: "source", source: true } })`);
+  await app.until("Source mode to show JSON", `return document.querySelector(".cm-content").innerText.includes("lp12345678")`);
+
+  // Reading-places note: Live Preview hides JSON suffix, keeps readable text; Source mode shows JSON
+  await app.run(`await lpLeaf.setViewState({ type: "markdown", state: { file: ${JSON.stringify(PLACE_NOTE)}, mode: "source", source: false } })`);
+  await app.until("reading-places Live Preview", `return document.querySelector(".cm-content").innerText.includes("42 %")`);
+  expect(await contentText()).not.toContain('"sha256"');
+  expect(await contentText()).not.toContain("%% {");
+
+  await app.run(`await lpLeaf.setViewState({ type: "markdown", state: { file: ${JSON.stringify(PLACE_NOTE)}, mode: "source", source: true } })`);
+  await app.until("reading-places Source mode", `return document.querySelector(".cm-content").innerText.includes('"sha256"')`);
+});
+
+it("supports update, addMany, setShelf, notes, onAnyChange, addDetached, attach and places across restart", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  const result = await app.run<any>(`
+    const { highlights, places } = app.plugins.plugins["vault-ebook-reader"].services;
+    const book = { path: ${JSON.stringify(PATH)}, sha256: ${JSON.stringify(SHA)}, title: ${JSON.stringify(EPUB.title)}, author: ${JSON.stringify(EPUB.author)} };
+    let anyEvents = 0;
+    const stopAny = highlights.onAnyChange(() => anyEvents++);
+
+    const h1 = { id: "m100000000", quote: "One", comment: "", color: "yellow", at: { start: "a", end: "b" }, pos: 0.1, before: "", after: "", chapter: "Ch 1", created: "2026-12-28T10:00:00Z", source: { from: "readera", id: "s1" } };
+    const h1Dup = { ...h1, id: "m1dup00000" };
+    const h2 = { ...h1, id: "m200000000", quote: "Two", pos: 0.2, source: { from: "readera", id: "s2" } };
+    const addedMany = await highlights.addMany(book, [h1, h1Dup, h2]);
+
+    const loaded1 = (await highlights.load(book)).highlights;
+    await highlights.update(book, loaded1.find(h => h.id === "m100000000"), { color: "purple", comment: "Edited", quote: "Line A\\nLine B", pos: 0.9 });
+    await highlights.setShelf(book, { shelf: "to-read", favorite: true });
+
+    const detSrc = { from: "readera", id: "orphan-1" };
+    const detAdded = await highlights.addDetached({ title: "Orphan Book", author: "Orphan Author", language: "" }, detSrc, [
+      { id: "d100000000", quote: "Lost quote", comment: "Keep comment", color: "blue", at: null, pos: null, before: "", after: "", chapter: null, created: "2026-12-28T11:00:00Z", source: { from: "readera", id: "ds1" } },
+    ]);
+    const allNotesBefore = await highlights.notes();
+    const detached = allNotesBefore.find(n => n.sha256 === null);
+
+    const otherSha = "cd".repeat(32);
+    const otherBook = { path: "Books/other.epub", sha256: otherSha, title: "Other Book", author: "Someone" };
+    await highlights.attach(detached, otherBook, [{ id: "d100000000", state: "moved", at: { start: "x1", end: "x2" }, pos: 0.55 }]);
+    const loadedOther = (await highlights.load(otherBook)).highlights;
+    stopAny();
+
+    let placeEvents = 0;
+    const stopPlaces = places.onChange(() => placeEvents++);
+    await places.save(book, { at: "p1", pos: 0.25 }, "2026-12-28T12:00:00Z");
+    await sleep(100);
+    stopPlaces();
+
+    return {
+      addedMany,
+      detAdded,
+      anyEvents,
+      updated: (await highlights.load(book)).highlights.find(h => h.id === "m100000000"),
+      bookNote: (await highlights.notes()).find(n => n.sha256 === book.sha256),
+      otherLoaded: loadedOther,
+      placeEvents,
+      ownPlace: (await places.load(book.sha256)).own,
+    };`);
+
+  expect(result.addedMany).toEqual(["m100000000", "m200000000"]);
+  expect(result.detAdded).toEqual(["d100000000"]);
+  expect(result.anyEvents).toBeGreaterThan(0);
+  expect(result.updated).toMatchObject({ color: "purple", comment: "Edited", quote: "Line A\nLine B", pos: 0.9 });
+  expect(result.bookNote).toMatchObject({ shelf: "to-read", favorite: true, title: EPUB.title, author: EPUB.author });
+  expect(result.otherLoaded).toMatchObject([{ id: "d100000000", at: { start: "x1", end: "x2" }, pos: 0.55, comment: "Keep comment" }]);
+  expect(result.placeEvents).toBeGreaterThan(0);
+  expect(result.ownPlace).toMatchObject({ sha256: SHA, pos: 0.25, at: "p1" });
+
+  // Sync in another device's reading-places file, then verify load() and all() across restart.
+  const otherPlacePath = "Book notes/Reading places/iPhone k3f9.md";
+  app.write(otherPlacePath, [
+    "Where this device last was in each book. Managed by Vault Ebook Reader.",
+    "",
+    `- ${EPUB.title} — 67 % %% ${JSON.stringify({ sha256: SHA, title: EPUB.title, at: "ip", pos: 0.67, time: "2026-12-28T15:00:00Z" })} %%`,
+    "",
+  ].join("\n"));
+
+  await app.restart();
+  const after = await app.run<{ load: any; allPos: number }>(`
+    const { places } = app.plugins.plugins["vault-ebook-reader"].services;
+    const load = await places.load(${JSON.stringify(SHA)});
+    const all = await places.all();
+    return { load, allPos: all.get(${JSON.stringify(SHA)})?.pos };`);
+  expect(after.load.own).toMatchObject({ pos: 0.25, at: "p1" });
+  expect(after.load.other).toMatchObject({ pos: 0.67, at: "ip", device: "iPhone k3f9" });
+  expect(after.allPos).toBe(0.67);
+});

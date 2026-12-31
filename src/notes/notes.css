@@ -1,12 +1,82 @@
-/* The callout of a highlight in a book's note. Not through --callout-color: its form differs between versions of Obsidian. */
-.callout[data-callout="quote"][data-callout-metadata~="yellow"] {
-  border: 0 solid rgb(224, 172, 0);
+/* The callouts of highlights in a book's note. Not through --callout-color: its form differs between versions of Obsidian. */
+.callout[data-callout="quote"][data-callout-metadata~="yellow"],
+.callout[data-callout="quote"][data-callout-metadata~="green"],
+.callout[data-callout="quote"][data-callout-metadata~="blue"],
+.callout[data-callout="quote"][data-callout-metadata~="red"],
+.callout[data-callout="quote"][data-callout-metadata~="purple"] {
+  border-style: solid;
+  border-width: 0;
   border-inline-start-width: 4px;
-  background-color: rgba(255, 208, 0, 0.18);
 }
-.callout[data-callout="quote"][data-callout-metadata~="yellow"] > .callout-title {
+
+.callout[data-callout="quote"][data-callout-metadata~="yellow"] > .callout-title,
+.callout[data-callout="quote"][data-callout-metadata~="green"] > .callout-title,
+.callout[data-callout="quote"][data-callout-metadata~="blue"] > .callout-title,
+.callout[data-callout="quote"][data-callout-metadata~="red"] > .callout-title,
+.callout[data-callout="quote"][data-callout-metadata~="purple"] > .callout-title {
   color: var(--text-normal);
+}
+
+.callout[data-callout="quote"][data-callout-metadata~="yellow"] {
+  border-color: rgb(224, 172, 0);
+  background-color: rgba(255, 208, 0, 0.18);
 }
 .callout[data-callout="quote"][data-callout-metadata~="yellow"] > .callout-title .callout-icon {
   color: rgb(224, 172, 0);
+}
+
+.callout[data-callout="quote"][data-callout-metadata~="green"] {
+  border-color: rgb(46, 175, 76);
+  background-color: rgba(62, 207, 94, 0.18);
+}
+.callout[data-callout="quote"][data-callout-metadata~="green"] > .callout-title .callout-icon {
+  color: rgb(46, 175, 76);
+}
+.theme-dark .callout[data-callout="quote"][data-callout-metadata~="green"] {
+  border-color: rgb(62, 207, 94);
+}
+.theme-dark .callout[data-callout="quote"][data-callout-metadata~="green"] > .callout-title .callout-icon {
+  color: rgb(62, 207, 94);
+}
+
+.callout[data-callout="quote"][data-callout-metadata~="blue"] {
+  border-color: rgb(40, 140, 230);
+  background-color: rgba(61, 165, 255, 0.18);
+}
+.callout[data-callout="quote"][data-callout-metadata~="blue"] > .callout-title .callout-icon {
+  color: rgb(40, 140, 230);
+}
+.theme-dark .callout[data-callout="quote"][data-callout-metadata~="blue"] {
+  border-color: rgb(61, 165, 255);
+}
+.theme-dark .callout[data-callout="quote"][data-callout-metadata~="blue"] > .callout-title .callout-icon {
+  color: rgb(61, 165, 255);
+}
+
+.callout[data-callout="quote"][data-callout-metadata~="red"] {
+  border-color: rgb(224, 68, 68);
+  background-color: rgba(255, 92, 92, 0.18);
+}
+.callout[data-callout="quote"][data-callout-metadata~="red"] > .callout-title .callout-icon {
+  color: rgb(224, 68, 68);
+}
+.theme-dark .callout[data-callout="quote"][data-callout-metadata~="red"] {
+  border-color: rgb(255, 92, 92);
+}
+.theme-dark .callout[data-callout="quote"][data-callout-metadata~="red"] > .callout-title .callout-icon {
+  color: rgb(255, 92, 92);
+}
+
+.callout[data-callout="quote"][data-callout-metadata~="purple"] {
+  border-color: rgb(148, 86, 230);
+  background-color: rgba(176, 115, 255, 0.18);
+}
+.callout[data-callout="quote"][data-callout-metadata~="purple"] > .callout-title .callout-icon {
+  color: rgb(148, 86, 230);
+}
+.theme-dark .callout[data-callout="quote"][data-callout-metadata~="purple"] {
+  border-color: rgb(176, 115, 255);
+}
+.theme-dark .callout[data-callout="quote"][data-callout-metadata~="purple"] > .callout-title .callout-icon {
+  color: rgb(176, 115, 255);
 }

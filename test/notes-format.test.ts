@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Highlight } from "../src/contract";
-import { bookOf, escapeMarkdown, insertHighlight, newNote, noteName, parseNote, removeHighlight, unescapeMarkdown } from "../src/notes/format";
+import {
+  attachNote, bookOf, escapeMarkdown, insertHighlight, insertHighlights, newDetachedNote, newNote, noteName, parseBookNote, parseNote,
+  removeHighlight, setShelfProperties, sourceOf, unescapeMarkdown, updateHighlight,
+} from "../src/notes/format";
 
 const SHA = "3b1f".repeat(16);
 const BOOK = { path: "Books/Example.epub", sha256: SHA, title: "Example", author: "" };
@@ -47,6 +50,7 @@ describe("the format", () => {
     expect(add(EMPTY, make("h7k2m9x0qa", 0.4213, { chapter: "Chapter 3", comment: "My comment on it.", quote: "The highlighted sentence." }))).toBe(`---
 book: "[[Books/Example.epub]]"
 book-sha256: ${SHA}
+title: "Example"
 ---
 
 ## Chapter 3
@@ -510,7 +514,7 @@ describe("damaged entries", () => {
   });
 
   it("reads and changes everything if the end of the properties was deleted and there is a rule further down", () => {
-    const text = NOTE.replace(`${SHA}\n---\n`, `${SHA}\n`).replace(line, `${line}\n\n---\n`);
+    const text = NOTE.replace('title: "Example"\n---\n', 'title: "Example"\n').replace(line, `${line}\n\n---\n`);
     expect(text.match(/^---$/gm)).toHaveLength(2);
     for (const end of ["\n", "\r\n", "\r"]) {
       const note = text.replace(/\n/g, end);
@@ -524,7 +528,7 @@ describe("damaged entries", () => {
     // Properties aren't read in another way than the rest.
     const inside = parseNote(NOTE.replace("\n---\n", `\nnote: |\n  ${line}\n---\n`));
     expect(inside.entries).toEqual(parseNote(NOTE).entries);
-    expect(inside.problems).toEqual(["line 5: the link that belongs to this highlight is missing"]);
+    expect(inside.problems).toEqual(["line 6: the link that belongs to this highlight is missing"]);
   });
 
   it.each([
@@ -659,7 +663,7 @@ describe("damaged entries", () => {
   it("reads the others whatever an id or a value is", () => {
     const values = ["null", "true", "0", "-1", "1e999", '""', '" "', '"\\ud800"', '"%"', '"a b&c)"', '"__proto__"', "[]", "[null,null]", '["",""]', "{}", '{"from":1}', '{"from":"x","id":{}}', "[".repeat(5000) + "]".repeat(5000)];
     const h = make("nnnnnnnnnn", 0.6);
-    for (const key of ["id", "at", "pos", "before", "after", "created", "source", "chapter", "sum", "__proto__", "toString"]) for (const value of values) {
+    for (const key of ["id", "at", "pos", "before", "after", "created", "source", "chapter", "lines", "area", "sum", "__proto__", "toString"]) for (const value of values) {
       const data = key === "id" ? line.replace('"id":"bbbbbbbbbb"', () => `"id":${value}`) : line.replace(/ %%$/, () => "").replace(/\}$/, () => `,"${key}":${value}} %%`);
       const text = NOTE.replace(line, () => data);
       expect(text).not.toBe(NOTE);
@@ -1082,4 +1086,784 @@ describe("whatever the owner writes, wherever", () => {
     expect(below).toBeGreaterThan(100);
     expect(refused).toBeLessThan(2 * removed); // with an edited link or in an open block, for example
   }, 60000);
+});
+
+describe("multi-line quotes, areas and metadata", () => {
+  it("writes multi-line quotes with lines count and separator before comment", () => {
+    const h = make("ml12345678", 0.25, {
+      quote: "First paragraph.\n- Second item\n1. Third item",
+      comment: "My comment, as Markdown.",
+      color: "green",
+      chapter: "One",
+    });
+    const text = add(EMPTY, h);
+    expect(text).toContain("> [!quote|green] First paragraph.\n> \\- Second item\n> 1\\. Third item\n>\n> ---\n> My comment, as Markdown.");
+    expect(text).toContain('"lines":3');
+    expect(read(text)).toEqual([h]);
+    expect(parseNote(text).problems).toEqual([]);
+    expect(withoutHeadings(remove(text, h.id))).toBe(withoutHeadings(EMPTY));
+  });
+
+  it("keeps comments starting with --- intact after a multi-line quote", () => {
+    const h = make("ml00000001", 0.3, {
+      quote: "Line one\nLine two",
+      comment: "---\nAfter rule",
+    });
+    const text = add(EMPTY, h);
+    expect(read(text)).toEqual([h]);
+  });
+
+  it("reads multi-line quotes without comment and without separator if hand-edited", () => {
+    const noComment = make("ml00000002", 0.3, { quote: "Alpha\nBeta", comment: "" });
+    const text = add(EMPTY, noComment);
+    expect(text).not.toContain("> ---");
+    expect(read(text)).toEqual([noComment]);
+
+    const handEdited = text.replace("> Beta\n", "> Beta\n> Hand comment\n");
+    expect(read(handEdited)).toEqual([{ ...noComment, comment: "Hand comment" }]);
+  });
+
+  it("preserves consecutive blank lines in multi-line quotes (F4)", () => {
+    for (const [quote, lines] of [
+      ["a\n\nb", 3],
+      ["a\n\n\nb", 4],
+      ["\na", 2],
+      ["a\n", 2],
+    ] as const) {
+      const h = make(`bl${lines}0000000`, 0.3, { quote, comment: "" });
+      const text = add(EMPTY, h);
+      expect(text).toContain(`"lines":${lines}`);
+      expect(read(text)).toEqual([h]);
+      expect(parseNote(text).problems).toEqual([]);
+      expect(withoutHeadings(remove(text, h.id))).toBe(withoutHeadings(EMPTY));
+    }
+
+    const withComment = make("blc0000000", 0.4, { quote: "a\n\nb", comment: "My note" });
+    const text = add(EMPTY, withComment);
+    expect(text).toContain("> [!quote|yellow] a\n>\n> b\n>\n> ---\n> My note");
+    expect(read(text)).toEqual([withComment]);
+
+    const updated = updateHighlight(text, SHA, withComment, { quote: "x\n\n\ny" })!;
+    expect(updated).toContain('"lines":4');
+    expect(read(updated)).toEqual([{ ...withComment, quote: "x\n\n\ny" }]);
+  });
+
+  it("preserves 0.0.1 single-line quotes without lines key", () => {
+    const v001 = `---\nbook: "[[Books/Example.epub]]"\nbook-sha256: ${SHA}\n---\n\n## Chapter 3\n\n> [!quote|yellow] Single line.\n> Comment here.\n\n[Open in book](obsidian://vault-ebook-reader?book=${SHA}&highlight=h7k2m9x0qa)\n%% {"id":"h7k2m9x0qa","at":["a","b"],"pos":0.4,"before":"","after":"","created":"2026-12-28T20:00:00Z","sum":"0","self":"0"} %%\n`;
+    expect(read(v001)).toEqual([{
+      id: "h7k2m9x0qa",
+      quote: "Single line.",
+      comment: "Comment here.",
+      color: "yellow",
+      at: { start: "a", end: "b" },
+      pos: 0.4,
+      before: "",
+      after: "",
+      chapter: "Chapter 3",
+      created: "2026-12-28T20:00:00Z",
+    }]);
+  });
+
+  it("persists and parses area: true", () => {
+    const area = make("ar12345678", 0.5, { quote: "Area on page 12", area: true, color: "blue" });
+    const text = add(EMPTY, area);
+    expect(text).toContain('"area":true');
+    expect(read(text)).toEqual([area]);
+    expect(withoutHeadings(remove(text, area.id))).toBe(withoutHeadings(EMPTY));
+  });
+
+  it("writes title and author in newNote when provided", () => {
+    const withBoth = newNote({ path: "Books/x.epub", sha256: SHA, title: 'My "Book": 1', author: "Jane Doe" });
+    expect(withBoth).toBe(`---\nbook: "[[Books/x.epub]]"\nbook-sha256: ${SHA}\ntitle: "My \\"Book\\": 1"\nauthor: "Jane Doe"\n---\n`);
+    expect(parseBookNote("Book notes/My Book 1.md", withBoth)).toMatchObject({
+      sha256: SHA, bookPath: "Books/x.epub", title: 'My "Book": 1', author: "Jane Doe", shelf: null, favorite: false,
+    });
+  });
+
+  it("creates, parses and identifies detached notes", () => {
+    const detached = newDetachedNote({ title: "Orphan", author: "Author", language: "en" }, { from: "readera", id: "re-42" });
+    expect(bookOf(detached)).toBeNull();
+    expect(sourceOf(detached)).toEqual({ from: "readera", id: "re-42" });
+    const h = make("dt12345678", null, { at: null, quote: "One\nTwo", comment: "Note", source: { from: "readera", id: "c1" } });
+    const withH = insertHighlight(detached, null, h);
+    expect(withH).not.toContain("Open in book");
+    expect(parseNote(withH).problems).toEqual([]);
+    const parsed = parseBookNote("Book notes/Orphan.md", withH);
+    expect(parsed).toMatchObject({
+      path: "Book notes/Orphan.md",
+      sha256: null,
+      bookPath: null,
+      title: "Orphan",
+      author: "Author",
+      source: { from: "readera", id: "re-42" },
+      highlights: [h],
+      problems: [],
+    });
+  });
+});
+
+describe("updateHighlight", () => {
+  it("rewrites callout, link and JSON in place without moving entry or losing unknown keys and surrounding bytes", () => {
+    const extra = { future: 42, nested: { ok: true } };
+    const start = insertHighlight(NOTE, SHA, make("uuuuuuuuuu", 0.3, { quote: "Old quote", comment: "Old", chapter: "One" }), extra);
+    const wrapped = `\ufeffOwner intro\r\n\r\n${start.replace(/\n/g, "\r\n")}Owner tail\r\n`;
+    const before = parseNote(wrapped).entries.find(e => e.highlight.id === "uuuuuuuuuu")!;
+    const updated = updateHighlight(wrapped, SHA, before.highlight, {
+      color: "purple",
+      quote: "New line 1\nNew line 2",
+      comment: "Updated **comment**",
+      pos: 0.99, // must NOT move the entry
+      at: { start: "newS", end: "newE" },
+    })!;
+    expect(updated.startsWith("\ufeffOwner intro\r\n\r\n")).toBe(true);
+    expect(updated.endsWith("Owner tail\r\n")).toBe(true);
+    expect(updated).not.toMatch(/[^\r]\n/);
+    // Order stays the same (still before B and C even though pos is 0.99)
+    expect(ids(updated)).toEqual([A.id, "uuuuuuuuuu", B.id, C.id]);
+    const after = parseNote(updated).entries.find(e => e.highlight.id === "uuuuuuuuuu")!;
+    expect(after.extra).toEqual(extra);
+    expect(after.highlight).toMatchObject({
+      id: "uuuuuuuuuu",
+      color: "purple",
+      quote: "New line 1\nNew line 2",
+      comment: "Updated **comment**",
+      pos: 0.99,
+      at: { start: "newS", end: "newE" },
+      chapter: "One",
+    });
+    expect(parseNote(updated).problems).toEqual([]);
+  });
+
+  it("rewrites a hand-edited callout from first to last line and preserves area", () => {
+    const area = make("ar99999999", 0.4, { quote: "Area on page 3", area: true });
+    const base = add(NOTE, area).replace("Area on page 3", "Hand edited area\n> Extra line");
+    const shown = read(base).find(h => h.id === area.id)!;
+    const updated = updateHighlight(base, SHA, shown, { color: "red", comment: "Changed" })!;
+    const result = read(updated).find(h => h.id === area.id)!;
+    expect(result).toMatchObject({ id: area.id, color: "red", comment: "Changed", area: true, quote: "Hand edited area" });
+    expect(updated).not.toContain("> Extra line");
+  });
+
+  it("refuses stale shown values and returns null on duplicate id", () => {
+    expect(() => updateHighlight(NOTE, SHA, { ...A, color: "red" }, { color: "blue" })).toThrow("changed in the note meanwhile");
+    const copy = NOTE + NOTE.slice(NOTE.indexOf("\n> "));
+    expect(updateHighlight(copy, SHA, A, { color: "blue" })).toBeNull();
+    // Edited link keeps id -> returns null
+    const editedLink = NOTE.replace(`highlight=${A.id})`, `highlight=${A.id}) Mine`);
+    expect(updateHighlight(editedLink, SHA, A, { color: "blue" })).toBeNull();
+  });
+
+  it("rejects an update whose new comment would hide entries with an unclosed fence", () => {
+    expect(() => updateHighlight(NOTE, SHA, A, { comment: "```\nnever closed" })).toThrow("couldn't be changed safely");
+  });
+
+  it("preserves unknown or missing hand-edited callout colours unless colour is changed (F7)", () => {
+    const orangeNote = NOTE.replace(`> [!quote|yellow] ${A.quote}`, `> [!quote|orange] ${A.quote}`);
+    const orangeShown = read(orangeNote).find(h => h.id === A.id)!;
+    expect(orangeShown.color).toBe("yellow");
+    const orangeUpdated = updateHighlight(orangeNote, SHA, orangeShown, { comment: "Keep colour" })!;
+    expect(orangeUpdated).toContain(`> [!quote|orange] ${A.quote}`);
+    expect(orangeUpdated).not.toContain(`> [!quote|yellow] ${A.quote}`);
+
+    const bareNote = NOTE.replace(`> [!quote|yellow] ${A.quote}`, `> [!quote] ${A.quote}`);
+    const bareShown = read(bareNote).find(h => h.id === A.id)!;
+    expect(bareShown.color).toBe("yellow");
+    const bareUpdated = updateHighlight(bareNote, SHA, bareShown, { comment: "Still bare" })!;
+    expect(bareUpdated).toContain(`> [!quote] ${A.quote}`);
+    expect(bareUpdated).not.toContain(`> [!quote|yellow] ${A.quote}`);
+
+    const recolored = updateHighlight(orangeUpdated, SHA, read(orangeUpdated).find(h => h.id === A.id)!, { color: "green" })!;
+    expect(recolored).toContain(`> [!quote|green] ${A.quote}`);
+    const explicitYellow = updateHighlight(bareUpdated, SHA, read(bareUpdated).find(h => h.id === A.id)!, { color: "yellow" })!;
+    expect(explicitYellow).toContain(`> [!quote|yellow] ${A.quote}`);
+  });
+
+  it("refuses to update below a fence and never lets a quoted fence close a top-level code block (F10)", () => {
+    const copied = add(EMPTY, make("f100000000", 0.5, { quote: "Example quote", comment: "Orig" })).slice(EMPTY.length);
+    const fenced = `${EMPTY}\`\`\`\`markdown\n> \`\`\`\`\n${copied}\`\`\`\`\n`;
+    expect(parseNote(fenced).entries).toEqual([]);
+    const shown = read(add(EMPTY, make("f100000000", 0.5, { quote: "Example quote", comment: "Orig" })))[0]!;
+    expect(() => updateHighlight(fenced, SHA, shown, { comment: "Clobbered" })).toThrow("damaged");
+    expect(fenced).toContain("> Orig");
+
+    const belowClosed = `${EMPTY}\`\`\`\ncode\n\`\`\`\n\n${copied}`;
+    expect(() => updateHighlight(belowClosed, SHA, shown, { comment: "Clobbered" })).toThrow("code block above");
+    expect(belowClosed).toContain("> Orig");
+
+    // A code block inside the highlight's own untouched comment does not block updating it.
+    const selfCode = add(EMPTY, make("f10self000", 0.5, { quote: "Self", comment: "```\ncode\n```" }));
+    const selfShown = read(selfCode)[0]!;
+    const selfUpdated = updateHighlight(selfCode, SHA, selfShown, { color: "green" })!;
+    expect(read(selfUpdated)[0]).toMatchObject({ color: "green", comment: "```\ncode\n```" });
+  });
+
+  it("never lets a 4-space indented fence close a top-level fence with 1-3 leading spaces (F10)", () => {
+    const copied = add(EMPTY, make("f10ind0000", 0.5, { quote: "Example quote", comment: "Orig" })).slice(EMPTY.length);
+    for (const lead of [" ", "  ", "   "]) {
+      const fenced = `${EMPTY}${lead}\`\`\`\`markdown\n    \`\`\`\`\n${copied}${lead}\`\`\`\`\n`;
+      expect(parseNote(fenced).entries, `lead=${lead.length}`).toEqual([]);
+      const below = make("after10000", 0.8, { quote: "After" });
+      expect(ids(fenced + "\n" + add("", below)), `lead=${lead.length}`).toEqual([below.id]);
+    }
+  });
+
+  it("keeps bare [!quote] quote and full comment when comment contains [!quote] (F11)", () => {
+    const bareNote = NOTE.replace(`> [!quote|yellow] ${A.quote}`, "> [!quote] Text");
+    const shown = read(bareNote).find(h => h.id === A.id)!;
+    const comment = "My thoughts\n[!quote] Another passage\nEnd";
+    const updated = updateHighlight(bareNote, SHA, shown, { comment })!;
+    expect(updated).toContain("> [!quote] Text\n> My thoughts\n> [!quote] Another passage\n> End");
+    const reread = read(updated).find(h => h.id === A.id)!;
+    expect(reread.quote).toBe("Text");
+    expect(reread.comment).toBe(comment);
+    expect(parseNote(updated).problems).toEqual([]);
+  });
+
+  it("computes checksum from preserved spacing before the link for [!quote] comments (F32)", () => {
+    const base = add(EMPTY, make("f320000000", 0.4, { quote: "Original", comment: "" }));
+    const comment = "note\n[!quote] Other\nafter";
+    for (const gap of ["\n", "\n\n", "\n\n\n", "\n  \n"]) {
+      const note = base.replace(/\n\n\[Open in book\]/, `${gap}[Open in book]`);
+      const shown = read(note)[0]!;
+      const updated = updateHighlight(note, SHA, shown, { comment })!;
+      expect(parseNote(updated).problems).toEqual([]);
+      expect(read(updated)[0]).toMatchObject({ quote: "Original", comment });
+      expect(updated).toContain(`> after${gap}[Open in book]`);
+    }
+
+    // Changing the colour of the highlight attached by the F31 reproduction.
+    const source = { from: "readera", id: "book-32" };
+    const detached = newDetachedNote({ title: "Orphan", author: "", language: "" }, source);
+    const h = make("f32att0000", null, { at: null, quote: "Original", comment });
+    const twoBlankDetached = insertHighlight(detached, null, h).replace(/\n%% \{/, "\n\n\n%% {");
+    const attached = attachNote(twoBlankDetached, BOOK, [], source);
+    const attachedShown = read(attached)[0]!;
+    const recolored = updateHighlight(attached, SHA, attachedShown, { color: "green" })!;
+    expect(parseNote(recolored).problems).toEqual([]);
+    expect(read(recolored)[0]).toMatchObject({ quote: "Original", comment, color: "green" });
+    expect(recolored).toContain("> after\n\n\n[Open in book]");
+  });
+});
+
+describe("setShelfProperties and attachNote", () => {
+  it("updates only status and favorite, preserving other frontmatter byte-for-byte", () => {
+    const text = `\ufeff---\r\nbook: "[[Books/Example.epub]]"\r\nbook-sha256: ${SHA}\r\ntitle: "Example"\r\ntags:\r\n  - fiction\r\ncustom: 'keep: me'\r\n---\r\n\r\nOwner\r\n`;
+    const s1 = setShelfProperties(text, { shelf: "to-read", favorite: true });
+    expect(s1).toContain("status: to-read\r\nfavorite: true\r\n---\r\n\r\nOwner\r\n");
+    expect(s1).toContain("tags:\r\n  - fiction\r\ncustom: 'keep: me'\r\n");
+    expect(s1.startsWith("\ufeff")).toBe(true);
+
+    const s2 = setShelfProperties(s1, { shelf: "have-read", favorite: false });
+    expect(s2).toContain("status: have-read\r\n");
+    expect(s2).not.toContain("favorite:");
+
+    const s3 = setShelfProperties(s2, { shelf: null });
+    expect(s3).not.toContain("status:");
+
+    // Unknown owner status is left alone unless shelf is explicitly chosen.
+    const unknown = text.replace("custom:", "status: reading-later\r\ncustom:");
+    expect(setShelfProperties(unknown, { favorite: true })).toContain("status: reading-later\r\n");
+    expect(setShelfProperties(unknown, { shelf: null })).toContain("status: reading-later\r\n");
+    expect(setShelfProperties(unknown, { shelf: "have-read" })).toContain("status: have-read\r\n");
+  });
+
+  it("updates simple single-line status and favorite and refuses custom/multiline YAML untouched (F15, F9)", () => {
+    const inlineComment = `---\nbook-sha256: ${SHA}\nstatus: to-read # owner reminder\nfavorite: true # star\n---\n`;
+    expect(parseBookNote("Book notes/Book.md", inlineComment)).toMatchObject({ shelf: "to-read", favorite: true });
+    expect(setShelfProperties(inlineComment, { shelf: "have-read" }))
+      .toBe(`---\nbook-sha256: ${SHA}\nstatus: have-read # owner reminder\nfavorite: true # star\n---\n`);
+    expect(setShelfProperties(inlineComment, { shelf: null, favorite: false }))
+      .toBe(`---\nbook-sha256: ${SHA}\n# owner reminder\n# star\n---\n`);
+
+    const scalarWithIndentedComment = `---\nbook-sha256: ${SHA}\nstatus: to-read\n  # keep owner text\ncustom: ok\n---\n`;
+    expect(setShelfProperties(scalarWithIndentedComment, { shelf: "have-read" }))
+      .toBe(`---\nbook-sha256: ${SHA}\nstatus: have-read\n  # keep owner text\ncustom: ok\n---\n`);
+    expect(setShelfProperties(scalarWithIndentedComment, { shelf: null }))
+      .toBe(`---\nbook-sha256: ${SHA}\n  # keep owner text\ncustom: ok\n---\n`);
+    expect(parseBookNote("Book notes/Book.md", scalarWithIndentedComment).shelf).toBe("to-read");
+    expect(parseBookNote("Book notes/Book.md", `---\nbook-sha256: ${SHA}\nstatus: to-read\n  continued\n---\n`).shelf).toBeNull();
+
+    const clearInlineReminders = `---\nbook-sha256: ${SHA}\nstatus: to-read # reminder\nfavorite: true # star\n---\n`;
+    expect(setShelfProperties(clearInlineReminders, { shelf: null, favorite: false }))
+      .toBe(`---\nbook-sha256: ${SHA}\n# reminder\n# star\n---\n`);
+
+    const customFav = `---\nfavorite: keep me\ncustom: ok\n---\n`;
+    expect(setShelfProperties(customFav, { favorite: false })).toBe(customFav);
+
+    // Complex / multiline YAML cases: refuse with clear error (for both setting and clearing) and leave the entire note untouched.
+    const complexStatusCases = [
+      `---\nstatus: [Rock 'n Roll]\ntitle: Keep me\nauthor: Owner\n---\n`,
+      `---\nstatus: ["first\n  [second"]\ntitle: Keep me\nauthor: Owner\n---\n`,
+      `---\nstatus: |\n    planning\n  # keep owner text\ntitle: Keep me\n---\n`,
+      `---\nstatus:\n  - planning\ntitle: Keep me\n---\n`,
+      `---\nstatus:\n- planning\nnext: 1\n---\n`,
+      `---\nstatus: # comment\n  - planning\ncustom: ok\n---\n`,
+      `---\nstatus: "unclosed\ntitle: Keep me\n---\n`,
+      `---\nstatus: to-read\n  continued\ntitle: Keep me\n---\n`,
+    ];
+    for (const note of complexStatusCases) {
+      expect(() => setShelfProperties(note, { shelf: "have-read" }), note).toThrow("custom YAML formatting; edit it in the note");
+      expect(() => setShelfProperties(note, { shelf: null }), note).toThrow("custom YAML formatting; edit it in the note");
+      expect(() => setShelfProperties(note, { shelf: null, favorite: true }), note).toThrow("custom YAML formatting; edit it in the note");
+    }
+
+    const complexFavCases = [
+      `---\nfavorite:\n  - yes\ncustom: ok\n---\n`,
+      `---\nfavorite: [true]\ncustom: ok\n---\n`,
+    ];
+    for (const note of complexFavCases) {
+      expect(() => setShelfProperties(note, { favorite: true }), note).toThrow("custom YAML formatting; edit it in the note");
+      expect(() => setShelfProperties(note, { favorite: false }), note).toThrow("custom YAML formatting; edit it in the note");
+      expect(() => setShelfProperties(note, { shelf: "have-read", favorite: false }), note).toThrow("custom YAML formatting; edit it in the note");
+    }
+  });
+
+  it("matches frontmatter keys exact-case and unquoted without creating duplicate keys (F24)", () => {
+    const mixedCase = `---\nbook-sha256: ${SHA}\nstatus: to-read\nStatus: customized\nfavorite: true\nFavorite: keep\n---\n`;
+    expect(parseBookNote("Book notes/Book.md", mixedCase)).toMatchObject({ shelf: "to-read", favorite: true });
+    expect(setShelfProperties(mixedCase, { shelf: "have-read", favorite: false }))
+      .toBe(`---\nbook-sha256: ${SHA}\nstatus: have-read\nStatus: customized\nFavorite: keep\n---\n`);
+
+    const quotedSpaced = `---\nbook-sha256: ${SHA}\n'status ': preserve\n'favorite ': keep\n---\n`;
+    expect(parseBookNote("Book notes/Book.md", quotedSpaced)).toMatchObject({ shelf: null, favorite: false });
+    expect(setShelfProperties(quotedSpaced, { shelf: "to-read", favorite: true }))
+      .toBe(`---\nbook-sha256: ${SHA}\n'status ': preserve\n'favorite ': keep\nstatus: to-read\nfavorite: true\n---\n`);
+
+    const quotedExact = `---\nbook-sha256: ${SHA}\n"status": to-read\n---\n`;
+    expect(() => setShelfProperties(quotedExact, { shelf: "have-read" })).toThrow("custom YAML formatting; edit it in the note");
+
+    const source = { from: "readera", id: "book-24" };
+    const detachedBookKeys = `---\ntitle: "Orphan"\nreadera-id: "book-24"\nBook: custom\n'book ': preserve\n---\n`;
+    const attached = attachNote(detachedBookKeys, BOOK, [], source);
+    expect(attached).toContain("Book: custom\n");
+    expect(attached).toContain("'book ': preserve\n");
+    expect(attached).toContain(`book: "[[${BOOK.path}]]"\n`);
+    expect(attached).toContain(`book-sha256: ${SHA}\n`);
+
+    // Quoted, wrong-case, block-scalar, or non-scalar readera-id must not identify a detached note (F24).
+    const nonSources = [
+      `---\n"readera-id": "zz"\n---\n`,
+      `---\n'readera-id': 'zz'\n---\n`,
+      `---\nnotes: |\n  readera-id: zz\n---\n`,
+      `---\nReadera-Id: "zz"\n---\n`,
+      `---\nreadera-id:\n  - zz\n---\n`,
+      `---\nreadera-id: [zz]\n---\n`,
+    ];
+    for (const note of nonSources) {
+      expect(sourceOf(note), note).toBeNull();
+      expect(parseBookNote("Book notes/Other.md", note).source, note).toBeUndefined();
+      expect(() => attachNote(note, BOOK, [], { from: "readera", id: "zz" }), note).toThrow("isn't an imported book note");
+    }
+  });
+
+  it("supports uniformly indented frontmatter and refuses mixed indentation (F25)", () => {
+    const indented = `---\n  book-sha256: ${SHA}\n  status: to-read\n---\n`;
+    expect(parseBookNote("Book notes/Book.md", indented)).toMatchObject({ sha256: SHA, shelf: "to-read", favorite: false });
+    expect(setShelfProperties(indented, { shelf: "have-read", favorite: true }))
+      .toBe(`---\n  book-sha256: ${SHA}\n  status: have-read\n  favorite: true\n---\n`);
+
+    const source = { from: "readera", id: "book-25" };
+    const indentedDetached = `---\n  title: "Orphan"\n  readera-id: "book-25"\n---\n`;
+    const attached = attachNote(indentedDetached, BOOK, [], source);
+    expect(attached).toBe(`---\n  title: "Orphan"\n  readera-id: "book-25"\n  book: "[[${BOOK.path}]]"\n  book-sha256: ${SHA}\n---\n`);
+
+    const mixedIndent = `---\n  book-sha256: ${SHA}\nstatus: to-read\n---\n`;
+    expect(() => setShelfProperties(mixedIndent, { shelf: "have-read" })).toThrow("custom YAML formatting; edit it in the note");
+    const mixedDetached = `---\n  readera-id: "book-25"\ntitle: "Orphan"\n---\n`;
+    expect(() => attachNote(mixedDetached, BOOK, [], source)).toThrow("custom YAML formatting");
+
+    // More-indented properties after a scalar must also be refused (F25).
+    const moreIndentedStatus = `---\nbook-sha256: ${SHA}\n  status: to-read\n---\n`;
+    expect(() => setShelfProperties(moreIndentedStatus, { shelf: "have-read" })).toThrow("custom YAML formatting; edit it in the note");
+    expect(() => setShelfProperties(moreIndentedStatus, { shelf: null })).toThrow("custom YAML formatting; edit it in the note");
+
+    const moreIndentedFav = `---\nbook-sha256: ${SHA}\n  favorite: true\n---\n`;
+    expect(() => setShelfProperties(moreIndentedFav, { favorite: false })).toThrow("custom YAML formatting; edit it in the note");
+    expect(() => setShelfProperties(moreIndentedFav, { favorite: true })).toThrow("custom YAML formatting; edit it in the note");
+
+    const nestedAfterIndentedScalar = `---\n  book-sha256: ${SHA}\n    status: to-read\n---\n`;
+    expect(() => setShelfProperties(nestedAfterIndentedScalar, { shelf: "have-read" })).toThrow("custom YAML formatting; edit it in the note");
+
+    const moreIndentedDetached = `---\nreadera-id: "book-25"\n  title: "Orphan"\n---\n`;
+    expect(() => attachNote(moreIndentedDetached, BOOK, [], source)).toThrow("custom YAML formatting");
+
+    // Valid nested mapping, list, and block-scalar frontmatter still updates cleanly.
+    const validNested = `---\nmeta:\n  nested: 1\ntags:\n  - fiction\nnotes: |\n  body\nbook-sha256: ${SHA}\nstatus: to-read\n---\n`;
+    expect(setShelfProperties(validNested, { shelf: "have-read" }))
+      .toBe(`---\nmeta:\n  nested: 1\ntags:\n  - fiction\nnotes: |\n  body\nbook-sha256: ${SHA}\nstatus: have-read\n---\n`);
+  });
+
+  it("refuses to change shelves when frontmatter is below a code block (F17)", () => {
+    const fencedFrontmatter = [
+      "<!--",
+      "```",
+      "-->",
+      "",
+      "```",
+      "---",
+      `book-sha256: ${SHA}`,
+      "status: to-read",
+      "---",
+      "```",
+      "",
+    ].join("\n");
+    expect(() => setShelfProperties(fencedFrontmatter, { shelf: "have-read" })).toThrow("code block above");
+
+    // Normal note with frontmatter at line 0 and a code block in the body still updates cleanly.
+    const normal = `---\nbook-sha256: ${SHA}\nstatus: to-read\n---\n\n\`\`\`\ncode\n\`\`\`\n`;
+    const updated = setShelfProperties(normal, { shelf: "have-read" });
+    expect(updated).toContain("status: have-read\n");
+    expect(updated).toContain("```\ncode\n```");
+  });
+
+  it("leaves multiline book properties intact and preserves inline comments on empty book properties during attachNote (F18)", () => {
+    const source = { from: "readera", id: "book-18" };
+    const multilineBook = `---\ntitle: "Orphan"\nreadera-id: "book-18"\nbook:\n  - owner\n---\n`;
+    const attachedMulti = attachNote(multilineBook, BOOK, [], source);
+    expect(bookOf(attachedMulti)).toBe(SHA);
+    expect(attachedMulti).toContain("book:\n  - owner\n");
+    expect(attachedMulti).not.toContain(`book: "[[${BOOK.path}]]"`);
+
+    const emptyBookWithComment = `---\ntitle: "Orphan"\nreadera-id: "book-18"\nbook: # reminder\n---\n`;
+    const attachedComment = attachNote(emptyBookWithComment, BOOK, [], source);
+    expect(bookOf(attachedComment)).toBe(SHA);
+    expect(attachedComment).toContain(`book: "[[${BOOK.path}]]" # reminder\n`);
+  });
+
+  it("preserves existing links pointing to other books during attachNote (F20)", () => {
+    const otherHash = "b".repeat(64);
+    const targetHash = "a".repeat(64);
+    const source = { from: "readera", id: "book-20" };
+    const detached = newDetachedNote({ title: "Orphan", author: "", language: "" }, source);
+    const otherEntry = insertHighlight("", otherHash, make("otherbook1", 0.4, { quote: "From B" }));
+    const ownEntry = insertHighlight(detached, null, make("ownentry01", null, { at: null, quote: "From A" }));
+    const combined = `${ownEntry}\n${otherEntry}`;
+
+    const attached = attachNote(combined, { ...BOOK, sha256: targetHash }, [], source);
+    expect(bookOf(attached)).toBe(targetHash);
+    expect(attached).toContain(otherEntry);
+    expect(attached).toContain(`book=${otherHash}&highlight=otherbook1`);
+    expect(attached).not.toContain(`book=${targetHash}&highlight=otherbook1`);
+    expect(attached).toContain(`book=${targetHash}&highlight=ownentry01`);
+  });
+
+  it("ignores owner JSON comments that do not match the highlight schema on detached notes, even after a matching link (F21)", () => {
+    const source = { from: "readera", id: "book-21" };
+    const detached = newDetachedNote({ title: "Orphan", author: "", language: "" }, source);
+    const ownerBlock = `> [!quote] Own quote\n%% {"id":"ref123","created":42,"source":"owner"} %%\n`;
+    const note = `${detached}\n${ownerBlock}`;
+    expect(parseNote(note)).toEqual({ entries: [], problems: [] });
+
+    const attached = attachNote(note, BOOK, [], source);
+    expect(bookOf(attached)).toBe(SHA);
+    expect(attached).toContain(ownerBlock);
+    expect(attached).not.toContain("Open in book");
+
+    // Even when an earlier linked highlight shares the same id (target book or another book), owner JSON stays untouched.
+    for (const linkHash of [SHA, "b".repeat(64)]) {
+      const linked = insertHighlight("", linkHash, make("ref123", 0.3, { quote: "Linked quote" }));
+      const withEarlierLink = `${detached}\n${linked}\n${ownerBlock}`;
+      expect(parseNote(withEarlierLink).entries.map(e => e.highlight.quote)).toEqual(["Linked quote"]);
+      const attachedWithLink = attachNote(withEarlierLink, BOOK, [], source);
+      expect(attachedWithLink).toContain(ownerBlock);
+      expect(attachedWithLink).toContain(`"created":42,"source":"owner"`);
+    }
+  });
+
+  it("preserves unknown nested keys inside source across updateHighlight and attachNote (F23)", () => {
+    const source = { from: "readera", id: "book-23" };
+    const base = make("f23source1", 0.4, {
+      quote: "Source quote",
+      comment: "Keep",
+      source: { from: "readera", id: "c1" },
+    });
+    const inserted = insertHighlight(EMPTY, SHA, base).replace(
+      '"source":{"from":"readera","id":"c1"}',
+      '"source":{"from":"readera","id":"c1","custom":"KEEP","nested":{"a":1}}',
+    );
+    const shown = read(inserted).find(h => h.id === base.id)!;
+    const updated = updateHighlight(inserted, SHA, shown, { color: "green" })!;
+    expect(updated).toContain('"custom":"KEEP"');
+    expect(updated).toContain('"nested":{"a":1}');
+    expect(read(updated)[0]).toMatchObject({ id: base.id, color: "green", source: { from: "readera", id: "c1" } });
+
+    const detached = insertHighlight(
+      newDetachedNote({ title: "Orphan", author: "", language: "" }, source),
+      null,
+      { ...base, at: null, pos: null },
+    ).replace(
+      '"source":{"from":"readera","id":"c1"}',
+      '"source":{"from":"readera","id":"c1","custom":"KEEP","nested":{"a":1}}',
+    );
+    const attached = attachNote(detached, BOOK, [{ id: base.id, state: "moved", at: { start: "s", end: "e" }, pos: 0.5 }], source);
+    expect(attached).toContain('"custom":"KEEP"');
+    expect(attached).toContain('"nested":{"a":1}');
+    expect(read(attached)[0]).toMatchObject({ id: base.id, at: { start: "s", end: "e" }, pos: 0.5, source: { from: "readera", id: "c1" } });
+  });
+
+  it("protects fenced examples and entries below code blocks during attachNote (F14)", () => {
+    const source = { from: "readera", id: "book-14" };
+    const detached = newDetachedNote({ title: "Orphan", author: "", language: "" }, source);
+    const copied = insertHighlight(detached, null, make("f140000000", null, { at: null, quote: "Example", comment: "Orig" })).slice(detached.length);
+    const fencedBlock = ` \`\`\`\`markdown\n    \`\`\`\`\n${copied} \`\`\`\`\n`;
+    const withFencedExample = `${detached}\n${fencedBlock}`;
+    const attached = attachNote(withFencedExample, BOOK, [], source);
+    expect(bookOf(attached)).toBe(SHA);
+    expect(attached).toContain(fencedBlock);
+    expect(attached).not.toContain("Open in book");
+
+    // Closed code block above a detached highlight -> refuses.
+    const belowClosed = `${detached}\n\`\`\`\ncode\n\`\`\`\n\n${copied}`;
+    expect(() => attachNote(belowClosed, BOOK, [], source)).toThrow("code block above");
+
+    // Ambiguous fence construct (fence inside HTML comment closed by a real opening fence) -> refuses.
+    const commentFence = `${detached}\n<!--\n\`\`\`\n-->\n\n\`\`\`\n${copied}`;
+    expect(() => attachNote(commentFence, BOOK, [], source)).toThrow("code block above");
+
+    // A code block inside a single untouched highlight's own comment still attaches cleanly.
+    const selfCode = insertHighlight(detached, null, make("f14self000", null, { at: null, quote: "Self", comment: "```\ncode\n```" }));
+    const attachedSelf = attachNote(selfCode, BOOK, [], source);
+    expect(bookOf(attachedSelf)).toBe(SHA);
+    expect(read(attachedSelf)[0]).toMatchObject({ id: "f14self000", comment: "```\ncode\n```" });
+  });
+
+  it("attaches a detached note preserving comments, owner text and applying placements", () => {
+    const detached = newDetachedNote({ title: "Orphan", author: "Writer", language: "" }, { from: "readera", id: "book-7" });
+    const h1 = make("h111111111", null, { at: null, quote: "Exact quote\nLine 2", comment: "Keep me" });
+    const h2 = make("h222222222", null, { at: null, quote: "Moved quote", comment: "Also keep" });
+    const h3 = make("h333333333", null, { at: null, quote: "Still lost", comment: "Still here" });
+    const note = [h1, h2, h3].reduce((acc, h) => insertHighlight(acc, null, h), detached) + "\nOwner footer.\n";
+
+    const attached = attachNote(note, BOOK, [
+      { id: h1.id, state: "exact" },
+      { id: h2.id, state: "moved", at: { start: "ms", end: "me" }, pos: 0.6 },
+      { id: h3.id, state: "unplaced" },
+    ]);
+    expect(bookOf(attached)).toBe(SHA);
+    expect(sourceOf(attached)).toEqual({ from: "readera", id: "book-7" });
+    expect(attached).toContain('title: "Orphan"');
+    expect(attached).toContain('author: "Writer"');
+    expect(attached).toContain('book: "[[Books/Example.epub]]"');
+    expect(attached).toContain("Owner footer.\n");
+    expect(parseNote(attached).problems).toEqual([]);
+    const parsed = parseBookNote("Book notes/Orphan.md", attached);
+    expect(parsed.highlights.map(h => ({ id: h.id, at: h.at, pos: h.pos, comment: h.comment, quote: h.quote }))).toEqual([
+      { id: h1.id, at: null, pos: null, comment: "Keep me", quote: "Exact quote\nLine 2" },
+      { id: h2.id, at: { start: "ms", end: "me" }, pos: 0.6, comment: "Also keep", quote: "Moved quote" },
+      { id: h3.id, at: null, pos: null, comment: "Still here", quote: "Still lost" },
+    ]);
+    expect(() => attachNote(attached, { ...BOOK, sha256: "0".repeat(64) }, [])).toThrow("another book already");
+  });
+
+  it("refuses to attach an unrelated note or a detached note with a different readera-id (F2)", () => {
+    const unrelated = '---\ntitle: "Personal note"\n---\n\nKeep this text.\n';
+    expect(() => attachNote(unrelated, BOOK, [], { from: "readera", id: "book-7" })).toThrow("isn't an imported book note");
+
+    const otherDetached = newDetachedNote({ title: "Other", author: "", language: "" }, { from: "readera", id: "other-99" });
+    expect(() => attachNote(otherDetached, BOOK, [], { from: "readera", id: "book-7" })).toThrow("another imported book");
+  });
+
+  it("verifies highlight quote before applying moved placements on attach (F13)", () => {
+    const source = { from: "readera", id: "book-13" };
+    const detached = newDetachedNote({ title: "Orphan", author: "", language: "" }, source);
+    const original = make("f130000000", null, { at: null, quote: "Text" });
+    const edited = { ...original, quote: "New quote" };
+    const editedNote = insertHighlight(detached, null, edited);
+    const attachedEdited = attachNote(
+      editedNote,
+      BOOK,
+      [{ id: original.id, state: "moved", at: { start: "s1", end: "e1" }, pos: 0.42 }],
+      source,
+      [original],
+    );
+    expect(read(attachedEdited)[0]).toMatchObject({ id: original.id, quote: "New quote", at: null, pos: null });
+
+    // Duplicate IDs with differing quotes: only the matching quote receives the moved placement.
+    const dupOther = make("f130000000", null, { at: null, quote: "Other quote" });
+    const dupNote = insertHighlight(insertHighlight(detached, null, original), null, dupOther);
+    const attachedDup = attachNote(
+      dupNote,
+      BOOK,
+      [{ id: original.id, state: "moved", at: { start: "s2", end: "e2" }, pos: 0.77 }],
+      source,
+      [original],
+    );
+    const dupRead = read(attachedDup);
+    expect(dupRead.find(h => h.quote === "Text")).toMatchObject({ at: { start: "s2", end: "e2" }, pos: 0.77 });
+    expect(dupRead.find(h => h.quote === "Other quote")).toMatchObject({ at: null, pos: null });
+
+    // Without placedHighlights, ambiguous duplicate IDs with differing quotes are skipped.
+    const attachedAmbiguous = attachNote(
+      dupNote,
+      BOOK,
+      [{ id: original.id, state: "moved", at: { start: "s3", end: "e3" }, pos: 0.88 }],
+      source,
+    );
+    for (const h of read(attachedAmbiguous)) expect(h).toMatchObject({ at: null, pos: null });
+  });
+
+  it("preserves blank-line checksums for [!quote] comments and validates entries on attach (F31)", () => {
+    const source = { from: "readera", id: "book-31" };
+    const detached = newDetachedNote({ title: "Orphan", author: "", language: "" }, source);
+    const comment = "note\n[!quote] Other\nafter";
+    const h = make("f310000000", null, { at: null, quote: "Original", comment });
+    const base = insertHighlight(detached, null, h);
+
+    // 1. Exact F31 reproduction: two blank lines, three blank lines, and a whitespace-only blank line before JSON.
+    for (const gap of ["\n\n\n", "\n\n\n\n", "\n\n  \n"]) {
+      const note = base.replace(/\n%% \{/, `${gap}%% {`);
+      const before = parseNote(note);
+      expect(before.problems).toEqual([]);
+      expect(before.entries[0]!.highlight).toMatchObject({ quote: "Original", comment });
+
+      const attached = attachNote(note, BOOK, [], source);
+      const after = parseNote(attached);
+      expect(after.problems).toEqual([]);
+      expect(after.entries[0]!.highlight).toMatchObject({ quote: "Original", comment });
+      expect(attached).toContain(`> after${gap}[Open in book]`);
+    }
+
+    // 2. Zero blank lines before JSON with LF, CRLF, and CR line endings.
+    for (const eol of ["\n", "\r\n", "\r"]) {
+      const packed = base.replace(/\n/g, eol);
+      const before = parseNote(packed);
+      expect(before.problems).toEqual([]);
+      expect(before.entries[0]!.highlight).toMatchObject({ quote: "Original", comment });
+
+      const attached = attachNote(packed, BOOK, [], source);
+      const after = parseNote(attached);
+      expect(after.problems).toEqual([]);
+      expect(after.entries[0]!.highlight).toMatchObject({ quote: "Original", comment });
+    }
+
+    // 3. Already-linked entry (same book SHA) with two blank lines and with owner text on the link line.
+    const twoBlankDetached = base.replace(/\n%% \{/, "\n\n\n%% {");
+    const twoBlankLinked = attachNote(twoBlankDetached, BOOK, [], source);
+    expect(read(twoBlankLinked)[0]).toMatchObject({ quote: "Original", comment });
+    const afterTwoBlank = attachNote(twoBlankLinked, BOOK, [], source);
+    expect(parseNote(afterTwoBlank).problems).toEqual([]);
+    expect(read(afterTwoBlank)[0]).toMatchObject({ quote: "Original", comment });
+
+    const plainLinked = insertHighlight(detached, SHA, { ...h, id: "f31plain00", comment: "Plain comment", pos: 0.25, at: { start: "s", end: "e" } });
+    const ownerLinkLine = plainLinked.replace(/\[Open in book\]/, "See [Open in book]");
+    expect(read(ownerLinkLine)[0]).toMatchObject({ quote: "Original", comment: "Plain comment" });
+    const afterOwnerLink = attachNote(ownerLinkLine, BOOK, [], source);
+    expect(parseNote(afterOwnerLink).problems).toEqual([]);
+    expect(read(afterOwnerLink)[0]).toMatchObject({ quote: "Original", comment: "Plain comment" });
+    expect(afterOwnerLink).toContain("See [Open in book]");
+
+    // 4. Final validation rejects a moved placement that cannot round-trip cleanly.
+    expect(() =>
+      attachNote(
+        base,
+        BOOK,
+        [{ id: h.id, state: "moved", at: { start: "", end: "e1" }, pos: 0.5 }],
+        source,
+      ),
+    ).toThrow("the note couldn't be connected safely");
+  });
+});
+
+describe("insertHighlights (F8)", () => {
+  it("keeps ascending pos order even when empty chapter headings are reversed (F12)", () => {
+    const note = `${EMPTY}\n## B\n\n## A\n`;
+    const hA = make("f12a000000", 0.3, { chapter: "A" });
+    const hB = make("f12b000000", 0.6, { chapter: "B" });
+    for (const batch of [[hA, hB], [hB, hA]]) {
+      const result = insertHighlights(note, SHA, batch);
+      expect(parseNote(result).problems).toEqual([]);
+      expect(read(result).map(h => h.pos)).toEqual([0.3, 0.6]);
+      expect(read(result).map(h => h.chapter)).toEqual(["A", "B"]);
+    }
+  });
+  it("inserts mixed chapters, no-chapter and unplaced highlights in order in one pass", () => {
+    const batch = [
+      make("u100000000", null, { at: null, chapter: "Two" }),
+      make("c2b0000000", 0.8, { chapter: "Two" }),
+      make("n100000000", 0.5, { chapter: null }),
+      make("c1a0000000", 0.1, { chapter: "One" }),
+      make("c2a0000000", 0.6, { chapter: "Two" }),
+      make("c1b0000000", 0.3, { chapter: "One" }),
+      make("pnull00000", null, { chapter: "Two" }),
+    ];
+    const batched = insertHighlights(NOTE, SHA, batch);
+    expect(parseNote(batched).problems).toEqual([]);
+    const parsedIds = ids(batched);
+    expect(parsedIds).toHaveLength(3 + batch.length);
+    expect(parsedIds.indexOf("c1a0000000")).toBeLessThan(parsedIds.indexOf("c1b0000000"));
+    expect(parsedIds.indexOf("c2a0000000")).toBeLessThan(parsedIds.indexOf("c2b0000000"));
+    expect(parsedIds.at(-1)).toBe("u100000000");
+
+    // Existing entries preserved and chapter headings intact.
+    for (const old of [A, B, C]) {
+      expect(read(batched).find(h => h.id === old.id)).toEqual(old);
+    }
+    expect(batched).toContain("## Not placed in the book");
+    expect(batched).toContain("## No chapter");
+  });
+
+  it("refuses a batch if any highlight comment opens an unclosed fence", () => {
+    const bad = make("bad0000000", 0.4, { comment: "```\nnever closed" });
+    expect(() => insertHighlights(NOTE, SHA, [make("ok00000000", 0.2), bad])).toThrow("nothing can be added to safely");
+  });
+
+  it("inserts 300 highlights quickly in one pass", () => {
+    const batch = Array.from({ length: 300 }, (_, i) =>
+      make(`b${String(i).padStart(9, "0")}`, i / 300, { chapter: `Chapter ${Math.floor(i / 30) + 1}` }));
+    const start = performance.now();
+    const result = insertHighlights(EMPTY, SHA, batch);
+    const elapsed = performance.now() - start;
+    expect(elapsed).toBeLessThan(500);
+    const parsed = parseNote(result);
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.entries).toHaveLength(300);
+  });
+});
+
+describe("randomized multi-line, area and update preservation", () => {
+  it("preserves surrounding bytes and other entries across random updates", () => {
+    let seed = 99;
+    const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
+    const pick = <T>(list: readonly T[]) => list[Math.floor(random() * list.length)]!;
+    const colors: Highlight["color"][] = ["yellow", "green", "blue", "red", "purple"];
+
+    let text = EMPTY + "\nOwner top.\n";
+    const list: Highlight[] = [];
+    for (let i = 0; i < 6; i++) {
+      const h = make(`up${i}0000000`, i * 0.15 + 0.05, {
+        quote: random() < 0.5 ? `Single ${i}` : `Line A${i}\nLine B${i}`,
+        comment: random() < 0.5 ? "" : `Comment ${i}`,
+        color: pick(colors),
+        chapter: pick(["One", "Two", null]),
+        ...random() < 0.25 ? { area: true as const } : {},
+      });
+      list.push(h);
+      text = insertHighlight(text, SHA, h, { keep: i });
+    }
+    text += "\nOwner bottom.\n";
+
+    for (let round = 0; round < 60; round++) {
+      const parsed = parseNote(text);
+      expect(parsed.problems).toEqual([]);
+      const target = pick(parsed.entries)!;
+      const beforeIds = parsed.entries.map(e => e.highlight.id);
+      const next = updateHighlight(text, SHA, target.highlight, {
+        color: pick(colors),
+        comment: pick(["", "New note", "Line 1\nLine 2", "---\nafter"]),
+        quote: pick([`Updated ${round}`, `Multi ${round}a\nMulti ${round}b\nMulti ${round}c`]),
+        pos: random(),
+      })!;
+      expect(next.startsWith(EMPTY + "\nOwner top.\n")).toBe(true);
+      expect(next.endsWith("\nOwner bottom.\n")).toBe(true);
+      const after = parseNote(next);
+      expect(after.problems).toEqual([]);
+      expect(after.entries.map(e => e.highlight.id)).toEqual(beforeIds);
+      expect(after.entries.find(e => e.highlight.id === target.highlight.id)!.extra).toEqual(target.extra);
+      for (const old of parsed.entries) {
+        if (old.highlight.id === target.highlight.id) continue;
+        expect(after.entries.find(e => e.highlight.id === old.highlight.id)).toEqual(old);
+      }
+      text = next;
+    }
+  });
 });

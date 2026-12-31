@@ -188,7 +188,7 @@ export interface Services {
 
 **Removing** now takes the callout out as well if it was edited by hand, provided the entry reads the same as `shown`: the owner saw exactly that text and chose to delete it. Anything else in the note stays. The other conditions for refusing stay.
 
-**Shelves** are the properties `status: to-read` or `status: have-read`, and `favorite: true`. Only those lines are added, changed or taken out; the rest of the properties stays byte for byte. A book without a note gets one. An unknown `status` of the owner's is left alone until they choose a shelf.
+**Shelves** are the properties `status: to-read` or `status: have-read`, and `favorite: true`. Only those lines are added, changed or taken out; the rest of the properties stays byte for byte. A book without a note gets one. An unknown `status` of the owner's is left alone until they choose a shelf. If a book has several notes, a rare leftover of syncing or copying, a change goes to all of them; if one can't be written, that is reported and those already changed are put back where that is safe. Files in a vault can't be changed together atomically, so if the app is closed between two of those notes they may differ, also when shelf and favorite change together. Nothing is lost, the library shows a valid shelf, and choosing the shelf or favorite again brings all notes back in line.
 
 **Title and author** are written as `title` and `author` when a note is created, and never changed afterwards.
 

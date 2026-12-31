@@ -46,7 +46,7 @@ it.each([
     await app.click(await app.button());
     await expect.poll(entries).toBe(backwards ? 3 : 2);
   }
-  const quotes = app.read(note())!.split("\n").filter(line => line.startsWith("> [!quote")).map(line => line.replace("> [!quote|yellow] ", ""));
+  const quotes = [...app.read(note())!.matchAll(/^> \[!quote\|yellow\] ([^\r\n]*(?:\r?\n>(?! ?(?:---|%%))[^\r\n]*)*)/gm)].map(([, block]) => block!.replace(/\r?\n> ?/g, " ").replace(/\s+/g, " ").trim());
   expect(quotes.filter(quote => between.test(quote))).toHaveLength(2);
   await fits(id, UNIQUE);
 

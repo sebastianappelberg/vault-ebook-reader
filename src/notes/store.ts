@@ -1,26 +1,59 @@
-// Keeps the highlights of a book in its Markdown note in the vault. docs/design.md describes the format.
+// Keeps the highlights of a book in its Markdown note in the vault. docs/design.md and docs/full-design.md describe the format.
 import { type App, type EventRef, type TAbstractFile, MarkdownView, TFile, TFolder } from "obsidian";
-import type { BookRef, Highlight, HighlightStore } from "../contract";
-import { notBuilt } from "../shared";
-import { bookOf, insertHighlight, newNote, noteName, parseNote, removeHighlight } from "./format";
+import type { BookInfo, BookNote, BookRef, Highlight, HighlightChange, HighlightStore, Placement, Shelf } from "../contract";
+import { logError } from "../ui";
+import {
+  attachNote, bookOf, insertHighlight, insertHighlights, newDetachedNote, newNote, noteName, parseBookNote, parseNote, removeHighlight,
+  setShelfProperties, sourceOf, updateHighlight,
+} from "./format";
 
 const FOLDER = "Book notes";
+const PLACES_PREFIX = `${FOLDER.toLowerCase()}/reading places/`;
 /** How long an open editor gets to take in a change that a sync made to the file, before we write. */
 const EDITOR_WAIT = 2500;
 
 interface Note { path: string; text: string }
-/** The book a note is about, if any, or why it couldn't be read. */
-interface Known { sha256: string | null; problem?: string }
+/** What setting a shelf did to a note. */
+interface ShelfWrite { path: string; before: string; after: string }
+interface SourceRef { from: string; id: string }
+/** The book a note is about (attached or detached), if any, or why it couldn't be read. */
+interface Known { sha256: string | null; source?: SourceRef; problem?: string }
 
 const isNote = (file: TAbstractFile): file is TFile => file instanceof TFile && file.extension.toLowerCase() === "md";
-const inFolder = (path: string) => path.toLowerCase().startsWith(FOLDER.toLowerCase() + "/");
+const inFolder = (path: string) => path.toLowerCase().startsWith(FOLDER.toLowerCase() + "/") && !path.toLowerCase().startsWith(PLACES_PREFIX);
 const isAt = (path: string, place: string) => path === place || path.startsWith(place + "/");
+const sameSource = (a?: SourceRef, b?: SourceRef) => a?.from === b?.from && a?.id === b?.id;
+const isBookNote = (entry: Known | undefined) => !!(entry?.sha256 || entry?.source);
+const sourceKey = ({ source }: Highlight) => (source?.id === undefined ? null : JSON.stringify([source.from, source.id]));
 
 /** An editor's text as Obsidian last loaded or saved it. Not in its declared interface, so it may be missing. */
 type Editor = MarkdownView & { lastSavedData?: string | null };
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Filters `batch` to highlights whose id and `source` aren't already in `existingNotes` or earlier in `batch`. */
+function filterNew(existingNotes: Note[], batch: readonly Highlight[]): Highlight[] {
+  const seenIds = new Set<string>();
+  const seenSources = new Set<string>();
+  for (const { text } of existingNotes) {
+    for (const { highlight } of parseNote(text).entries) {
+      seenIds.add(highlight.id);
+      const key = sourceKey(highlight);
+      if (key !== null) seenSources.add(key);
+    }
+  }
+  const fresh: Highlight[] = [];
+  for (const highlight of batch) {
+    if (seenIds.has(highlight.id)) continue;
+    const key = sourceKey(highlight);
+    if (key !== null && seenSources.has(key)) continue;
+    seenIds.add(highlight.id);
+    if (key !== null) seenSources.add(key);
+    fresh.push(highlight);
+  }
+  return fresh;
+}
 
 /** `register` keeps an event's handler until the plugin is unloaded. */
 export function createStore(app: App, register: (event: EventRef) => void): HighlightStore {
@@ -30,6 +63,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
   /** The latest reading of each note that is being read, and whether Obsidian has reported a change of it. */
   const reading = new Map<string, { job: Promise<unknown>; changed: boolean }>();
   const listeners = new Map<string, Set<() => void>>();
+  const anyListeners = new Set<() => void>();
   /** The one search of the session: `likely` is done once the notes are read that seem to be about a book. */
   let search: { likely: Promise<void>; all: Promise<void> } | undefined;
   /** False once a book's note isn't where it was: Obsidian may not have reported yet where it is now. */
@@ -63,16 +97,28 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     if (ready) for (const listener of [...(sha256 && listeners.get(sha256)) || []]) listener();
   };
 
+  const fireAny = () => {
+    if (ready) for (const listener of [...anyListeners]) listener();
+  };
+
   /** Remembers what a note is about, or forgets it, and tells the listeners if that or its text has changed. */
   function remember(path: string, now: Known | undefined, changed: boolean) {
     const before = known.get(path);
     if (now) known.set(path, now);
     else known.delete(path);
-    if (before?.sha256 ? before.sha256 !== now?.sha256 : before?.problem && !now) complete = false;
-    const differs = changed || !before?.problem !== !now?.problem || before?.sha256 !== now?.sha256;
-    if (differs && [before, now].some(entry => entry?.sha256 || entry?.problem)) changes++;
-    if (!before?.problem !== !now?.problem) for (const sha256 of [...listeners.keys()]) fire(sha256); // it can be about any book
-    else if (changed || before?.sha256 !== now?.sha256) for (const sha256 of new Set([before?.sha256, now?.sha256])) fire(sha256);
+    const shaChanged = before?.sha256 !== now?.sha256;
+    const sourceChanged = !sameSource(before?.source, now?.source);
+    const problemToggled = !before?.problem !== !now?.problem;
+    if (before?.sha256 ? shaChanged : before?.source ? sourceChanged : before?.problem && !now) complete = false;
+    const differs = changed || problemToggled || shaChanged || sourceChanged;
+    if (differs && (isBookNote(before) || isBookNote(now) || before?.problem || now?.problem)) changes++;
+    if (problemToggled) {
+      for (const sha256 of [...listeners.keys()]) fire(sha256); // it can be about any book
+      fireAny();
+    } else if (changed || shaChanged || sourceChanged) {
+      for (const sha256 of new Set([before?.sha256, now?.sha256])) fire(sha256);
+      if (isBookNote(before) || isBookNote(now)) fireAny();
+    }
   }
 
   /** Reads a note, and remembers which book it is about. Undefined if it is gone. */
@@ -84,7 +130,11 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       let now: Known | undefined;
       try {
         text = await read(path);
-        if (text !== undefined) now = { sha256: bookOf(text) };
+        if (text !== undefined) {
+          const sha256 = bookOf(text);
+          const source = sourceOf(text);
+          now = { sha256, ...source ? { source } : {} };
+        }
       } catch (error) {
         now = { sha256: null, problem: `${path} can't be read: ${reason(error)}` };
       }
@@ -109,7 +159,11 @@ export function createStore(app: App, register: (event: EventRef) => void): High
   /** Starts the search, the first time a book is opened. */
   function start() {
     if (search) return search;
-    const isLikely = (file: TFile) => inFolder(file.path) || !!metadataCache.getFileCache(file)?.frontmatter?.["book-sha256"];
+    const isLikely = (file: TFile) => {
+      if (inFolder(file.path)) return true;
+      const frontmatter = metadataCache.getFileCache(file)?.frontmatter;
+      return !!(frontmatter?.["book-sha256"] || frontmatter?.["readera-id"]);
+    };
     const files = vault.getMarkdownFiles();
     const first = new Set(files.filter(isLikely).map(file => file.path));
     const likely = lookAt([...first]).then(() => { ready = true; });
@@ -184,6 +238,17 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     };
   }
 
+  /** The notes matching an import source (detached or already attached), always in the same order. */
+  async function notesOfSource(source: SourceRef): Promise<{ notes: Note[]; problems: string[] }> {
+    await start().all;
+    const paths = [...known].filter(([, entry]) => entry.problem || sameSource(entry.source, source)).map(([path]) => path).sort();
+    const found = await Promise.all(paths.map(async path => ({ path, ...await look(path) })));
+    return {
+      notes: found.flatMap(({ path, text, source: foundSource }) => (text !== undefined && sameSource(foundSource, source) ? [{ path, text }] : [])),
+      problems: found.flatMap(({ problem }) => problem ?? []),
+    };
+  }
+
   // ---- Open editors
 
   /** Every open editor of a note. */
@@ -192,6 +257,12 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     workspace.iterateAllLeaves(({ view }) => { if (view instanceof MarkdownView && view.file) editors.push(view); });
     return editors;
   }
+
+  const openEditorsMatching = (matches: (text: string) => boolean, skipPath?: string, skipText?: string): Note[] =>
+    editors()
+      .map(editor => ({ path: editor.file!.path, text: editor.getViewData() }))
+      .filter(({ path, text }) =>
+        !(path === skipPath && (text === skipText || "\ufeff" + text === skipText)) && matches(text));
 
   /** The open editors of a note that hold something not saved yet. */
   const unsavedEditors = (path: string) => editors().filter(editor =>
@@ -219,6 +290,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
    */
   async function change(path: string, edit: (text: string) => string | null): Promise<boolean> {
     let done = false;
+    let changedDisk = false;
     let saved: { editor: Editor; before: string | null | undefined }[] = [];
     const apply = (disk: string) => {
       const mark = disk.startsWith("\ufeff") ? "\ufeff" : ""; // which Obsidian keeps from its editors
@@ -228,6 +300,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       const result = edit(current);
       done = result !== null;
       if (result === null || result === current) return disk;
+      changedDisk = true;
       // Tells the editors that their text is saved. They then only load what we have added.
       saved = unsaved.filter(editor => editor.getViewData() === typed).map(editor => ({ editor, before: editor.lastSavedData }));
       for (const { editor } of saved) editor.lastSavedData = typed;
@@ -239,7 +312,9 @@ export function createStore(app: App, register: (event: EventRef) => void): High
         await (file ? vault.process(file, apply) : vault.adapter.process(path, apply));
         return true;
       });
-      return done &&= !!written;
+      done &&= !!written;
+      if (done && changedDisk && !file) void look(path, true);
+      return done;
     } catch (error) {
       done = false;
       throw error;
@@ -248,7 +323,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     }
   }
 
-  // ---- Adding and removing
+  // ---- Adding, updating, removing, shelves and detached notes
 
   /** One at a time, for all books: two first highlights mustn't create two notes. */
   function inTurn<T>(job: () => Promise<T>): Promise<T> {
@@ -257,31 +332,37 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     return result;
   }
 
-  /** Creates the book's note with its first highlight. False if there may be one by now, so that it has to be looked for again. */
-  async function createNote(book: BookRef, highlight: Highlight): Promise<boolean> {
-    const text = insertHighlight(newNote(book), book.sha256, highlight);
+  /** Creates a new note file in `Book notes/`. False if a matching or unreadable note appeared while preparing. */
+  async function createFile(
+    nameRef: BookRef,
+    text: string | (() => string | null),
+    matches: (entry: Known) => boolean,
+    initial: Known,
+  ): Promise<boolean> {
     // The folder as it is called in this vault: it may have been created with other capitals.
     const parent = vault.getRoot().children.find(child => child instanceof TFolder && child.name.toLowerCase() === FOLDER.toLowerCase())?.path ?? FOLDER;
     if (!await exists(parent)) {
       await vault.createFolder(parent).catch(async error => { if (!await exists(parent)) throw error; });
     }
-    const name = noteName(book);
+    const name = noteName(nameRef);
     for (let n = 1, failures = 0;;) {
       const wanted = `${parent}/${name}${n > 1 ? ` ${n}` : ""}.md`;
       // Names that differ only in capitals are the same on some devices.
       const path = vault.getMarkdownFiles().find(file => file.path.toLowerCase() === wanted.toLowerCase())?.path ?? wanted;
       const there = await look(path);
       // Whatever its name, a note can have arrived since we looked. Nothing can between this and creating.
-      if (reading.size || !complete || [...known.values()].some(entry => entry.problem || entry.sha256 === book.sha256)) return false;
+      if (reading.size || !complete || [...known.values()].some(entry => entry.problem || matches(entry))) return false;
       if (there) { n++; continue; } // empty or not
+      const content = typeof text === "function" ? text() : text;
+      if (content === null) return false;
       try {
-        await vault.create(wanted, text);
+        await vault.create(wanted, content);
       } catch (error) {
         // Perhaps a sync was faster. Then what it wrote decides.
         if (++failures === 3 || !await exists(wanted)) throw error;
         continue;
       }
-      known.set(wanted, { sha256: book.sha256 });
+      known.set(wanted, initial);
       return true;
     }
   }
@@ -297,7 +378,8 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       // One of these may be the book's note, and there mustn't be a second one.
       if (!note && problems.length) throw new Error(problems[0]);
       if (!note) {
-        if (await createNote(book, highlight)) return;
+        const text = insertHighlight(newNote(book), book.sha256, highlight);
+        if (await createFile(book, text, entry => entry.sha256 === book.sha256, { sha256: book.sha256 })) return;
         continue;
       }
       await settle(note.path);
@@ -307,6 +389,66 @@ export function createStore(app: App, register: (event: EventRef) => void): High
         return insertHighlight(text, book.sha256, highlight);
       });
       if (added) return;
+    }
+    throw new Error("the book's note keeps changing");
+  }
+
+  async function addManyNow(book: BookRef, highlights: readonly Highlight[]): Promise<string[]> {
+    if (!highlights.length) return [];
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (attempt) await sleep(50);
+      await searched();
+      for (const [path, entry] of [...known]) if (entry.sha256 === book.sha256) await settle(path);
+      const seen = changes;
+      const isStale = () => reading.size > 0 || !complete || changes !== seen;
+      const { notes, problems } = await notesOf(book.sha256);
+      if (isStale()) continue;
+      if (problems.length) throw new Error(problems[0]);
+      if (!notes.length) {
+        const open = openEditorsMatching(t => bookOf(t) === book.sha256);
+        if (open.length) {
+          if (!filterNew(open, highlights).length) return [];
+          const path = open[0]!.path;
+          await settle(path);
+          let addedIds: string[] = [];
+          const ok = await change(path, text => {
+            if (isStale() || bookOf(text) !== book.sha256) return null;
+            const others = openEditorsMatching(t => bookOf(t) === book.sha256, path, text);
+            const fresh = filterNew([{ path, text }, ...others], highlights);
+            addedIds = fresh.map(({ id }) => id);
+            if (!fresh.length) return text;
+            return insertHighlights(text, book.sha256, fresh);
+          });
+          if (ok) {
+            await look(path, true);
+            return addedIds;
+          }
+          continue;
+        }
+        const fresh = filterNew([], highlights);
+        if (!fresh.length) return [];
+        const body = insertHighlights(newNote(book), book.sha256, fresh);
+        if (await createFile(
+          book,
+          () => (isStale() || openEditorsMatching(t => bookOf(t) === book.sha256).length ? null : body),
+          entry => entry.sha256 === book.sha256,
+          { sha256: book.sha256 },
+        )) {
+          return fresh.map(({ id }) => id);
+        }
+        continue;
+      }
+      const note = notes[0]!;
+      let addedIds: string[] = [];
+      const ok = await change(note.path, text => {
+        if (isStale() || bookOf(text) !== book.sha256) return null;
+        const open = openEditorsMatching(t => bookOf(t) === book.sha256, note.path, text);
+        const fresh = filterNew([...notes.filter(other => other.path !== note.path), { path: note.path, text }, ...open], highlights);
+        addedIds = fresh.map(({ id }) => id);
+        if (!fresh.length) return text;
+        return insertHighlights(text, book.sha256, fresh);
+      });
+      if (ok) return addedIds;
     }
     throw new Error("the book's note keeps changing");
   }
@@ -346,6 +488,202 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     throw new Error("the book's notes keep changing");
   }
 
+  /** Updates a highlight in place, only if it still reads as `shown` and its id is nowhere else. */
+  async function updateNow({ sha256 }: BookRef, shown: Highlight, changeSpec: HighlightChange): Promise<void> {
+    const { id } = shown;
+    const refuse = (paths: string[]) =>
+      new Error(`its id is there more than once, in ${paths.sort().join(" and ")}. Delete the other copies of it, or links to it, by hand`);
+    const find = (notes: Note[]): string => {
+      const open = editors().map(editor => ({ path: editor.file!.path, text: editor.getViewData() }));
+      const holding = [...notes, ...open].filter(({ text }) => text.includes(id) && bookOf(text) === sha256);
+      const paths = [...new Set(holding.map(({ path }) => path))];
+      if (!paths.length) throw new Error("the highlight isn't in the note any more");
+      if (paths.length > 1 || holding.some(({ text }) => updateHighlight(text, sha256, shown, changeSpec) === null)) throw refuse(paths);
+      return paths[0]!;
+    };
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (attempt) await sleep(50);
+      await searched();
+      for (const [path, entry] of [...known]) if (entry.sha256 === sha256) await settle(path);
+      const seen = changes;
+      const isStale = () => reading.size > 0 || !complete || changes !== seen;
+      const { notes, problems } = await notesOf(sha256);
+      if (isStale()) continue;
+      if (problems.length) throw new Error(problems[0]);
+      const path = find(notes);
+      const updated = await change(path, text => {
+        if (isStale() || bookOf(text) !== sha256 || !text.includes(id)) return null;
+        find([...notes.filter(note => note.path !== path), { path, text }]);
+        return updateHighlight(text, sha256, shown, changeSpec);
+      });
+      if (updated) return;
+    }
+    throw new Error("the book's notes keep changing");
+  }
+
+  /**
+   * Changes the shelves in all notes of the book, or in none if one of them can't be written.
+   *
+   * If the app is closed between two notes they may differ, as docs/full-design.md allows. Choosing again brings
+   * them back in line.
+   */
+  async function setShelfNow(book: BookRef, shelfChange: { shelf?: Shelf | null; favorite?: boolean }): Promise<void> {
+    const written: ShelfWrite[] = [];
+    try {
+      await writeShelf(book, shelfChange, written);
+    } catch (error) {
+      for (const { path, before, after } of written.reverse()) {
+        // One that has changed since is left alone, so nothing written meanwhile is lost.
+        await change(path, text => (text === after ? before : null)).catch(failure => logError("a shelf can't be put back", failure));
+      }
+      throw error;
+    }
+  }
+
+  /** Notes in `written` what it does to each note, also if writing that note then fails. */
+  async function writeShelf(
+    book: BookRef,
+    shelfChange: { shelf?: Shelf | null; favorite?: boolean },
+    written: ShelfWrite[],
+  ): Promise<void> {
+    if (shelfChange.shelf === undefined && shelfChange.favorite === undefined) return;
+    const effectiveText = (path: string, disk: string) => {
+      const mark = disk.startsWith("\ufeff") ? "\ufeff" : "";
+      const unsaved = unsavedEditors(path).filter(editor => mark + editor.lastSavedData === disk);
+      const typed = unsaved[0]?.getViewData();
+      return typed === undefined ? disk : mark + typed;
+    };
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (attempt) await sleep(50);
+      await searched();
+      for (const [path, entry] of [...known]) if (entry.sha256 === book.sha256) await settle(path);
+      const seen = changes;
+      const isStale = () => reading.size > 0 || !complete || changes !== seen;
+      const { notes, problems } = await notesOf(book.sha256);
+      if (isStale()) continue;
+      if (problems.length) throw new Error(problems[0]);
+
+      const byPath = new Map<string, { path: string; text: string; fromOpen: boolean }>();
+      for (const note of notes) byPath.set(note.path, { ...note, fromOpen: false });
+      for (const openNote of openEditorsMatching(t => bookOf(t) === book.sha256)) {
+        if (!byPath.has(openNote.path)) byPath.set(openNote.path, { ...openNote, fromOpen: true });
+      }
+      if (!byPath.size) {
+        if (!shelfChange.shelf && !shelfChange.favorite) return;
+        const body = setShelfProperties(newNote(book), shelfChange);
+        if (await createFile(
+          book,
+          () => (isStale() || openEditorsMatching(t => bookOf(t) === book.sha256).length ? null : body),
+          entry => entry.sha256 === book.sha256,
+          { sha256: book.sha256 },
+        )) return;
+        continue;
+      }
+
+      const targets = [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      let retry = false;
+      for (const target of targets) {
+        if (target.fromOpen) await settle(target.path);
+      }
+      if (isStale()) continue;
+
+      const toUpdate: { path: string; fromOpen: boolean }[] = [];
+      for (const target of targets) {
+        const current = target.fromOpen ? target.text : effectiveText(target.path, target.text);
+        if (bookOf(current) !== book.sha256) { retry = true; break; }
+        const next = setShelfProperties(current, shelfChange);
+        if (next !== current) toUpdate.push({ path: target.path, fromOpen: target.fromOpen });
+      }
+      if (retry) continue;
+      if (!toUpdate.length) return;
+
+      let allOk = true;
+      for (const target of toUpdate) {
+        const ok = await change(target.path, text => {
+          if (bookOf(text) !== book.sha256) return null;
+          const after = setShelfProperties(text, shelfChange);
+          if (after !== text) written.push({ path: target.path, before: text, after });
+          return after;
+        });
+        if (!ok) { allOk = false; break; }
+        if (target.fromOpen) await look(target.path, true);
+      }
+      if (allOk) return;
+    }
+    throw new Error("the book's note keeps changing");
+  }
+
+  async function addDetachedNow(info: BookInfo, source: SourceRef, highlights: readonly Highlight[]): Promise<string[]> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (attempt) await sleep(50);
+      await searched();
+      for (const [path, entry] of [...known]) if (sameSource(entry.source, source)) await settle(path);
+      const seen = changes;
+      const isStale = () => reading.size > 0 || !complete || changes !== seen;
+      const { notes, problems } = await notesOfSource(source);
+      if (isStale()) continue;
+      if (problems.length) throw new Error(problems[0]);
+      if (!notes.length) {
+        const open = openEditorsMatching(t => sameSource(sourceOf(t) ?? undefined, source));
+        if (open.length) {
+          if (!filterNew(open, highlights).length) return [];
+          const path = open[0]!.path;
+          await settle(path);
+          let addedIds: string[] = [];
+          const ok = await change(path, text => {
+            if (isStale() || !sameSource(sourceOf(text) ?? undefined, source)) return null;
+            const sha256 = bookOf(text);
+            const others = openEditorsMatching(t => sameSource(sourceOf(t) ?? undefined, source), path, text);
+            const fresh = filterNew([{ path, text }, ...others], highlights);
+            addedIds = fresh.map(({ id }) => id);
+            if (!fresh.length) return text;
+            return insertHighlights(text, sha256, fresh);
+          });
+          if (ok) {
+            await look(path, true);
+            return addedIds;
+          }
+          continue;
+        }
+        const fresh = filterNew([], highlights);
+        const body = insertHighlights(newDetachedNote(info, source), null, fresh);
+        const nameRef: BookRef = { path: "", sha256: "", title: info.title, author: info.author };
+        if (await createFile(
+          nameRef,
+          () => (isStale() || openEditorsMatching(t => sameSource(sourceOf(t) ?? undefined, source)).length ? null : body),
+          entry => sameSource(entry.source, source),
+          { sha256: null, source },
+        )) {
+          return fresh.map(({ id }) => id);
+        }
+        continue;
+      }
+      const note = notes[0]!;
+      let addedIds: string[] = [];
+      const ok = await change(note.path, text => {
+        if (isStale() || !sameSource(sourceOf(text) ?? undefined, source)) return null;
+        const sha256 = bookOf(text);
+        const open = openEditorsMatching(t => sameSource(sourceOf(t) ?? undefined, source), note.path, text);
+        const fresh = filterNew([...notes.filter(other => other.path !== note.path), { path: note.path, text }, ...open], highlights);
+        addedIds = fresh.map(({ id }) => id);
+        if (!fresh.length) return text;
+        return insertHighlights(text, sha256, fresh);
+      });
+      if (ok) return addedIds;
+    }
+    throw new Error("the book's note keeps changing");
+  }
+
+  async function attachNow(note: BookNote, book: BookRef, placements: readonly Placement[]): Promise<void> {
+    if (note.sha256 !== null && note.sha256 !== book.sha256) throw new Error("the note has another book already");
+    if (!note.source) throw new Error("the note isn't an imported book note");
+    await settle(note.path);
+    if (!await exists(note.path)) throw new Error("the note isn't there any more");
+    const ok = await change(note.path, text => attachNote(text, book, placements, note.source, note.highlights));
+    if (!ok) throw new Error("the note isn't there any more");
+    await look(note.path, true);
+  }
+
   return {
     async load({ sha256 }) {
       const highlights = new Map<string, Highlight>();
@@ -361,11 +699,18 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     },
     add: (book, highlight) => inTurn(() => addNow(book, highlight)),
     remove: (book, shown) => inTurn(() => removeNow(book, shown)),
-    // STAND-IN (Storage): the next four, and further down what has to do with all notes and with imported books
-    update: async () => { throw notBuilt("Changing a highlight"); },
-    addMany: async () => { throw notBuilt("Adding many highlights"); },
-    setShelf: async () => { throw notBuilt("Putting a book on a shelf"); },
-    notes: async () => [],
+    update: (book, shown, changeSpec) => inTurn(() => updateNow(book, shown, changeSpec)),
+    addMany: (book, highlights) => inTurn(() => addManyNow(book, highlights)),
+    setShelf: (book, shelfChange) => inTurn(() => setShelfNow(book, shelfChange)),
+    async notes() {
+      await searched();
+      const paths = [...known].filter(([, entry]) => isBookNote(entry) || entry.problem).map(([path]) => path).sort();
+      const found = await Promise.all(paths.map(async path => ({ path, ...await look(path) })));
+      const problems = found.flatMap(({ problem }) => problem ?? []);
+      if (problems.length) throw new Error(problems[0]);
+      return found.flatMap(({ path, text, sha256, source }) =>
+        (text !== undefined && (sha256 || source) ? [parseBookNote(path, text)] : []));
+    },
     searched,
     onChange({ sha256 }, listener) {
       start();
@@ -376,8 +721,13 @@ export function createStore(app: App, register: (event: EventRef) => void): High
         if (own.delete(entry) && !own.size && listeners.get(sha256) === own) listeners.delete(sha256);
       };
     },
-    onAnyChange: () => () => {}, // STAND-IN (Storage)
-    addDetached: async () => { throw notBuilt("Adding a book without a file"); }, // STAND-IN (Storage)
-    attach: async () => { throw notBuilt("Connecting a book with its file"); }, // STAND-IN (Storage)
+    onAnyChange(listener) {
+      start();
+      const entry = () => listener();
+      anyListeners.add(entry);
+      return () => { anyListeners.delete(entry); };
+    },
+    addDetached: (info, source, highlights) => inTurn(() => addDetachedNow(info, source, highlights)),
+    attach: (note, book, placements) => inTurn(() => attachNow(note, book, placements)),
   };
 }

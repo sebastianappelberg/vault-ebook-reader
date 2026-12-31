@@ -10,12 +10,12 @@ vi.mock("obsidian", () => {
 });
 const { TFile, TFolder, MarkdownView } = await import("obsidian") as any;
 const { createStore } = await import("../src/notes/store");
-const { insertHighlight, newNote } = await import("../src/notes/format");
+const { insertHighlight, newDetachedNote, newNote } = await import("../src/notes/format");
 
 const SHA = "ab".repeat(32);
 const BOOK: BookRef = { path: "Books/a.epub", sha256: SHA, title: "A Book", author: "" };
 const OTHER: BookRef = { path: "Books/b.epub", sha256: "cd".repeat(32), title: "A Book", author: "" };
-const make = (id: string, pos = 0.5): Highlight => ({
+const make = (id: string, pos: number | null = 0.5): Highlight => ({
   id, quote: `Quote ${id.toUpperCase()}`, comment: "", color: "yellow", at: { start: "s", end: "e" }, pos, before: "", after: "", chapter: null, created: "2026-12-28T20:00:00Z",
 });
 const noteWith = (book: BookRef, ...ids: string[]) => ids.reduce((text, id) => insertHighlight(text, book.sha256, make(id)), newNote(book));
@@ -943,5 +943,469 @@ describe("onChange", () => {
     createStore(v.app, ref => refs.push(ref)).onChange(BOOK, listener);
     for (const ref of refs) v.app.vault.offref(ref);
     expect([...v.handlers.values()].every(set => !set.size)).toBe(true);
+  });
+});
+
+describe("update, addMany, setShelf, notes, onAnyChange, addDetached and attach", () => {
+  it("updates a highlight in place, preserves open editor typing, and refuses stale/duplicate/unreadable", async () => {
+    await store.add(BOOK, make("one", 0.2));
+    const [path] = v.disk.keys();
+    const { highlights: [shown] } = await store.load(BOOK);
+    const view = open(path!, "\nTyped");
+
+    await store.update(BOOK, shown!, { color: "green", comment: "Updated", quote: "Line 1\nLine 2", pos: 0.9 });
+    expect(v.disk.get(path!)).toContain("\nTyped");
+    expect(view.merged).toBe(0);
+    const { highlights: [after] } = await store.load(BOOK);
+    expect(after).toMatchObject({ id: "one", color: "green", comment: "Updated", quote: "Line 1\nLine 2", pos: 0.9 });
+
+    // Stale shown rejected.
+    await expect(store.update(BOOK, shown!, { color: "red" })).rejects.toThrow("changed in the note meanwhile");
+
+    // Duplicate across notes rejected.
+    v.put("copy.md", v.disk.get(path!)!);
+    await expect(store.update(BOOK, after!, { color: "blue" })).rejects.toThrow("more than once");
+    v.remove("copy.md");
+
+    // Missing highlight rejected.
+    await expect(store.update(BOOK, make("missing"), { color: "blue" })).rejects.toThrow("isn't in the note any more");
+
+    // Unreadable note blocks update.
+    v.put("bad.md", "?");
+    v.fail.read = "bad.md";
+    await expect(store.update(BOOK, after!, { color: "blue" })).rejects.toThrow("bad.md can't be read");
+  });
+
+  it("addMany writes once, creates note if needed, skips duplicate sources and handles empty batches", async () => {
+    const createSpy = vi.spyOn(v.app.vault, "create");
+    expect(await store.addMany(BOOK, [])).toEqual([]);
+    expect(createSpy).not.toHaveBeenCalled();
+
+    const h1 = { ...make("h1", 0.1), source: { from: "readera", id: "r1" } };
+    const h1Dup = { ...make("h1dup", 0.2), source: { from: "readera", id: "r1" } };
+    const h2 = { ...make("h2", 0.3), source: { from: "readera", id: "r2" } };
+    expect(await store.addMany(BOOK, [h1, h1Dup, h2])).toEqual(["h1", "h2"]);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+
+    const h3 = { ...make("h3", 0.4), source: { from: "readera", id: "r3" } };
+    const processSpy = vi.spyOn(v.app.vault, "process");
+    expect(await store.addMany(BOOK, [h1, h2, h3])).toEqual(["h3"]);
+    expect(processSpy).toHaveBeenCalledTimes(1);
+    expect((await ids()).sort()).toEqual(["h1", "h2", "h3"]);
+  });
+
+  it("setShelf creates note with title/author, preserves other frontmatter and unknown status", async () => {
+    const book = { ...BOOK, author: "Jane Author" };
+    await store.setShelf(book, { shelf: "to-read", favorite: true });
+    const [path] = v.disk.keys();
+    expect(v.disk.get(path!)).toContain('title: "A Book"');
+    expect(v.disk.get(path!)).toContain('author: "Jane Author"');
+    expect(v.disk.get(path!)).toContain("status: to-read");
+    expect(v.disk.get(path!)).toContain("favorite: true");
+
+    await store.setShelf(book, { shelf: "have-read", favorite: false });
+    expect(v.disk.get(path!)).toContain("status: have-read");
+    expect(v.disk.get(path!)).not.toContain("favorite:");
+
+    // Unknown status left alone until shelf is explicitly chosen.
+    v.put(path!, v.disk.get(path!)!.replace("status: have-read", "status: custom-owner\ntags: [a]"));
+    await store.setShelf(book, { favorite: true });
+    expect(v.disk.get(path!)).toContain("status: custom-owner");
+    expect(v.disk.get(path!)).toContain("tags: [a]");
+    expect(v.disk.get(path!)).toContain("favorite: true");
+  });
+
+  it("setShelf updates and clears all matching notes, and validates all before writing (F30)", async () => {
+    // 1. Exact F30 reproduction: A.md without shelf properties, B.md with status: to-read and favorite: true.
+    v.put("Book notes/A.md", newNote(BOOK));
+    const bText = `---\nbook-sha256: ${SHA}\nstatus: to-read\nfavorite: true\n---\n`;
+    v.put("Book notes/B.md", bText);
+    await store.setShelf(BOOK, { favorite: false, shelf: null });
+    const cleared = (await store.notes()).sort((a, b) => a.path.localeCompare(b.path));
+    expect(cleared.map(n => ({ path: n.path, shelf: n.shelf, favorite: n.favorite }))).toEqual([
+      { path: "Book notes/A.md", shelf: null, favorite: false },
+      { path: "Book notes/B.md", shelf: null, favorite: false },
+    ]);
+    expect(v.disk.get("Book notes/B.md")).not.toContain("status:");
+    expect(v.disk.get("Book notes/B.md")).not.toContain("favorite:");
+
+    // 2. Setting and clearing across multiple notes, including one outside Book notes/ with intro text above frontmatter.
+    const outsidePath = "Elsewhere/B.md";
+    v.remove("Book notes/B.md");
+    v.put(outsidePath, `Owner intro\n\n${newNote(BOOK)}`);
+    await store.setShelf(BOOK, { shelf: "have-read", favorite: true });
+    for (const path of ["Book notes/A.md", outsidePath]) {
+      expect(v.disk.get(path)).toContain("status: have-read");
+      expect(v.disk.get(path)).toContain("favorite: true");
+    }
+    expect(v.disk.get(outsidePath)).toMatch(/^Owner intro\n\n/);
+    await store.setShelf(BOOK, { shelf: null, favorite: false });
+    for (const path of ["Book notes/A.md", outsidePath]) {
+      expect(v.disk.get(path)).not.toContain("status:");
+      expect(v.disk.get(path)).not.toContain("favorite:");
+    }
+
+    // 3. All-or-nothing pre-validation: custom YAML in B.md refuses without touching A.md or B.md.
+    const validA = `---\nbook-sha256: ${SHA}\nstatus: to-read\nfavorite: true\n---\n`;
+    const customB = `---\nbook-sha256: ${SHA}\nstatus:\n  - custom\n---\n`;
+    v.put("Book notes/A.md", validA);
+    v.put(outsidePath, customB);
+    await expect(store.setShelf(BOOK, { shelf: null, favorite: false })).rejects.toThrow("custom YAML formatting");
+    expect(v.disk.get("Book notes/A.md")).toBe(validA);
+    expect(v.disk.get(outsidePath)).toBe(customB);
+
+    // 4. Unreadable note blocks setShelf even when another writable note exists.
+    v.remove(outsidePath);
+    v.put("bad.md", "?");
+    v.fail.read = "bad.md";
+    await expect(store.setShelf(BOOK, { shelf: "have-read", favorite: false })).rejects.toThrow("bad.md can't be read");
+    expect(v.disk.get("Book notes/A.md")).toBe(validA);
+  });
+
+  describe("setShelf across several notes, when a write fails or the app is closed (F33)", () => {
+    const PATHS = ["Book notes/A.md", "Book notes/B.md", "Elsewhere/C.md"];
+    const text = (properties: string) => `---\nbook-sha256: ${SHA}\n${properties}---\nOwn text\n`;
+    const TO_READ = "status: to-read # mine\n", FAVORITE = "favorite: true\n";
+    /** From the write with this number on, every one fails, or never ends as when the app is closed. */
+    const breakAt = (first: number, how: "fails" | "closed", count = Infinity, reached = () => {}) => {
+      const process = v.app.vault.process;
+      let writes = 0;
+      v.app.vault.process = async (file: any, change: (text: string) => string) => {
+        const n = writes++;
+        if (n < first || n >= first + count) return process(file, change);
+        if (how === "closed") { reached(); return new Promise(() => {}); }
+        change(v.disk.get(file.path)!); // Obsidian runs it before it writes
+        throw new Error("EIO");
+      };
+      onTestFinished(() => { v.app.vault.process = process; });
+      return () => { v.app.vault.process = process; };
+    };
+
+    it.each([0, 1, 2])("puts every note back if write %i fails, and works when tried again", async failing => {
+      const before = [text(TO_READ), text(""), text(TO_READ + FAVORITE)];
+      PATHS.forEach((path, i) => v.put(path, before[i]!));
+      const repair = breakAt(failing, "fails", 1);
+      await expect(store.setShelf(BOOK, { shelf: "have-read", favorite: false })).rejects.toThrow("EIO");
+      expect(PATHS.map(path => v.disk.get(path))).toEqual(before);
+      repair();
+      await store.setShelf(BOOK, { shelf: "have-read", favorite: false });
+      expect((await start().notes()).map(({ shelf, favorite }) => ({ shelf, favorite }))).toEqual(Array(3).fill({ shelf: "have-read", favorite: false }));
+    });
+
+    it("leaves a note alone that was changed since, and keeps what is typed in an open one", async () => {
+      PATHS.forEach(path => v.put(path, text(TO_READ)));
+      const view = open(PATHS[1]!, "Typed\n");
+      const process = v.app.vault.process;
+      v.app.vault.process = async (file: any, change: (text: string) => string) => {
+        if (file.path !== PATHS[2]) return process(file, change);
+        v.put(PATHS[0]!, v.disk.get(PATHS[0]!)! + "Synced\n");
+        throw new Error("EIO");
+      };
+      await expect(store.setShelf(BOOK, { shelf: "have-read" })).rejects.toThrow("EIO");
+      expect(v.disk.get(PATHS[1]!)).toBe(text(TO_READ) + "Typed\n");
+      expect(view.text).toBe(text(TO_READ) + "Typed\n");
+      expect(view.merged).toBe(0);
+      expect(v.disk.get(PATHS[0]!)).toBe(text("status: have-read # mine\n") + "Synced\n");
+      expect(v.disk.get(PATHS[2]!)).toBe(text(TO_READ));
+    });
+
+    it("brings all notes in line when chosen again after the app was closed between two of them", async () => {
+      PATHS.forEach(path => v.put(path, text(TO_READ)));
+      const change = { shelf: "have-read", favorite: true } as const;
+      let reopen = () => {};
+      const closed = new Promise<void>(resolve => { reopen = breakAt(1, "closed", Infinity, resolve); });
+      void store.setShelf(BOOK, change);
+      await closed;
+      expect((await start().notes()).filter(note => note.shelf === "have-read" && note.favorite)).toHaveLength(1);
+      reopen();
+      await start().setShelf(BOOK, change);
+      expect(PATHS.map(path => v.disk.get(path))).toEqual(Array(3).fill(text("status: have-read # mine\n" + FAVORITE)));
+    });
+  });
+
+  it("notes() returns attached and detached notes and onAnyChange fires on any book note change", async () => {
+    const any = vi.fn();
+    const stop = store.onAnyChange(any);
+    await store.add(BOOK, make("a1"));
+    await store.addDetached({ title: "Detached", author: "Auth", language: "" }, { from: "readera", id: "re-1" }, [
+      { ...make("d1", null), at: null, source: { from: "readera", id: "c1" } },
+    ]);
+    await settle();
+    expect(any).toHaveBeenCalled();
+
+    const all = await store.notes();
+    expect(all).toHaveLength(2);
+    expect(all.find(n => n.sha256 === SHA)).toMatchObject({ title: "A Book", bookPath: BOOK.path });
+    expect(all.find(n => n.sha256 === null)).toMatchObject({ title: "Detached", author: "Auth", source: { from: "readera", id: "re-1" } });
+
+    any.mockClear();
+    v.put("Notes/Plain.md", "Not a book note");
+    await settle();
+    expect(any).not.toHaveBeenCalled();
+
+    stop();
+    await store.add(OTHER, make("o1"));
+    await settle();
+    expect(any).not.toHaveBeenCalled();
+  });
+
+  it("addDetached reuses note by source, skips duplicates, and attach connects it cleanly", async () => {
+    const source = { from: "readera", id: "re-9" };
+    const h1 = { ...make("d1", null), at: null, comment: "Keep", source: { from: "readera", id: "c1" } };
+    const h2 = { ...make("d2", null), at: null, comment: "Keep 2", source: { from: "readera", id: "c2" } };
+    expect(await store.addDetached({ title: "Orphan", author: "Writer", language: "" }, source, [h1])).toEqual(["d1"]);
+    expect(await store.addDetached({ title: "Orphan", author: "Writer", language: "" }, source, [h1, h2])).toEqual(["d2"]);
+    expect(v.disk.size).toBe(1);
+
+    const [note] = await store.notes();
+    await store.attach(note!, BOOK, [
+      { id: "d1", state: "exact" },
+      { id: "d2", state: "moved", at: { start: "s2", end: "e2" }, pos: 0.7 },
+    ]);
+    const loaded = await store.load(BOOK);
+    expect(loaded.problems).toEqual([]);
+    expect(loaded.highlights).toMatchObject([
+      { id: "d1", at: null, comment: "Keep" },
+      { id: "d2", at: { start: "s2", end: "e2" }, pos: 0.7, comment: "Keep 2" },
+    ]);
+    await expect(store.attach(note!, OTHER, [])).rejects.toThrow("another book already");
+  });
+
+  it("ignores Reading places files", async () => {
+    v.folder("Book notes");
+    v.put("Book notes/Reading places/Windows ab12.md", `- A Book — 50 % %% {"sha256":"${SHA}","title":"A Book","at":"1","pos":0.5,"time":"2026-12-28T20:00:00Z"} %%\n`);
+    expect(await store.notes()).toEqual([]);
+    expect(await store.load(BOOK)).toEqual({ highlights: [], problems: [] });
+  });
+
+  it("refuses to attach if sync replaced the note or source is missing (F2)", async () => {
+    const source = { from: "readera", id: "re-20" };
+    const h = { ...make("dt1", null), at: null, source: { from: "readera", id: "c1" } };
+    await store.addDetached({ title: "Orphan", author: "", language: "" }, source, [h]);
+    const [note] = await store.notes();
+
+    // Sync replaces the file at note.path with an unrelated note.
+    const unrelated = '---\ntitle: "Unrelated"\n---\n\nOwner text.\n';
+    v.put(note!.path, unrelated);
+    await expect(store.attach(note!, BOOK, [])).rejects.toThrow("isn't an imported book note");
+    expect(v.disk.get(note!.path)).toBe(unrelated);
+
+    // Sync replaces it with a different detached book.
+    const otherDetached = newDetachedNote({ title: "Other", author: "", language: "" }, { from: "readera", id: "re-999" });
+    v.put(note!.path, otherDetached);
+    await expect(store.attach(note!, BOOK, [])).rejects.toThrow("another imported book");
+    expect(v.disk.get(note!.path)).toBe(otherDetached);
+
+    // Missing source on BookNote rejected directly.
+    await expect(store.attach({ ...note!, source: undefined }, BOOK, [])).rejects.toThrow("isn't an imported book note");
+  });
+
+  it("addMany and addDetached fail on unreadable notes and dedup against concurrent syncs and unsaved editors (F3)", async () => {
+    // addMany: unreadable second note blocks even when a writable note exists.
+    await store.add(BOOK, make("base"));
+    v.put("unreadable.md", "?");
+    v.fail.read = "unreadable.md";
+    await expect(store.addMany(BOOK, [{ ...make("x1"), source: { from: "readera", id: "s1" } }])).rejects.toThrow("unreadable.md can't be read");
+    v.fail.read = "";
+    v.remove("unreadable.md");
+
+    // addMany: concurrent sync adds duplicate source to second note right before process.
+    const hDup = { ...make("dup1", 0.2), source: { from: "readera", id: "sync-dup" } };
+    const hFresh = { ...make("fresh1", 0.3), source: { from: "readera", id: "sync-fresh" } };
+    const origProcess = v.app.vault.process;
+    let synced = false;
+    v.app.vault.process = async (file: any, fn: any) => {
+      if (!synced) {
+        synced = true;
+        v.put("second.md", insertHighlight(newNote(BOOK), SHA, hDup));
+      }
+      return origProcess(file, fn);
+    };
+    const added = await store.addMany(BOOK, [hDup, hFresh]);
+    v.app.vault.process = origProcess;
+    expect(added).toEqual(["fresh1"]);
+    expect((await ids()).sort()).toEqual(["base", "dup1", "fresh1"]);
+
+    // addMany: unsaved open editor of another note already has the source.
+    const hEd = { ...make("ed1", 0.4), source: { from: "readera", id: "ed-dup" } };
+    v.put("second.md", newNote(BOOK));
+    const ed = open("second.md");
+    ed.text = insertHighlight(newNote(BOOK), SHA, hEd);
+    expect(await store.addMany(BOOK, [hEd, { ...make("ed2", 0.5), source: { from: "readera", id: "ed-new" } }])).toEqual(["ed2"]);
+
+    // addMany: unsaved open editor before any disk note exists.
+    const otherEdBook = { ...OTHER, sha256: "ef".repeat(32), title: "Ed Only" };
+    const hBeforeDisk = { ...make("bd1", 0.1), source: { from: "readera", id: "bd-dup" } };
+    const tempPath = "unsaved-temp.md";
+    v.put(tempPath, "plain");
+    const ed2 = open(tempPath);
+    ed2.text = insertHighlight(newNote(otherEdBook), otherEdBook.sha256, hBeforeDisk);
+    expect(await store.addMany(otherEdBook, [hBeforeDisk])).toEqual([]);
+
+    // addDetached: unreadable second note blocks even when a writable note exists.
+    const detSrc = { from: "readera", id: "det-f3" };
+    await store.addDetached({ title: "Det F3", author: "", language: "" }, detSrc, [
+      { ...make("d0", null), at: null, source: { from: "readera", id: "ds0" } },
+    ]);
+    v.put("unreadable2.md", "?");
+    v.fail.read = "unreadable2.md";
+    await expect(store.addDetached({ title: "Det F3", author: "", language: "" }, detSrc, [
+      { ...make("d1", null), at: null, source: { from: "readera", id: "ds1" } },
+    ])).rejects.toThrow("unreadable2.md can't be read");
+    v.fail.read = "";
+    v.remove("unreadable2.md");
+
+    // addDetached: concurrent sync adds duplicate source to another detached note right before process.
+    const dDup = { ...make("ddup", null), at: null, source: { from: "readera", id: "det-dup" } };
+    const dFresh = { ...make("dfresh", null), at: null, source: { from: "readera", id: "det-fresh" } };
+    let detSynced = false;
+    v.app.vault.process = async (file: any, fn: any) => {
+      if (!detSynced) {
+        detSynced = true;
+        v.put("det-copy.md", insertHighlight(newDetachedNote({ title: "Det F3", author: "", language: "" }, detSrc), null, dDup));
+      }
+      return origProcess(file, fn);
+    };
+    const detAdded = await store.addDetached({ title: "Det F3", author: "", language: "" }, detSrc, [dDup, dFresh]);
+    v.app.vault.process = origProcess;
+    expect(detAdded).toEqual(["dfresh"]);
+
+    // addDetached: unsaved open editor of another detached note already has the source.
+    const dEd = { ...make("ded", null), at: null, source: { from: "readera", id: "det-ed-dup" } };
+    const detCopyEd = open("det-copy.md");
+    detCopyEd.text = insertHighlight(detCopyEd.text, null, dEd);
+    expect(await store.addDetached({ title: "Det F3", author: "", language: "" }, detSrc, [
+      dEd,
+      { ...make("ded2", null), at: null, source: { from: "readera", id: "det-ed-new" } },
+    ])).toEqual(["ded2"]);
+  });
+
+  it("addMany inserts 300 highlights into new and existing notes quickly (F8)", async () => {
+    const batch1 = Array.from({ length: 300 }, (_, i) => ({
+      ...make(`n${String(i).padStart(9, "0")}`, i / 300),
+      chapter: `Ch ${Math.floor(i / 50) + 1}`,
+      source: { from: "readera", id: `b1-${i}` },
+    }));
+    const t0 = performance.now();
+    const added1 = await store.addMany(BOOK, batch1);
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(added1).toHaveLength(300);
+
+    const batch2 = Array.from({ length: 300 }, (_, i) => ({
+      ...make(`e${String(i).padStart(9, "0")}`, i / 300),
+      chapter: `Ch ${Math.floor(i / 50) + 1}`,
+      source: { from: "readera", id: `b2-${i}` },
+    }));
+    const t1 = performance.now();
+    const added2 = await store.addMany(BOOK, batch2);
+    expect(performance.now() - t1).toBeLessThan(1000);
+    expect(added2).toHaveLength(300);
+    expect((await store.load(BOOK)).highlights).toHaveLength(600);
+  });
+
+  it("re-checks open editors right before vault.create in addMany and addDetached (F3)", async () => {
+    // 1. addMany: editor acquires book-sha256 + hDup during createFile's folder check.
+    const hDup = { ...make("race1", 0.2), source: { from: "readera", id: "r-dup" } };
+    const hNew = { ...make("race2", 0.4), source: { from: "readera", id: "r-new" } };
+    v.put("editor-note.md", "plain");
+    const ed = open("editor-note.md");
+    const origExists = v.app.vault.adapter.exists;
+    const createSpy = vi.spyOn(v.app.vault, "create");
+    let injected = false;
+    v.app.vault.adapter.exists = async (path: string) => {
+      if (!injected && path === "Book notes") {
+        injected = true;
+        ed.text = insertHighlight(newNote(BOOK), SHA, hDup);
+      }
+      return origExists(path);
+    };
+    const added = await store.addMany(BOOK, [hDup, hNew]);
+    v.app.vault.adapter.exists = origExists;
+    expect(added).toEqual(["race2"]);
+    expect(createSpy).not.toHaveBeenCalled();
+    expect((await ids()).sort()).toEqual(["race1", "race2"]);
+
+    // 2. addDetached: unsaved open editor already contains the entire batch -> no empty second note created.
+    const detSrc1 = { from: "readera", id: "det-full" };
+    const d1 = { ...make("dfull1", null), at: null, source: { from: "readera", id: "df-1" } };
+    v.put("det-ed-full.md", "plain");
+    const edFull = open("det-ed-full.md");
+    edFull.text = insertHighlight(newDetachedNote({ title: "Full", author: "", language: "" }, detSrc1), null, d1);
+    createSpy.mockClear();
+    expect(await store.addDetached({ title: "Full", author: "", language: "" }, detSrc1, [d1])).toEqual([]);
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // 3. addDetached: editor acquires readera-id + dDup during createFile's folder check.
+    const detSrc2 = { from: "readera", id: "det-race" };
+    const dDup = { ...make("drace1", null), at: null, source: { from: "readera", id: "dr-dup" } };
+    const dNew = { ...make("drace2", null), at: null, source: { from: "readera", id: "dr-new" } };
+    v.put("det-ed-race.md", "plain");
+    const edRace = open("det-ed-race.md");
+    let injectedDet = false;
+    v.app.vault.adapter.exists = async (path: string) => {
+      if (!injectedDet && path === "Book notes") {
+        injectedDet = true;
+        edRace.text = insertHighlight(newDetachedNote({ title: "Race", author: "", language: "" }, detSrc2), null, dDup);
+      }
+      return origExists(path);
+    };
+    const detAdded = await store.addDetached({ title: "Race", author: "", language: "" }, detSrc2, [dDup, dNew]);
+    v.app.vault.adapter.exists = origExists;
+    expect(detAdded).toEqual(["drace2"]);
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not apply stale moved placements when detached quote changed before attach (F13)", async () => {
+    const source = { from: "readera", id: "det-f13" };
+    const original = { ...make("f13s", null), at: null, quote: "Text", source: { from: "readera", id: "s13" } };
+    await store.addDetached({ title: "Orphan F13", author: "", language: "" }, source, [original]);
+    const [note] = await store.notes();
+
+    // Owner edits the quote in the note while placement is running.
+    v.put(note!.path, v.disk.get(note!.path)!.replace("> [!quote|yellow] Text", "> [!quote|yellow] New quote"));
+    await store.attach(note!, BOOK, [{ id: original.id, state: "moved", at: { start: "s1", end: "e1" }, pos: 0.55 }]);
+
+    const loaded = await store.load(BOOK);
+    expect(loaded.highlights[0]).toMatchObject({ id: original.id, quote: "New quote", at: null, pos: null });
+
+    // Duplicate IDs with differing quotes: only the matching quote receives the moved placement.
+    const dupSource = { from: "readera", id: "det-f13-dup" };
+    const dupOriginal = { ...make("f13d", null), at: null, quote: "Text", source: { from: "readera", id: "sd1" } };
+    const dupOther = { ...make("f13d", null), at: null, quote: "Other quote", source: { from: "readera", id: "sd2" } };
+    const otherBook = { ...OTHER, sha256: "12".repeat(32), title: "Orphan F13 Dup" };
+    const dupPath = "Book notes/Orphan F13 Dup.md";
+    v.put(dupPath, insertHighlight(insertHighlight(newDetachedNote({ title: "Orphan F13 Dup", author: "", language: "" }, dupSource), null, dupOriginal), null, dupOther));
+    const dupNote = (await store.notes()).find(n => n.path === dupPath)!;
+    await store.attach(dupNote, otherBook, [{ id: dupOriginal.id, state: "moved", at: { start: "ds", end: "de" }, pos: 0.72 }]);
+    const dupText = v.disk.get(dupPath)!;
+    const matchedLine = dupText.split("\n").find(l => l.includes('"pos":0.72'))!;
+    const unmatchedLine = dupText.split("\n").find(l => l.includes('"pos":null'))!;
+    expect(matchedLine).toBeTruthy();
+    expect(unmatchedLine).toBeTruthy();
+    expect(dupText.indexOf("> [!quote|yellow] Text")).toBeLessThan(dupText.indexOf(matchedLine));
+    expect(dupText.indexOf("> [!quote|yellow] Other quote")).toBeGreaterThan(dupText.indexOf(matchedLine));
+  });
+
+  it("notes() rejects with the unreadable file path instead of silently omitting it (F19)", async () => {
+    await store.add(BOOK, make("n19"));
+    const [note] = await store.notes();
+    expect(note?.sha256).toBe(SHA);
+
+    // Transient read failure on a known book note during notes().
+    v.fail.read = note!.path;
+    await expect(store.notes()).rejects.toThrow(`${note!.path} can't be read`);
+
+    // Unreadable file present during initial search.
+    const freshVault = fakeVault();
+    const freshStore = createStore(freshVault.app, () => {});
+    freshVault.put("Book notes/Good.md", noteWith(BOOK, "g1"));
+    freshVault.put("Book notes/Bad.md", noteWith(OTHER, "b1"));
+    freshVault.fail.read = "Book notes/Bad.md";
+    await expect(freshStore.notes()).rejects.toThrow("Book notes/Bad.md can't be read");
+
+    // Once the read failure clears, notes() returns the full inventory again.
+    freshVault.fail.read = "";
+    const recovered = await freshStore.notes();
+    expect(recovered.map(n => n.path).sort()).toEqual(["Book notes/Bad.md", "Book notes/Good.md"]);
   });
 });
