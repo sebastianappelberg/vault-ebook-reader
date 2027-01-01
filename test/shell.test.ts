@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 // The shell around a made-up view and store.
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BookRef, BookView, Capture, Highlight, HighlightStore, OpenedBook, Placement, SearchHit } from "../src/contract";
 import { DEFAULT_APPEARANCE, newHighlight, newId, sha256Hex } from "../src/shared";
 import { keeperOf } from "../src/shell/progress";
 import { Reader, type ReaderOptions } from "../src/shell/reader";
 import { Settings } from "../src/shell/settings";
-import { lastErrors, roomOf } from "../src/ui";
+import { lastErrors, roomOf, THEMES } from "../src/ui";
 import { BOOK, FakeBookView, FakeHighlightStore, FakeLibrary, FakePlaceStore } from "./fakes";
 
 const CAPTURE: Capture = { quote: "some words", before: "a", after: "b", chapter: "One", at: { start: "1", end: "9" }, pos: 0.25 };
@@ -1253,7 +1254,7 @@ describe("full reader lifecycle", () => {
     openPanelSheet(s.root, {
       title: "", initialTab: "search", toc: [], currentChapter: () => null,
       getHighlights: () => ({ highlights: [], placements: new Map(), problems: [] }),
-      onGoToToc() {}, onGoToHighlight() {}, onClearMark() {}, onSelectHit() {},
+      onGoToToc() {}, onGoToHighlight() {}, onClearMark() {}, coversText: () => false, onSelectHit() {},
       async *search() {
         yield { at: { start: "", end: "" }, pos: 0, chapter: null, before: whole + " ", match: "one", after: " " + whole };
         yield { at: { start: "", end: "" }, pos: 0, chapter: null, before: cut + " ", match: "two", after: "." };
@@ -1278,7 +1279,7 @@ describe("full reader lifecycle", () => {
     const panel = openPanelSheet(s.root, {
       title: "", initialTab: "search", toc: [], currentChapter: () => null,
       getHighlights: () => ({ highlights: [], placements: new Map(), problems: [] }),
-      onGoToToc() {}, onGoToHighlight() {}, onClearMark() {},
+      onGoToToc() {}, onGoToHighlight() {}, onClearMark() {}, coversText: () => false,
       async *search() {
         for (let i = 0; i < 500; i++) {
           if (i === 1) { // as on a phone, where the panel closes and the reader goes on with the list
@@ -1464,7 +1465,7 @@ describe("full reader lifecycle", () => {
     expect(saveSpy).toHaveBeenCalledOnce();
 
     // Scroll to end offers Have Read; visibilitychange flushes immediately.
-    s.view().scrollTo(0.99);
+    s.view().scrollTo(1);
     expect(s.bannerText()).toContain("Have Read");
     Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -1667,7 +1668,7 @@ describe("full reader lifecycle", () => {
     let resolveNotes!: (notes: typeof s2.store.all) => void;
     vi.spyOn(s2.store, "notes").mockImplementationOnce(() => new Promise(resolve => { resolveNotes = resolve; }));
     await s2.reader.open();
-    s2.view().scrollTo(0.99);
+    s2.view().scrollTo(1);
     expect(s2.bannerText()).not.toContain("Have Read");
     resolveNotes([{ path: "Book notes/test.md", sha256: HASH, bookPath: "Books/test.epub", title: "test", author: "", shelf: "have-read", favorite: false, highlights: [], problems: [] }]);
     await settle();
@@ -1680,7 +1681,7 @@ describe("full reader lifecycle", () => {
     await s.store.setShelf({ path: "Books/test.epub", sha256: HASH, title: "test", author: "" }, { favorite: true, shelf: "to-read" });
     await s.reader.open();
     await settle();
-    s.view().scrollTo(0.99);
+    s.view().scrollTo(1);
     await settle();
     expect(s.bannerText()).toBe("");
     s.pressBtn("More", s.topBar());
@@ -2168,7 +2169,7 @@ describe("full reader lifecycle", () => {
 
   });
 
-  it("records jump history when stepping through narrow-screen search matches (F21)", async () => {
+  it("jumps back from any match to where the search began, in one step", async () => {
     const s = setupFull();
     await s.reader.open();
     const pos0 = s.view().place()!.pos;
@@ -2185,6 +2186,8 @@ describe("full reader lifecycle", () => {
     const pos1 = s.view().place()!.pos;
     expect(pos1).not.toBe(pos0);
     expect(searchBar.textContent).toContain("1 / 2");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Next match"); // for Enter
+    expect(searchBar.contains(document.activeElement)).toBe(true);
 
     s.pressBtn("Next match", searchBar);
     await settle();
@@ -2200,16 +2203,152 @@ describe("full reader lifecycle", () => {
     s.pressBtn("Close search", searchBar);
     s.pressBtn("Jump back", s.bottomBar());
     await settle();
-    expect(s.view().place()!.pos).toBe(pos2);
-
-    s.pressBtn("Jump back", s.bottomBar());
-    await settle();
-    expect(s.view().place()!.pos).toBe(pos1);
-
-    s.pressBtn("Jump back", s.bottomBar());
-    await settle();
     expect(s.view().place()!.pos).toBe(pos0);
     expect(s.root.querySelector(".ver-jump-back")?.classList.contains("is-hidden")).toBe(true);
+  });
+
+  describe("a search after another one", () => {
+    /** Searches for this, and goes to its first match, and on from there this often. */
+    async function search(s: ReturnType<typeof setupFull>, query: string, further = 0) {
+      s.pressBtn("Search", s.topBar());
+      const input = document.querySelector<HTMLInputElement>(".ver-search-input")!;
+      input.value = query;
+      input.dispatchEvent(new Event("input"));
+      await settle();
+      s.pressBtn("Next match", document.querySelector(".ver-sheet")!);
+      await settle();
+      for (; further; further--) s.pressBtn("Next match", s.root.querySelector(".ver-mode-bar.is-search")!);
+      await settle();
+    }
+    async function jumpsBack(s: ReturnType<typeof setupFull>) {
+      const places: number[] = [];
+      if (!s.root.querySelector(".ver-mode-bar.is-search")!.classList.contains("is-hidden")) s.pressBtn("Close search", s.root);
+      while (!s.root.querySelector(".ver-jump-back")!.classList.contains("is-hidden")) {
+        s.pressBtn("Jump back", s.bottomBar());
+        await settle();
+        places.push(Number(s.view().place()!.pos.toFixed(2)));
+      }
+      return places;
+    }
+
+    it("is the same jump if the owner hasn't moved", async () => {
+      const s = setupFull();
+      await s.reader.open();
+      s.view().scrollTo(0.1);
+      await search(s, "lamp", 1);
+      await search(s, "tide");
+      expect(await jumpsBack(s)).toEqual([0.1]);
+    });
+
+    it("begins anew from where the owner has scrolled to", async () => {
+      const s = setupFull();
+      await s.reader.open();
+      s.view().scrollTo(0.1);
+      await search(s, "lamp");
+      s.view().scrollTo(0.5);
+      s.pressBtn("Next match", s.root.querySelector(".ver-mode-bar.is-search")!); // of the same search
+      await settle();
+      s.view().scrollTo(0.6);
+      await search(s, "tide");
+      expect(await jumpsBack(s)).toEqual([0.6, 0.1]);
+    });
+
+    it("begins anew if the owner scrolls before the view has settled at the match", async () => {
+      const s = setupFull({
+        pdf: true,
+        readerOptions: {
+          // Like the real one of a PDF, which tells the place once nothing has scrolled for a while.
+          createView: () => container => {
+            const view = new FakeBookView({ ...BOOK, pages: 10 }, container);
+            const { onPlace } = view;
+            let waiting: ReturnType<typeof setTimeout> | undefined;
+            Object.assign(view, {
+              onPlace: (listener: Parameters<typeof onPlace>[0]) => onPlace(place => {
+                clearTimeout(waiting);
+                waiting = setTimeout(() => listener(place), 150);
+              }),
+            });
+            return slow = view;
+          },
+        },
+      });
+      let slow!: FakeBookView;
+      await s.reader.open();
+      slow.scrollTo(0.1);
+      await settle();
+      await search(s, "lamp");
+      s.pressBtn("Next match", s.root.querySelector(".ver-mode-bar.is-search")!);
+      await vi.advanceTimersByTimeAsync(50);
+      slow.scrollTo(0.6);
+      await settle();
+      await search({ ...s, view: () => slow }, "tide");
+      expect(await jumpsBack({ ...s, view: () => slow })).toEqual([0.6, 0.1]);
+    });
+
+    it("begins anew if the owner scrolls away while the page of the match still loads", async () => {
+      const s = setupFull();
+      await s.reader.open();
+      s.view().scrollTo(0.1);
+      await search(s, "lamp");
+      let load!: () => void;
+      vi.spyOn(s.view(), "goTo").mockImplementationOnce(() => {
+        s.view().scrollTo(0.9); // where the page will be
+        return new Promise(resolve => { load = resolve; });
+      });
+      s.pressBtn("Next match", s.root.querySelector(".ver-mode-bar.is-search")!);
+      s.bookContainer().dispatchEvent(new Event("wheel"));
+      s.view().scrollTo(0.6);
+      load();
+      await settle();
+      await search(s, "tide");
+      expect(await jumpsBack(s)).toEqual([0.6, 0.1]);
+    });
+
+    it("begins anew after another jump, and once the last one was taken back", async () => {
+      const s = setupFull();
+      await s.reader.open();
+      s.view().scrollTo(0.1);
+      await search(s, "lamp");
+      const match = Number(s.view().place()!.pos.toFixed(2));
+      s.view().followLink("The numbers never agreed.");
+      await search(s, "tide");
+      const places = await jumpsBack(s);
+      expect(places).toHaveLength(3);
+      expect(places.slice(1)).toEqual([match, 0.1]);
+      await search(s, "boat", 1);
+      expect(await jumpsBack(s)).toEqual([0.1]);
+    });
+  });
+
+  it("asks whether a book is finished only after a sign of reading", async () => {
+    // At its end as it opens, like one that fits on the screen.
+    const open = async () => {
+      const s = setupFull();
+      s.places.saveFrom("Computer a1b2", { path: "Books/test.epub", sha256: HASH, title: "test", author: "" }, { at: null, pos: 1 }, "2026-01-01T10:00:00Z");
+      await s.reader.open();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(s.view().place()!.pos).toBe(1);
+      expect(s.bannerText()).toBe("");
+      return s;
+    };
+    const scrolled = await open();
+    scrolled.view().scrollTo(1);
+    await settle();
+    expect(scrolled.bannerText()).toContain("Finished reading?");
+
+    const waited = await open();
+    Object.defineProperty(waited.bookContainer(), "offsetHeight", { value: 800, configurable: true });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(waited.bannerText()).toContain("Finished reading?");
+
+    const hidden = await open(); // in a tab behind another one
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(hidden.bannerText()).toBe("");
+
+    const linked = await open();
+    await linked.reader.goToPos(1);
+    await settle();
+    expect(linked.bannerText()).toBe("");
   });
 
   it("saves comment cleanly when opened while a recolour update is in flight (F23)", async () => {
@@ -3492,6 +3631,13 @@ describe("full reader lifecycle", () => {
       expect(s.bannerText()).toContain("Go to 60 %");
     });
   });
+});
+
+it("has the colours of THEMES in its stylesheet", () => {
+  const css = readFileSync("src/shell/shell.css", "utf8");
+  for (const [name, { background, text, link }] of Object.entries(THEMES)) {
+    expect(css.match(new RegExp(`data-theme="${name}"\\] \\{([^}]*)`))![1]).toMatch(new RegExp(`--ver-page: ${background};\\s+--ver-ink: ${text};\\s+--ver-link: ${link};`));
+  }
 });
 
 describe("hashes and ids", () => {

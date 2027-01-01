@@ -1,4 +1,7 @@
 // Runs in the harness page, as `window.shell`: the full reader wired to fakes.
+import * as pdfjs from "pdfjs-dist";
+import { createEpubView } from "../../src/epub";
+import { createPdfView } from "../../src/pdf";
 import { Reader } from "../../src/shell/reader";
 import { BOOK, FakeBookView, FakeHighlightStore, FakeLibrary, FakePlaceStore } from "../fakes";
 
@@ -42,6 +45,31 @@ const reader = new Reader({
 });
 await reader.open();
 
-const shell = { reader, view, store, places, library, notices, fullScreenLog };
+/** Opens a book in its real view instead. Of a PDF, one page can be unreadable, or come only once `window.release` is called. */
+async function openReal(kind: "epub" | "pdf", base64: string, { unreadable, late }: { unreadable?: number; late?: number } = {}): Promise<Reader> {
+  const data = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  if (unreadable || late) {
+    const released = new Promise<void>(resolve => { (window as any).release = resolve; });
+    const proto = Object.getPrototypeOf(await pdfjs.getDocument({ data: data.slice() }).promise);
+    const { getPage } = proto;
+    proto.getPage = function (page: number) {
+      if (page === late) return released.then(() => getPage.call(this, page));
+      return page === unreadable ? Promise.reject(new Error("unreadable")) : getPage.call(this, page);
+    };
+  }
+  reader.destroy();
+  root.replaceChildren();
+  const real = new Reader({
+    root, path: "Books/b." + kind, name: "b", format: kind,
+    store: new FakeHighlightStore(), places: new FakePlaceStore("Computer h1r2"), library,
+    read: async () => data.buffer,
+    createView: () => kind === "pdf" ? createPdfView(pdfjs) : createEpubView,
+    notify: message => notices.push(message),
+  });
+  await real.open();
+  return real;
+}
+
+const shell = { openReal, reader, view, store, places, library, notices, fullScreenLog };
 declare global { interface Window { shell: typeof shell } }
 window.shell = shell;

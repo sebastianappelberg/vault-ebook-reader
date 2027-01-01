@@ -1,6 +1,29 @@
 // The full reader around a made-up book, with real layout in Chromium and WebKit.
 import { describe, expect, it } from "vitest";
-import { ENGINES, openPage } from "./harness.ts";
+import { damage, makeEpub } from "../epub-books.ts";
+import { makePdf, text } from "../pdf-files.ts";
+import { type Engine, ENGINES, openPage } from "./harness.ts";
+
+/** A made book in the full reader with its real view. */
+async function openReal(engine: Engine, kind: "epub" | "pdf", data: Uint8Array, pages: { unreadable?: number; late?: number } = {}) {
+  const book = await openPage(engine);
+  await book.load("shell.page.ts");
+  await book.page.waitForFunction(() => window.shell?.reader.book);
+  await book.page.evaluate(async ([kind, data, pages]) => {
+    (window as any).real = await window.shell.openReal(kind, data, pages);
+  }, [kind, Buffer.from(data).toString("base64"), pages] as const);
+  return {
+    book, page: book.page,
+    change: (patch: object) => book.page.evaluate(patch => {
+      const { settings, sha256 } = (window as any).real;
+      if ("zoom" in patch) settings.changeBook(sha256, patch);
+      else settings.change(patch);
+    }, patch),
+    /** As after 20 seconds, without scrolling. */
+    read: () => book.page.evaluate(() => { (window as any).real.hasRead = true; (window as any).real.lookForEnd(); }),
+    offer: () => book.page.evaluate(() => document.querySelector(".ver-banners")?.textContent ?? ""),
+  };
+}
 
 describe.each(ENGINES)("%s", engine => {
   it("keeps the book full-bleed without resizing when bars toggle, and sets room", async () => {
@@ -125,6 +148,85 @@ describe.each(ENGINES)("%s", engine => {
     await expect.poll(() => book.page.evaluate(() => document.querySelector(".ver-mode-bar.is-search")?.textContent)).toContain("2 / 2");
     await book.press("Close search");
     expect(await book.page.evaluate(() => window.shell.view.marked)).toBeNull();
+    expect(book.errors).toEqual([]);
+  });
+
+  it.each(["epub", "pdf"] as const)("offers Have Read in step with the layout, without scrolling: %s", async kind => {
+    const line = "The keeper counted the steps again and wrote the number down. ";
+    const { book, page, change, read, offer } = await openReal(engine, kind, kind === "epub"
+      ? makeEpub({ chapters: Array.from({ length: 2 }, () => `<p>${line.repeat(8)}</p>`) })
+      : makePdf([{ content: text("The first line.", 72, 700) + text("The last line.", 72, 200) }]));
+    const [small, large] = kind === "epub" ? [{ fontSize: 1 }, { fontSize: 2 }] : [{ zoom: 0.5 }, { zoom: 2 }];
+    await change(small);
+    await page.waitForTimeout(600);
+    await read();
+    await expect.poll(offer).toContain("Finished reading?");
+    await change(large);
+    await expect.poll(offer).toBe("");
+    await change(small);
+    await expect.poll(offer).toContain("Finished reading?");
+    await page.setViewportSize({ width: 800, height: 260 });
+    await expect.poll(offer).toBe("");
+    await page.setViewportSize({ width: 800, height: 900 });
+    await expect.poll(offer).toContain("Finished reading?");
+    expect(book.errors).toEqual([]);
+  });
+
+  it("offers Have Read once the last page is there, however late it loads", async () => {
+    const { book, page, change, read, offer } = await openReal(engine, "pdf",
+      makePdf([{ content: text("The first page.", 72, 700) }, { content: text("The last words.", 72, 700) }]), { late: 2 });
+    await change({ zoom: 0.3 });
+    await page.evaluate(() => document.querySelector(".ver-pdf")!.scrollBy(0, 40));
+    await page.waitForTimeout(600);
+    await read();
+    await page.waitForTimeout(1000); // all has settled, with the first page at the top and nothing where the last will be
+    expect(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-page]")].map(e => e.dataset.page))).toEqual(["1"]);
+    expect(await offer()).toBe("");
+    await page.evaluate(() => (window as any).release());
+    await expect.poll(offer).toContain("Finished reading?");
+    expect(book.errors).toEqual([]);
+  });
+
+  it.each(["epub", "pdf"] as const)("doesn't take the message of an unreadable last part for the end: %s", async kind => {
+    const { page, change, read, offer } = await openReal(engine, kind, kind === "epub"
+      ? damage(makeEpub({ chapters: ["<p>The only words.</p>", "<p>Never seen.</p>"] }), "text/c2.xhtml")
+      : makePdf([{ content: text("The only words.", 72, 700) }, { content: text("Never seen.", 72, 700) }]), kind === "pdf" ? { unreadable: 2 } : {});
+    if (kind === "pdf") await change({ zoom: 0.3 });
+    const message = () => page.evaluate(() => (document.querySelector("iframe")?.contentDocument ?? document)
+      .querySelector(".ver-failed, .ver-pdf-failed")?.getBoundingClientRect().top ?? Infinity);
+    await expect.poll(message).toBeLessThan(700);
+    await read();
+    await page.waitForTimeout(1000);
+    expect(await offer()).toBe("");
+    // Nor does it look again and again while nothing changes.
+    expect(await page.evaluate(async () => {
+      const { view } = (window as any).real;
+      const { place } = view;
+      let asked = 0;
+      view.place = () => { asked++; return place.call(view); };
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      delete view.place;
+      return asked;
+    })).toBe(0);
+    // Nor at the very end.
+    await page.evaluate(() => (window as any).real.view.goTo(1));
+    await page.waitForTimeout(1000);
+    expect(await page.evaluate(() => (window as any).real.view.place().pos)).toBe(1);
+    expect(await offer()).toBe("");
+  });
+
+  it("leaves the text in sight beside Appearance on a phone on its side, with every control in reach", async () => {
+    const book = await openPage(engine, { viewport: { width: 844, height: 390 }, hasTouch: true });
+    await book.load("shell.page.ts");
+    await book.page.waitForFunction(() => window.shell?.reader.book);
+    await book.press("Appearance");
+    const sheet = await book.sheet();
+    expect(sheet.left).toBeGreaterThan(844 * 0.45);
+    expect(sheet.top).toBeGreaterThanOrEqual(0);
+    expect(sheet.bottom).toBeLessThanOrEqual(390);
+    await book.page.evaluate(() => [...document.querySelectorAll(".ver-sheet .ver-segment")].at(-1)!.scrollIntoView({ block: "nearest" }));
+    await book.press("On");
+    await expect.poll(() => book.page.evaluate(() => window.shell.view.appearance?.hyphenate)).toBe(true);
     expect(book.errors).toEqual([]);
   });
 

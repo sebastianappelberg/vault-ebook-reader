@@ -7,14 +7,45 @@
   padding: 0;
 }
 
+/* The first three as THEMES in src/ui. */
 .ver-reader[data-theme="sepia"] {
-  background: #f4ecd8;
-  color: #4a3a28;
+  --ver-page: #f4ecd8;
+  --ver-ink: #4a3a28;
+  --ver-link: #8a4b14;
+  --ver-error: #a61b1b;
 }
 
 .ver-reader[data-theme="console"] {
-  background: #0c0f0c;
-  color: #7fd88f;
+  --ver-page: #0c0f0c;
+  --ver-ink: #7fd88f;
+  --ver-link: #c8f7a6;
+  --ver-error: #ff8a80;
+}
+
+.ver-reader[data-theme] {
+  background: var(--ver-page);
+  color: var(--ver-ink);
+}
+
+/* The bars take the page's colours, in place of Obsidian's. */
+.ver-reader[data-theme] :is(.ver-top-bar, .ver-bottom-chrome, .ver-exit-fullscreen) {
+  --background-primary: var(--ver-page);
+  --background-secondary: color-mix(in srgb, var(--ver-page) 92%, var(--ver-ink));
+  --background-modifier-border: color-mix(in srgb, var(--ver-page) 80%, var(--ver-ink));
+  --background-modifier-border-hover: color-mix(in srgb, var(--ver-page) 65%, var(--ver-ink));
+  --background-modifier-border-focus: var(--ver-link);
+  --background-modifier-hover: color-mix(in srgb, var(--ver-page) 88%, var(--ver-ink));
+  --interactive-normal: color-mix(in srgb, var(--ver-page) 88%, var(--ver-ink));
+  --interactive-hover: color-mix(in srgb, var(--ver-page) 80%, var(--ver-ink));
+  --interactive-accent: var(--ver-link);
+  --interactive-accent-hover: color-mix(in srgb, var(--ver-link) 88%, var(--ver-ink));
+  --text-on-accent: var(--ver-page);
+  --text-normal: var(--ver-ink);
+  --text-muted: color-mix(in srgb, var(--ver-ink) 90%, var(--ver-page));
+  --text-error: var(--ver-error);
+  --icon-color: var(--text-normal);
+  --icon-color-hover: var(--text-normal);
+  --icon-color-focused: var(--text-normal);
 }
 
 /* The view's own space. Obsidian turns selecting off for everything but notes. */
@@ -26,11 +57,11 @@
   user-select: text;
 }
 
-/* Brightness dimming overlay: never intercepts touches. */
+/* Dims the page and the bars over it, and never intercepts touches. Sheets are outside the reader, and stay bright. */
 .ver-dimmer {
   position: absolute;
   inset: 0;
-  z-index: 5;
+  z-index: 12;
   pointer-events: none;
   background: #000;
   opacity: calc(1 - var(--ver-brightness, 1));
@@ -394,8 +425,9 @@ body.ver-fullscreen .workspace-leaf:has(> .ver-fullscreen-leaf) {
   contain: none !important;
 }
 
-/* It fades out what is under a phone's floating bars. */
-body.ver-fullscreen .workspace-split.mod-root {
+/* It fades out what is under a phone's floating bars, to its own colour. That shines around a dark or dimmed page. */
+body.ver-fullscreen .workspace-split.mod-root,
+.is-phone .workspace-split.mod-root:has(.workspace-leaf.mod-active .ver-reader) {
   -webkit-mask-image: none;
   mask-image: none;
 }
@@ -748,7 +780,19 @@ body.ver-fullscreen.is-mobile .mobile-navbar {
   padding: 0 2px;
 }
 
-/* Appearance sheet. */
+/* Appearance sheet. It leaves a good part of the page in sight, where its changes show. */
+.ver-sheet-layer.is-narrow .ver-sheet:has(> .ver-appearance-body) {
+  max-height: 45%;
+}
+
+/* On a phone on its side it would cover the middle of every line. */
+@media (max-height: 480px) {
+  .ver-sheet-layer:not(.is-narrow) .ver-sheet:has(> .ver-appearance-body) {
+    width: 50%;
+    margin-right: calc(var(--size-4-2) + var(--safe-area-inset-right, 0px));
+  }
+}
+
 .ver-appearance-body {
   display: flex;
   flex-direction: column;

@@ -6,11 +6,12 @@ import type {
   Library, Place, Placement, PlaceStore, SearchHit, Shelf, TocItem,
 } from "../contract";
 import { formatOf, newHighlight, newId, sha256Hex } from "../shared";
-import { COLORS, iconButton, isolateTouch, logError, setRoom, slider, type IconButton } from "../ui";
+import { COLORS, iconButton, isolateTouch, logError, roomOf, setRoom, slider, type IconButton } from "../ui";
 import { type AppearanceHandle, openAppearanceSheet } from "./appearance";
 import { ChangedElsewhere, type CommentHandle, MaybeSaved, openCommentSheet } from "./comment";
 import { openPanelSheet, type PanelHandle, type PanelTab } from "./panel";
 import { Failures, reason } from "./failures";
+import { isEndInView, layoutOf, rightOfText } from "./page";
 import { keeperOf, type PlaceKeeper, type Spot } from "./progress";
 import {
   DEFAULT_PDF_SETTINGS, type GlobalSettings, type PdfBookSettings, safeLocalStorage, Settings, toAppearance,
@@ -66,6 +67,12 @@ const COLOR_LABELS: Readonly<Record<Color, string>> = {
 const GRACE = 600;
 /** After this long without an answer, the status bar says what is going on. */
 const SLOW = 500;
+/** Without scrolling, this long in an open book counts as reading. */
+const READING = 20_000;
+/** Once the text has changed or is laid out anew, this long until the end is looked for. */
+const LOOK_AGAIN = 300;
+/** The height of an offer above the bottom bar. What it asks about isn't to be covered by it. */
+const OFFER = 53;
 /** Google Translate URL text limit before shortening. */
 const TRANSLATE_LIMIT = 4000;
 /** Fallback overlay heights for setRoom before layout measures are available (e.g. jsdom). */
@@ -216,18 +223,32 @@ export class Reader {
   private told: Place | null = null;
   private currentPlace: Place | null = null;
   private jumpStack: Place[] = [];
+  /** How many calls of `goTo`, to a match or to where a link leads, aren't done. What scrolls meanwhile isn't the owner... */
+  private going = 0;
+  /** ...unless they reached for the page since, as its text can take a while to load. */
+  private isInterrupted = false;
 
   /** The panel's own list, which grows while it searches. */
   private searchHits: readonly SearchHit[] = [];
   private searchIndex = -1;
   private searchAbort: (() => void) | null = null;
   private searchStreaming = false;
+  /** The jump of a search: where it began, for which matches, and whether the owner has scrolled away from the last one. */
+  private searchJump: { from: Place; hits: readonly SearchHit[]; isLeft: boolean } | null = null;
 
   private releaseLoadPause: (() => void) | null = null;
   private releaseScrollPause: (() => void) | null = null;
   private shelfVersion = 0;
   private endBannerDismissed = false;
   private endBannerVisible = false;
+  /** The owner has scrolled or jumped, or had the book open for a while: it didn't just open at its end. */
+  private hasRead = false;
+  private reading: ReturnType<typeof setTimeout> | undefined;
+  private isAtEnd = false;
+  private lookingForEnd: ReturnType<typeof setTimeout> | undefined;
+  /** The text that is watched, and what stops that. */
+  private laidOut: Element | null = null;
+  private leaveLayout = () => {};
   private readonly deletions = new Deletions(() => this.renderBanners());
   /** Stops listening to the window that the tab is in. */
   private leaveWindow = () => {};
@@ -258,6 +279,11 @@ export class Reader {
     // Full-bleed book container and dimmer overlay (never takes touches).
     this.container = element(root, "div", "ver-book");
     this.undo.push(isolateTouch(this.container));
+    for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
+      this.container.addEventListener(type, () => { this.isInterrupted = true; }, { capture: true, passive: true });
+    }
+    // The frame of an EPUB has a new page after the tab was moved to another window.
+    this.container.addEventListener("load", () => this.lookForEndSoon(), { capture: true });
     this.dimmer = element(root, "div", "ver-dimmer");
     this.dimmer.setAttribute("aria-hidden", "true");
 
@@ -406,7 +432,7 @@ export class Reader {
     areaCancel.textContent = "Cancel";
     areaCancel.addEventListener("click", () => this.cancelAreaPick());
 
-    // Mobile search navigation bar (shown when a search hit closes the narrow panel sheet).
+    // Goes through the matches once the panel is closed, as it would cover them.
     this.searchNavBar = element(this.bottomChrome, "div", "ver-mode-bar is-search is-hidden");
     this.searchNavCount = element(this.searchNavBar, "span", "ver-mode-label");
     this.searchPrevBtn = iconButton(this.searchNavBar, {
@@ -549,6 +575,7 @@ export class Reader {
       this.renderBottomBar(initialPlace);
     }
 
+    this.waitForReading();
     await this.reload();
     // Do not block opening on a full-vault note scan (notes.e2e.ts tests a 4,000-note vault).
     void this.refreshShelf();
@@ -562,6 +589,10 @@ export class Reader {
           this.hasMoved = this.moving = true;
           this.movement = this.keeper?.moving() ?? 0;
           this.told = null;
+          if (!this.going || this.isInterrupted) {
+            this.hasRead = true;
+            if (this.searchJump) this.searchJump.isLeft = true;
+          }
         }
         if (!this.releaseScrollPause && this.options.library) {
           this.releaseScrollPause = this.options.library.pause();
@@ -640,9 +671,44 @@ export class Reader {
     if (this.shelf === undefined || this.favorite === undefined) await (this.shelfReading ?? this.refreshShelf());
   }
 
-  private get isAtEnd(): boolean {
-    const place = this.currentPlace;
-    return !!place && (place.pos >= 0.98 || (place.page !== null && place.page.number >= place.page.total));
+  /** A tab that is behind another one isn't being read. */
+  private waitForReading() {
+    this.reading = setTimeout(() => {
+      if (!this.container.offsetHeight || this.container.ownerDocument.hidden) return this.waitForReading();
+      this.hasRead = true;
+      this.lookForEnd();
+    }, READING);
+  }
+
+  /** Offers Have Read if the end is on screen, and no longer if it isn't. */
+  private lookForEnd() {
+    clearTimeout(this.lookingForEnd);
+    this.watchLayout();
+    const place = this.view?.place() ?? this.currentPlace; // the text can have moved without scrolling
+    this.isAtEnd = !!place && this.hasRead && isEndInView(this.container, roomOf(this.container).bottom + OFFER, place);
+    this.updateEndBanner();
+    if (this.isAtEnd && !this.endBannerDismissed) void this.needShelf(); // which then updates it
+  }
+
+  /** Once the view has laid out its text, for another size of the window or the letters. */
+  private lookForEndSoon() {
+    clearTimeout(this.lookingForEnd);
+    if (!this.destroyed) this.lookingForEnd = setTimeout(() => this.lookForEnd(), LOOK_AGAIN);
+  }
+
+  /** Pages, chapters, fonts and pictures can come long after the last scroll, and the view tells nothing of it. */
+  private watchLayout() {
+    const text = layoutOf(this.container);
+    if (text === this.laidOut) return;
+    this.leaveLayout();
+    this.laidOut = text;
+    const win = text?.ownerDocument.defaultView;
+    if (!text || !win || !("ResizeObserver" in win)) return void (this.leaveLayout = () => {});
+    const sizes = new win.ResizeObserver(() => this.lookForEndSoon());
+    const parts = new win.MutationObserver(() => this.lookForEndSoon());
+    sizes.observe(text);
+    parts.observe(text, { childList: true, subtree: true });
+    this.leaveLayout = () => { sizes.disconnect(); parts.disconnect(); };
   }
 
   private updateEndBanner() {
@@ -703,6 +769,8 @@ export class Reader {
   /** Listens to the window that the tab is in. To be called again when it is in another one. */
   private enterWindow() {
     this.leaveWindow();
+    this.leaveLayout(); // the observers are the old window's
+    this.laidOut = null;
     const { root } = this.options;
     const doc = root.ownerDocument;
     const win = doc.defaultView;
@@ -738,7 +806,10 @@ export class Reader {
     doc.addEventListener("keydown", onKeyDown);
     doc.addEventListener("visibilitychange", onVisibility);
     win?.addEventListener("pagehide", onPageHide);
-    const observer = win && "ResizeObserver" in win ? new win.ResizeObserver(() => this.updateRoom()) : null;
+    const observer = win && "ResizeObserver" in win ? new win.ResizeObserver(() => {
+      this.updateRoom();
+      this.lookForEndSoon();
+    }) : null;
     for (const element of [root, this.topBar, this.bottomBar]) observer?.observe(element);
     this.leaveWindow = () => {
       doc.removeEventListener("keydown", onKeyDown);
@@ -788,6 +859,9 @@ export class Reader {
       });
     }
     clearTimeout(this.hiding);
+    clearTimeout(this.reading);
+    clearTimeout(this.lookingForEnd);
+    this.leaveLayout();
     this.deletions.destroy();
     this.leaveWindow();
     this.endLoadPause();
@@ -940,8 +1014,7 @@ export class Reader {
     this.renderBottomBar(place);
     this.tellPlace(place);
     this.moving = false;
-    this.updateEndBanner();
-    if (this.isAtEnd && !this.endBannerDismissed) void this.needShelf(); // which then updates it
+    this.lookForEnd();
   }
 
   private renderBottomBar(place: Place) {
@@ -993,6 +1066,17 @@ export class Reader {
       await this.view.goTo(prev.at ?? prev.pos);
     } catch (error) {
       this.fail("Couldn't jump back", error);
+    }
+  }
+
+  /** Goes there without counting as the owner's own scrolling. */
+  private async arriveAt(target: Anchor | number) {
+    this.isInterrupted = false;
+    this.going++;
+    try {
+      await this.view?.goTo(target);
+    } finally {
+      this.going--;
     }
   }
 
@@ -1557,6 +1641,7 @@ export class Reader {
         });
       },
       search: (query, signal) => (this.view ? this.view.search(query, signal) : (async function* () {})()),
+      coversText: left => (rightOfText(this.container) ?? 0) > left,
       onSelectHit: (hits, index, handoff) => {
         if (handoff) {
           this.searchAbort?.();
@@ -1565,13 +1650,7 @@ export class Reader {
         }
         this.searchHits = hits;
         this.searchIndex = index;
-        const hit = hits[index];
-        if (!hit || !this.view) return;
-        this.pushJumpBack(this.currentPlace ?? this.view.place());
-        this.view.mark(hit.at);
-        void this.view.goTo(hit.at).catch(error => {
-          if (!this.destroyed) this.fail("The match couldn't be opened", error);
-        });
+        void this.goToMatch();
         if (handoff) this.showSearchNav();
       },
       onSearchUpdate: (hits, done, error) => {
@@ -1587,6 +1666,8 @@ export class Reader {
       onClearMark: () => this.closeSearchNav(),
       onClose: () => {
         this.panel = null;
+        // Enter goes on to the next match, as it did in the panel.
+        if (!this.searchNavBar.classList.contains("is-hidden")) this.searchNextBtn.element.focus({ preventScroll: true });
       },
     });
   }
@@ -1606,14 +1687,24 @@ export class Reader {
 
   private async stepSearchHit(delta: number) {
     const total = this.searchHits.length;
-    if (!total || !this.view) return;
+    if (!total) return;
     this.searchIndex = ((this.searchIndex + delta) % total + total) % total;
-    const hit = this.searchHits[this.searchIndex]!;
     this.updateSearchNav();
-    this.pushJumpBack(this.currentPlace ?? this.view.place());
-    this.view.mark(hit.at);
+    await this.goToMatch();
+  }
+
+  /** All matches of a search are one jump, and so is another search from where the last one led. */
+  private async goToMatch() {
+    const { view, searchHits: hits, searchJump: last } = this;
+    const hit = hits[this.searchIndex];
+    if (!hit || !view) return;
+    const goesOn = !!last && this.jumpStack.at(-1) === last.from && (last.hits === hits || !last.isLeft);
+    const from = goesOn ? last.from : this.currentPlace ?? view.place();
+    if (!goesOn) this.pushJumpBack(from);
+    this.searchJump = from && { from, hits, isLeft: false };
+    view.mark(hit.at);
     try {
-      await this.view.goTo(hit.at);
+      await this.arriveAt(hit.at);
     } catch (error) {
       if (!this.destroyed) this.fail("The match couldn't be opened", error);
     }
@@ -1662,7 +1753,7 @@ export class Reader {
     if (appearance.theme !== undefined || brightness !== undefined) this.applyThemeAndBrightness();
     if (lastColor !== undefined) this.syncLastColor();
     if (!this.view || !Object.keys(appearance).length) return;
-    void this.view.setAppearance(this.appearance()).catch(error => {
+    void this.view.setAppearance(this.appearance()).then(() => this.lookForEndSoon()).catch(error => {
       if (!this.destroyed) this.fail("The appearance couldn't be changed", error);
     });
   }
@@ -1900,7 +1991,7 @@ export class Reader {
     if (!at) return this.options.notify("This highlight couldn't be placed in the book.");
     this.pushJumpBack(this.currentPlace ?? this.view.place());
     try {
-      await this.view.goTo(at);
+      await this.arriveAt(at);
     } catch (error) {
       this.fail("The highlight couldn't be opened", error);
     }
@@ -1913,7 +2004,7 @@ export class Reader {
     if (!this.view || this.destroyed) return; // the reason is on screen
     this.pushJumpBack(this.currentPlace ?? this.view.place());
     try {
-      await this.view.goTo(pos);
+      await this.arriveAt(pos);
     } catch (error) {
       if (!this.destroyed) this.fail("The place couldn't be opened", error);
     }

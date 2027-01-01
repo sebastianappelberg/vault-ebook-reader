@@ -18,9 +18,11 @@ export interface PanelOptions {
   onGoToToc(at: Point): void;
   onGoToHighlight(highlight: Highlight, at: Anchor): void;
   search(query: string, signal: AbortSignal): AsyncIterable<SearchHit>;
+  /** Whether a panel whose left edge is here lies over the book's text. */
+  coversText(left: number): boolean;
   /** `hits` is one list for the whole search, and grows. A new search has a new one. */
   onSelectHit(hits: readonly SearchHit[], index: number, handoff: { abort(): void; searching: boolean } | null): void;
-  /** Once the panel is closed. With an `error`, the search has ended before the end of the book. */
+  /** Once the panel is closed for a match, so that it can be seen. With an `error`, the search has ended before the end of the book. */
   onSearchUpdate?(hits: readonly SearchHit[], done: boolean, error?: unknown): void;
   onClearMark(): void;
   onClose?(): void;
@@ -37,8 +39,8 @@ const SEARCH_DEBOUNCE = 150;
 
 export function openPanelSheet(near: HTMLElement, options: PanelOptions): PanelHandle {
   const {
-    toc, currentChapter, getHighlights, onGoToToc, onGoToHighlight, search, onSelectHit, onSearchUpdate, onClearMark,
-    onClose,
+    toc, currentChapter, getHighlights, onGoToToc, onGoToHighlight, search, coversText, onSelectHit, onSearchUpdate,
+    onClearMark, onClose,
   } = options;
 
   let activeTab: PanelTab = options.initialTab;
@@ -221,12 +223,14 @@ export function openPanelSheet(near: HTMLElement, options: PanelOptions): PanelH
       hitButtons[activeHit]?.classList.remove("is-active");
       activeHit = ((index % hits.length) + hits.length) % hits.length;
       hitButtons[activeHit]?.classList.add("is-active");
-      const narrow = sheet.element.parentElement?.classList.contains("is-narrow") ?? false;
+      // A match can be anywhere on its line. Not by where the panel is now, as it may still be sliding in.
+      const layer = sheet.element.parentElement!;
+      const isInTheWay = layer.classList.contains("is-narrow") || coversText(layer.clientWidth - sheet.element.offsetWidth);
       const controller = searchController;
-      const handoff = narrow ? { abort: () => controller?.abort(), searching: !searchDone && !!controller } : null;
-      handedOffSearch = narrow;
+      const handoff = isInTheWay ? { abort: () => controller?.abort(), searching: !searchDone && !!controller } : null;
+      handedOffSearch = isInTheWay;
       onSelectHit(hits, activeHit, handoff);
-      if (narrow) void sheet.close();
+      if (isInTheWay) void sheet.close();
       else hitButtons[activeHit]?.scrollIntoView({ block: "nearest" });
     };
 

@@ -147,11 +147,19 @@ function textOnScreen(): boolean {
   });
 }
 
+/** Whether a page of a PDF is on screen and still empty, also while the one beside it has its text already. */
+function pageOnItsWay(): boolean {
+  return [...document.querySelectorAll(".ver-book [data-page]")].some(page => {
+    const { top, bottom } = page.getBoundingClientRect();
+    return bottom > 0 && top < innerHeight && !page.querySelector(".ver-pdf-text") && !page.textContent; // or why it can't be shown
+  });
+}
+
 /** Reveals a text, scrolling on through the book until it is loaded, and from the top again after the end. */
 async function seek(quote: string, nth: number): Promise<boolean> {
   for (let ends = 0; ; ) {
     // What was scrolled to may take a moment to load. Some places have no text, only a picture, say.
-    for (let i = 0; i < 20 && !rangeOf(quote, nth) && !textOnScreen(); i++) await sleep(50);
+    for (let i = 0; i < 20 && !rangeOf(quote, nth) && (!textOnScreen() || pageOnItsWay()); i++) await sleep(50);
     if (reveal(quote, nth)) return true;
     const box = scroller();
     if (!box) return false;

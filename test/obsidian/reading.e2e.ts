@@ -10,6 +10,7 @@ import type { Highlight } from "../../src/contract.ts";
 import { insertHighlight, parseNote, removeHighlight, updateHighlight } from "../../src/notes/format.ts";
 import { EPUB, fixture, LARGE_PDF, PDF, REPEATED, UNIQUE } from "../fixtures/books.ts";
 import { largePdf } from "../fixtures/generate.ts";
+import { makeEpub } from "../epub-books.ts";
 import type { Place, Rect } from "../support/page.ts";
 import { openApp, RESULTS, type App } from "./app.ts";
 
@@ -112,12 +113,23 @@ const settled = () => app.until("the book to stand still", `
   await sleep(300);
   return before === place();`);
 const bookRect = () => app.run<Rect>(`const { left, top, right, bottom } = document.querySelector(".ver-book").getBoundingClientRect(); return { left, top, right, bottom }`);
-/** Whether a text is where it can be read, clear of the bars. */
+/** Whether a text is where it can be read, clear of the bars and the panel. */
 const onScreen = (quote: string) => app.until(`"${quote}" on screen`, `
   const bar = document.querySelector(".ver-top-bar").getBoundingClientRect(), chrome = document.querySelector(".ver-bottom-chrome").getBoundingClientRect();
+  const panel = document.querySelector(".ver-sheet")?.getBoundingClientRect();
   for (let nth = 0, rects; (rects = testing.textRects(${json(quote)}, nth)).length; nth++) { // the books repeat much
-    if (rects.some(r => r.top >= bar.bottom - 1 && r.bottom <= chrome.top + 1 && r.right > r.left)) return true;
+    if (rects.some(r => r.top >= bar.bottom - 1 && r.bottom <= chrome.top + 1 && r.right > r.left && !(panel && r.right > panel.left && r.bottom > panel.top))) return true;
   }`);
+/** The colour that is really on screen at each of these places, as red, green and blue. */
+async function painted(...places: Place[]): Promise<number[][]> {
+  const { data } = await app.cdp("Page.captureScreenshot");
+  return app.run(`
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob("${data}"), c => c.charCodeAt(0))]));
+    const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
+    canvas.drawImage(image, 0, 0);
+    const scale = image.width / innerWidth;
+    return ${json(places)}.map(({ x, y }) => [...canvas.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data.slice(0, 3)]);`);
+}
 
 /** The first words that can be read, to look for them later. */
 const firstWords = () => app.until<string>("text on screen", `
@@ -246,19 +258,21 @@ it.each([
   expect(await text(".ver-search-hit .ver-search-snippet")).toMatch(/^….*\. Nothing on the island ever happened twice\. [A-Z].*…$/);
   await look("search");
   await app.press("Next match");
+  await app.noSheet(); // it would cover the match, in all of these windows
   await onScreen(REPEATED);
-  if (on === "phone") await expect.poll(() => text(".ver-mode-bar.is-search .ver-mode-label")).toBe("1 / 6");
-  await look("first match");
-  await app.press("Next match");
-  if (page) await expect.poll(async () => (await place()).page?.number).toBe(6);
-  else if (on === "phone") await expect.poll(() => text(".ver-mode-bar.is-search .ver-mode-label")).toBe("2 / 6");
-  await settled();
-  await look("next match");
-  await app.press(on === "phone" ? "Close search" : "Close");
-  await app.noSheet();
-  await app.press("Jump back");
-  await app.press("Jump back");
+  const total = page ? 3 : 6;
+  for (let match = 1; match <= 3; match++) {
+    if (match > 1) await app.press("Next match");
+    await expect.poll(() => text(".ver-mode-bar.is-search .ver-mode-label")).toBe(`${match} / ${total}`);
+    if (page && match === 2) await expect.poll(async () => (await place()).page?.number).toBe(6);
+    await settled();
+    await onScreen(REPEATED);
+    if (match < 3) await look(match === 1 ? "first match" : "next match");
+  }
+  await app.press("Close search");
+  await app.press("Jump back"); // once, from the third match
   await expect.poll(async () => Math.abs((await place()).pos - before.pos)).toBeLessThan(0.02);
+  await app.until("no further jump", `return !testing.control("Jump back")`);
 
   // The slider.
   await slide("Position", 0.7);
@@ -456,6 +470,11 @@ async function inAppearance(change: () => Promise<void>) {
   await app.press("Close");
   await app.noSheet();
 }
+/** Chooses something in the sheet, scrolling to it there if need be. */
+async function choose(label: string) {
+  await app.run(`[...document.querySelectorAll(".ver-sheet label")].find(e => e.textContent.trim() === ${json(label)}).scrollIntoView({ block: "nearest" })`);
+  await app.press(label);
+}
 /** The controls of Appearance as they are shown. */
 const shownSettings = () => app.run<Record<string, string>>(`
   const sheet = document.querySelector(".ver-sheet"), found = {};
@@ -487,20 +506,53 @@ it.each([
 
   for (const look_ of ["Sepia", "Console"]) {
     await inAppearance(async () => {
-      await app.press(look_);
+      await choose(look_);
       await look(`sheet ${look_}`);
+      if (on !== "phone") return;
+      // The page can be seen behind it, and a finger gets to the last control without closing it.
+      const sheet = await app.sheet();
+      const inSight = await app.run<{ top: number; lines: number }>(`
+        const { bottom } = document.querySelector(".ver-top-bar").getBoundingClientRect(), frame = document.querySelector(".ver-book iframe");
+        const { top } = frame.getBoundingClientRect(), range = frame.contentDocument.createRange();
+        range.selectNodeContents(frame.contentDocument.body);
+        return { top: bottom, lines: [...range.getClientRects()].filter(r => r.height < 60 && top + r.top >= bottom && top + r.bottom <= ${sheet.top}).length }`);
+      expect((sheet.top - inSight.top) / sheet.bottom).toBeGreaterThan(0.35);
+      expect(inSight.lines).toBeGreaterThan(5);
+      const last = `[...document.querySelectorAll(".ver-sheet .ver-segmented")].at(-1).getBoundingClientRect().bottom <= innerHeight`;
+      expect(await app.run(`return ${last}`)).toBe(false);
+      for (let i = 0; i < 4; i++) await move({ x: 20, y: sheet.bottom - 60 }, { x: 20, y: sheet.top + 80 });
+      await app.until("the last control", `return ${last}`);
+      await look(`sheet ${look_} scrolled`);
     });
     await expect.poll(pageColor).not.toBe(plain);
     await fits(id, UNIQUE);
     await settled();
     await look(look_);
+
+    // At the lowest brightness the bars are as dark as the page, and the sheet is as bright as ever.
+    const places = await app.run<Place[]>(`
+      const bar = document.querySelector(".ver-top-bar").getBoundingClientRect(), bottom = document.querySelector(".ver-bottom-bar").getBoundingClientRect();
+      const margin = (document.querySelector(".ver-pdf-page") ?? document.querySelector(".ver-book")).getBoundingClientRect();
+      return [{ x: margin.left + 5, y: bar.bottom + 25 }, { x: bar.left + 3, y: bar.top + 3 }, { x: bottom.left + 3, y: bottom.top + 5 }];`);
+    const bright = await painted(...places);
+    await inAppearance(async () => {
+      await slide("Brightness", 0);
+      await look(`sheet ${look_} darkest`);
+    });
+    await look(`${look_} darkest`);
+    const dark = await painted(...places);
+    const page = look_ === "Sepia" ? [0xf4, 0xec, 0xd8] : [0x0c, 0x0f, 0x0c];
+    expect(bright.slice(1)).toEqual([page, page]);
+    if (file === EPUB.file) expect(bright[0]).toEqual(page); // a PDF's pages are tinted, each as it is printed
+    dark.forEach((color, i) => color.forEach((value, k) => expect(Math.abs(value - bright[i]![k]! * 0.2), json([bright, dark])).toBeLessThan(2)));
+    await inAppearance(() => slide("Brightness", 1));
   }
 
   await inAppearance(async () => {
     await slide("Brightness", 0.5);
     if (file === EPUB.file) {
       await slide("Font size", 0.4);
-      await app.press("Serif");
+      await choose("Serif");
       await slide("Weight", 0.6);
       await slide("Line spacing", 0.7);
       await slide("Margins", 0.9);
@@ -673,9 +725,9 @@ it.each([{ on: "desktop", theme: "light" }, { on: "phone", theme: "dark" }, { on
   await app.type("page 160 of the large");
   await timed("search", 15_000, () => expect.poll(() => text(".ver-search-status")).toBe("1 result"));
   await timed("go to the match", 5000, async () => { await app.press("Next match"); await drawn(160); });
-  await look("match");
-  await app.press(on === "phone" ? "Close search" : "Close");
   await app.noSheet();
+  await look("match");
+  await app.press("Close search");
   await select(LARGE_PDF.line(160));
   await timed("highlight", 3000, async () => {
     await app.press("Blue");
@@ -693,6 +745,106 @@ it.each([{ on: "desktop", theme: "light" }, { on: "phone", theme: "dark" }, { on
   await settled();
   expect((await place()).page).toEqual(was.page);
   await look("open again");
+});
+
+it.each([
+  { on: "desktop", theme: "light", book: "short" }, { on: "phone", theme: "dark", book: "short" }, { on: "tablet", theme: "light", book: "short" },
+  { on: "desktop", theme: "dark", book: "pdf" }, { on: "phone", theme: "light", book: "epub" },
+] as const)("finishes a book ($book) on a $on", async ({ on, theme, book }) => {
+  await start(`finish-${book}`, on, theme, { books: book === "pdf" ? [PDF.file] : book === "epub" ? [EPUB.file] : [] });
+  const path = book === "short" ? "Books/Short.epub" : "Books/" + (book === "pdf" ? PDF.file : EPUB.file);
+  if (book === "short") {
+    mkdirSync(join(app.vault, "Books"), { recursive: true });
+    writeFileSync(join(app.vault, path), makeEpub({ chapters: [`<h2>A letter</h2><p>The ferry was late again.</p>`, `<p>We waited on the pier.</p><p>Then it came.</p>`] }));
+  }
+  await app.openBook(path, book === "short" ? "Then it came." : UNIQUE);
+  await settled();
+  const banner = () => text(".ver-banner");
+  const middle = async () => { const { left, right, top, bottom } = await bookRect(); return { x: (left + right) / 2, y: (top + bottom) / 2 }; };
+  const scroll = async (down: number) => {
+    const { x, y } = await middle();
+    if (on === "desktop") await app.cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: down });
+    else await move({ x, y: y + down / 2 }, { x, y: y - down / 2 });
+  };
+  // The bars that come and go, in the colours of the page.
+  if (book !== "short") {
+    await inAppearance(() => choose(book === "pdf" ? "Sepia" : "Console"));
+    await select(UNIQUE);
+    await app.button();
+    await look("selection");
+    await app.press("Green");
+    await app.until("the highlight", `return Object.keys(testing.highlights()).length === 1`);
+    await tapHighlight(UNIQUE);
+    await look("tapped");
+    await app.press("Delete");
+    await app.until("the offer", `return testing.control("Undo")`);
+    await look("deleted");
+    await expect.poll(banner).toBe(""); // it lasts some seconds
+  }
+  let last = "Then it came.";
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  expect(await banner()).toBe("");
+  await look("open");
+  if (book === "short") {
+    if (on === "tablet") await new Promise(resolve => setTimeout(resolve, 20_000)); // nobody has to scroll
+    else await scroll(40);
+  } else {
+    await scroll(200); // a sign of reading, but not the end
+    await settled();
+    expect(await banner()).toBe("");
+    last = await app.run<string>(`
+      await ${LEAF}.view.reader.view.goTo(1);
+      await sleep(1000);
+      const frame = document.querySelector(".ver-book iframe");
+      const part = frame ? frame.contentDocument.querySelector(".ver-chapter:last-child ver-scope") : [...document.querySelectorAll(".ver-pdf-text")].at(-1);
+      const texts = [...part.querySelectorAll(frame ? "p" : ".ver-pdf-line")].map(e => e.textContent.trim()).filter(Boolean);
+      return texts.at(-1);`);
+    // Back to where the last text begins to come up, and on until all of it is there.
+    await app.run(`await ${LEAF}.view.reader.view.goTo(0.5)`);
+    await settled();
+    expect(await banner()).toBe("");
+    const isLastOnScreen = () => app.run<boolean>(`
+      const rects = testing.textRects(${json(last)}), bar = document.querySelector(".ver-bottom-bar").getBoundingClientRect();
+      return rects.length > 0 && rects.every(r => r.bottom <= bar.top + 1)`);
+    for (let i = 0; i < 60 && !(await isLastOnScreen()); i++) {
+      expect(await banner()).toBe("");
+      await scroll(150);
+      await settled();
+    }
+    expect(await isLastOnScreen()).toBe(true);
+    if (!await banner()) await scroll(100); // it would have covered the last line
+  }
+  await expect.poll(banner).toMatch(/^Finished reading\?/);
+  await settled();
+  await onScreen(last);
+  await look("finished");
+  await app.press("Have Read");
+  await expect.poll(banner).toBe("");
+  const note = app.files().find(file => file.startsWith("Book notes/") && !file.includes("Reading places"))!;
+  expect(app.read(note)).toMatch(/^status: have-read$/m);
+});
+
+it("keeps the results beside the text where there is room for both", async () => {
+  await start("wide", "desktop", "light", { books: [EPUB.file] });
+  await app.cdp("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await app.run(`app.workspace.leftSplit.collapse(); app.workspace.rightSplit.collapse()`);
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  await settled();
+  await app.press("Search");
+  await app.sheet();
+  await app.type("ISLAND ever happened");
+  await expect.poll(() => text(".ver-search-status")).toBe("6 results");
+  await app.press("Next match");
+  await settled();
+  await app.press("Next match");
+  await settled();
+  await onScreen(REPEATED);
+  expect((await app.sheet()).narrow).toBe(false);
+  await look("matches");
+  await app.press("Close");
+  await app.noSheet();
+  await app.press("Jump back");
+  await expect.poll(async () => (await place()).pos).toBeLessThan(0.02);
 });
 
 /** A PDF as a scanner makes it: pages that are pictures, without any text. */
