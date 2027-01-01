@@ -1,7 +1,7 @@
 {
   "name": "vault-ebook-reader",
-  "version": "0.0.1",
-  "description": "Early test of highlighting in EPUBs and PDFs.",
+  "version": "0.1.0",
+  "description": "Read books in your vault, EPUB and PDF, and keep your highlights and comments as Markdown notes.",
   "private": true,
   "type": "module",
   "main": "main.js",

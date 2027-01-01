@@ -25,6 +25,37 @@ afterEach(() => {
 });
 
 describe("openImportSheet", () => {
+  it("copies the structure of a backup in which no books were found, without its values", async () => {
+    const copied: string[] = [];
+    const backups: Record<string, ArrayBuffer> = { "strange.bak": makeBak({ library: { title: "SECRET" } }), "broken.bak": toArrayBuffer(strToU8("no zip")) };
+    const sheet = openImportSheet({
+      container: document.body,
+      services: fakeServices(),
+      isMobile: false,
+      listVaultBackups: () => Object.entries(backups).map(([name, data]) => ({ path: name, name, size: data.byteLength })),
+      readVaultFile: async path => backups[path]!,
+      readBook: async () => FAKE_BYTES,
+      copyText: async text => { copied.push(text); },
+      notify: () => {},
+    });
+    const choose = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".ver-import-vault-item")].find(e => e.textContent!.includes(name))!.click();
+    const error = () => document.querySelector(".ver-import-error")?.textContent;
+    expect(buttonByText("Copy backup structure")).toBeUndefined();
+
+    choose("strange.bak");
+    await vi.waitFor(() => expect(error()).toContain("No list of books"));
+    buttonByText("Copy backup structure")!.click();
+    await vi.waitFor(() => expect(copied).toHaveLength(1));
+    expect(copied[0]).toContain("library");
+    expect(copied[0]).not.toContain("SECRET");
+
+    // Nothing could be read of this one, so the one before isn't offered any more.
+    choose("broken.bak");
+    await vi.waitFor(() => expect(error()).toContain("isn't a valid ReadEra backup"));
+    expect(buttonByText("Copy backup structure")).toBeUndefined();
+    sheet.destroy();
+  });
+
   it("walks through choose, preview (uncertain first + copy structure), and report", async () => {
     const services = fakeServices();
     const vaultBook = libraryBook({ path: "Books/lighthouse.epub", title: BOOK.title, author: BOOK.author, sha256: FAKE_SHA });

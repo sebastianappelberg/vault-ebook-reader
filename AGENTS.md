@@ -14,13 +14,13 @@ This repository is public. Commit only generated or public-domain books, and no 
 | Reader | `src/shell/`, `src/main.ts` | `test/shell*`, `test/report.test.ts`, `test/engines/shell.engine.ts`, `test/engines/shell.page.ts`, `test/obsidian/shell.e2e.ts`, `test/obsidian/journey.e2e.ts`, `test/obsidian/reading.e2e.ts` |
 | Library | `src/library/` | `test/library*`, `test/engines/library.engine.ts`, `test/engines/library.page.ts`, `test/obsidian/library.e2e.ts`, `test/obsidian/collection.e2e.ts` |
 | Import | `src/import/` | `test/import*`, `test/obsidian/import.e2e.ts` |
-| Shared | `src/ui/`, `src/anchor/`, `src/shared/`, `src/contract.ts`, `test/fakes/`, `test/support/`, the harness and `app.ts` | `test/ui*`, `test/anchor*`, `test/fakes.test.ts`, `test/boundaries.test.ts`, `test/engines/ui.engine.ts`, `contract.engine.ts`, `support.engine.ts`, `test/obsidian/ui.e2e.ts` |
+| Shared | `src/ui/`, `src/anchor/`, `src/shared/`, `src/contract.ts`, `test/fakes/`, `test/support/`, the harness and `app.ts` | `test/ui*`, `test/anchor*`, `test/fakes.test.ts`, `test/boundaries.test.ts`, `test/release-workflow.test.ts`, `test/engines/ui.engine.ts`, `contract.engine.ts`, `support.engine.ts`, `test/obsidian/ui.e2e.ts`, `test/obsidian/release.e2e.ts` |
 
 **Several sessions can work on the parts at the same time, and are merged separately and in any order.** So:
 - Edit only your own part's files. Test a part against the fakes, and what happens between parts in Obsidian.
 - If you need something of another part or a change to a shared file, say so to the orchestrating session. A small addition to a shared file, such as a missing variable in `test/support/obsidian.css`, is fine if it changes nothing for the others.
 - The plugin must work after every merge.
-- Merging to `main` publishes a release if the version in `manifest.json` has none yet (`release.yml`). 0.0.1 has one, so nothing is published until the version changes: leave it alone. It waits only for the Test workflow, not for the other two, so run those before.
+- Merging to `main` publishes a release if the version in `manifest.json` has none yet (`release.yml`). A published one is never replaced, so leave the version alone unless you prepare a release. It waits only for the Test workflow, not for the other two, so run those before.
 - Put CSS in a file of your own anywhere in `src/`: `styles.css` is built from all of them (`styles.ts`), and the harness page of the engine tests loads the same. CSS for inside the EPUB's frame has to be a string in TypeScript.
 - Obsidian gives every `button` a fixed height, one line, centred content and a surface of its own, with `button:not(.clickable-icon)`, which outweighs a single class. The harness page doesn't have those rules, so look at a button that holds more than a label in Obsidian itself.
 - All packages are there already. `@codemirror/state` and `@codemirror/view` are Obsidian's own at run time: never bundle them. `vendor/foliate-js/` holds foliate-js with type declarations of ours; add to those what you use.
@@ -71,7 +71,7 @@ One file per area, so that sessions don't collide.
 
 Wait with `expect.poll` for the very thing the next line needs: chapters and pages load late, and those far from the screen are freed again. How long it waits is set once, in `vitest.engines.config.ts` and `vitest.obsidian.config.ts`.
 
-**Books** (`test/fixtures/books.ts`) lists what the generated books contain: a unique sentence, repeated ones, nested markup, right-to-left text, a hostile chapter, two columns, a rotated page, ligatures and more. `largePdf()` in `generate.ts` gives the path of the 320-page PDF.
+**Books** (`test/fixtures/books.ts`) lists what the generated books contain: a unique sentence, repeated ones, nested markup, right-to-left text, a hostile chapter, two columns, a rotated page, ligatures and more. `notes-0.0.1/` has notes that the released 0.0.1 wrote for them: never change those. `largePdf()` in `generate.ts` gives the path of the 320-page PDF.
 
 **Fakes** (`test/fakes/`): `FakeBookView`, `FakeBookFile`, `FakeHighlightStore`, `FakePlaceStore`, `FakeLibrary` and `fakeServices()` follow the contract in memory, in Node, jsdom and the harness page. They hold `BOOK`, or a made-up book of yours (`pages` makes it a PDF).
 - What the owner does with a finger is a method of the view: `select`, `tap`, `scrollTo`, `followLink`, `drop` (a handle), `drawArea`, `pinch`. What the view was told is in `appearance`, `highlights`, `marked`, `adjusting`.

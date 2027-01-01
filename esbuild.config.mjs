@@ -19,7 +19,9 @@ const stylesheet = {
     // Only so that a change of a CSS file also starts a build.
     build.onLoad({ filter: /[\\/]src[\\/]main\.ts$/ }, ({ path }) => (
       { contents: readFileSync(path, "utf8"), loader: "ts", watchFiles: styleFiles().map(file => resolve(file)) }));
-    build.onEnd(() => writeFileSync("styles.css", styles()));
+    // A release has neither our comments nor the names of the source files. The rules stay as they are written.
+    build.onEnd(async () => writeFileSync("styles.css",
+      production ? (await esbuild.transform(styles(), { loader: "css", minifyWhitespace: true })).code : styles()));
   },
 };
 

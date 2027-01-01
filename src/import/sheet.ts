@@ -169,6 +169,8 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
 
   let stage: Stage = "choose";
   let parsed: ParsedBackup | null = null;
+  /** What the chosen backup holds, also if no books were found in it: its structure then tells why. */
+  let raw: unknown;
   let backupLabel = "";
   let matches: BookMatch[] = [];
   let notes: BookNote[] = [];
@@ -187,9 +189,9 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
   let sheet!: Sheet;
 
   const copyStructure = async () => {
-    if (!parsed) return;
+    if (raw === undefined) return;
     try {
-      await copyText(describeStructure(parsed.raw));
+      await copyText(describeStructure(raw));
       notify("Copied backup structure. It contains only field names and types, no values.");
     } catch (error) {
       logError("copying ReadEra backup structure", error);
@@ -197,14 +199,22 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
     }
   };
 
+  const addStructureButton = (parent: HTMLElement) => {
+    const button = el(parent, "button", "", "Copy backup structure");
+    button.type = "button";
+    button.addEventListener("click", () => void copyStructure());
+    return button;
+  };
+
   const loadBackup = async (name: string, read: () => Promise<ArrayBuffer>) => {
     if (loading) return;
     loading = true;
     errorText = null;
+    raw = undefined;
     render();
     try {
       const data = await read();
-      const raw = await readBackupZip(data);
+      raw = await readBackupZip(data);
       const nextParsed = await parseBackup(raw);
       notes = await services.highlights.notes();
       parsed = nextParsed;
@@ -293,7 +303,10 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
 
   const renderChoose = (body: HTMLElement): HTMLElement => {
     el(body, "p", "ver-import-intro", "Choose a ReadEra backup file (.bak) to preview its books, highlights, and reading progress before anything is written.");
-    if (errorText) el(body, "div", "ver-import-error", errorText);
+    if (errorText) {
+      el(body, "div", "ver-import-error", errorText);
+      if (raw !== undefined) addStructureButton(el(body, "div", "ver-import-actions"));
+    }
 
     const fileInput = el(body, "input", "ver-import-file-input");
     fileInput.type = "file";
@@ -346,14 +359,13 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
     startBtn.disabled = matches.length === 0;
     startBtn.addEventListener("click", startRun);
 
-    const structureBtn = el(actions, "button", "", "Copy backup structure");
-    structureBtn.type = "button";
-    structureBtn.addEventListener("click", () => void copyStructure());
+    const structureBtn = addStructureButton(actions);
 
     const backBtn = el(actions, "button", "", "Choose another file");
     backBtn.type = "button";
     backBtn.addEventListener("click", () => {
       parsed = null;
+      raw = undefined;
       errorText = null;
       stage = "choose";
       render();
@@ -546,9 +558,7 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
     const doneBtn = el(actions, "button", "mod-cta", "Done");
     doneBtn.type = "button";
     doneBtn.addEventListener("click", () => void sheet.close());
-    const structureBtn = el(actions, "button", "", "Copy backup structure");
-    structureBtn.type = "button";
-    structureBtn.addEventListener("click", () => void copyStructure());
+    addStructureButton(actions);
 
     const list = el(body, "div", "ver-import-book-list");
     for (const item of report.books) {

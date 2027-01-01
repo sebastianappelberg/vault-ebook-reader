@@ -66,7 +66,7 @@ it.each([
 
 it("reads like this", () => {
   const facts = {
-    plugin: "0.0.1", obsidian: "1.16.2", platform: { isMobileApp: true, isMobile: true, isPhone: true, isIosApp: true }, touch: true,
+    plugin: "0.1.0", obsidian: "1.16.2", platform: { isMobileApp: true, isMobile: true, isPhone: true, isIosApp: true }, touch: true,
     window: {
       navigator: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)" },
       screen: { width: 390, height: 844 }, innerWidth: 390, innerHeight: 844, devicePixelRatio: 3,
@@ -74,7 +74,7 @@ it("reads like this", () => {
     book: { format: "pdf", size: 32_100_000, zoom: 1.15, opening: 1234, exact: 3, moved: 1, unplaced: 2, unreadable: 0, width: 390, height: 540 },
     errors: ["12:00:00 page 4 can't be drawn: Error (main.js:1:2)"],
   };
-  expect(testReport(facts)).toBe(`Vault Ebook Reader 0.0.1, Obsidian 1.16.2
+  expect(testReport(facts)).toBe(`Vault Ebook Reader 0.1.0, Obsidian 1.16.2
 Platform: iOS app, phone layout, iOS 17.5
 Web view: WebKit 605.1.15
 Screen: 390 × 844, density 3, window 390 × 844
