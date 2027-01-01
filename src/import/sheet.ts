@@ -524,11 +524,21 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
     if (report.failed > 0) stat("Failed", report.failed);
 
     if (report.detachedCount > 0) {
+      const failed = report.metaFailedCount;
       el(
         body,
         "p",
         "ver-import-note",
-        `${report.detachedCount} ${report.detachedCount === 1 ? "book isn't" : "books aren't"} in the vault. The highlights are kept in notes all the same, and the library offers to connect them once a book's file is there. Import again after that for its reading progress and shelf.`,
+        `${report.detachedCount} ${report.detachedCount === 1 ? "book isn't" : "books aren't"} in the vault. The highlights are kept in notes all the same${failed ? "" : ", with reading progress and shelf"}, and the library offers to connect them once a book's file is there.${failed ? ` ${failed < report.detachedCount ? `For ${failed} of them, reading` : "Reading"} progress or shelf couldn't be kept: see below.` : ""}`,
+      );
+    }
+    if (report.metaLostCount > 0) {
+      const isOne = report.metaLostCount === 1;
+      el(
+        body,
+        "p",
+        "ver-import-note",
+        `${report.metaLostCount} ${isOne ? "book" : "books"} without highlights ${isOne ? "isn't" : "aren't"} in the vault either, so ${isOne ? "its" : "their"} reading progress and shelf aren't saved. Import again once the ${isOne ? "file is" : "files are"} there.`,
       );
     }
 

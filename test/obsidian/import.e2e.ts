@@ -114,6 +114,7 @@ it("previews, copies sanitized structure, and imports with real EPUB placement i
         if (change.shelf !== undefined) note.shelf = change.shelf;
         if (change.favorite !== undefined) note.favorite = change.favorite;
       },
+      async fillShelf(book, kept) { await this.setShelf(book, kept); return kept; },
       async notes() { return structuredClone(window.testNotes); },
       async searched() {},
       onChange() { return () => {}; },
@@ -140,6 +141,11 @@ it("previews, copies sanitized structure, and imports with real EPUB placement i
     services.places = {
       async load(sha256) { return { own: window.testPlaces.get(sha256) ?? null, other: null }; },
       async save(book, place, time) { window.testPlaces.set(book.sha256, { sha256: book.sha256, title: book.title, at: place.at, pos: place.pos, time: time ?? "", device: "test" }); },
+      async saveImported(book, place, time) {
+        if (window.testPlaces.has(book.sha256)) return false;
+        await this.save(book, place, time ?? undefined);
+        return true;
+      },
       async all() { return window.testPlaces; },
       onChange() { return () => {}; },
     };

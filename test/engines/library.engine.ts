@@ -51,6 +51,18 @@ describe.each(ENGINES)("%s library UI", engine => {
     expect(h.errors).toEqual([]);
   });
 
+  it("shows every colour of the quotes' filter on a phone, without a swipe", async () => {
+    const h = await openLibraryPage(engine, PHONE);
+    await h.press("Quotes");
+    const filters = () => h.page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".ver-color-filters button, .ver-library-toolbar button, .ver-library-toolbar select")]
+      .map(e => e.getBoundingClientRect()).filter(({ width }) => width).map(({ left, right, top, width, height }) => ({ left, right, top, width, height })));
+    const shown = await filters();
+    expect(shown).toHaveLength(8);
+    expect(shown.every(({ left, right, width, height }) => left >= 0 && right <= 390 && width >= 44 && height >= 44)).toBe(true);
+    expect(new Set(shown.map(({ top }) => Math.round(top))).size).toBe(2);
+    expect(h.errors).toEqual([]);
+  });
+
   it("filters, toggles list/grid, and persists choices across remount", async () => {
     const h = await openLibraryPage(engine);
     await h.press("List view");

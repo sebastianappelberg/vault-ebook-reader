@@ -1,10 +1,10 @@
 // Keeps the highlights of a book in its Markdown note in the vault. docs/design.md and docs/full-design.md describe the format.
 import { type App, type EventRef, type TAbstractFile, MarkdownView, TFile, TFolder } from "obsidian";
-import type { BookInfo, BookNote, BookRef, Highlight, HighlightChange, HighlightStore, Placement, Shelf } from "../contract";
+import type { BookInfo, BookNote, BookRef, Highlight, HighlightChange, HighlightStore, ImportedProgress, Placement, Shelf } from "../contract";
 import { logError } from "../ui";
 import {
-  attachNote, bookOf, insertHighlight, insertHighlights, newDetachedNote, newNote, noteName, parseBookNote, parseNote, removeHighlight,
-  setShelfProperties, sourceOf, updateHighlight,
+  attachNote, bookOf, fillIn, insertHighlight, insertHighlights, newDetachedNote, newNote, noteName, parseBookNote,
+  parseNote, removeHighlight, replaceProgress, setShelfProperties, sourceOf, updateHighlight, yieldShelf,
 } from "./format";
 
 const FOLDER = "Book notes";
@@ -674,13 +674,93 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     throw new Error("the book's note keeps changing");
   }
 
+  /**
+   * Runs `job` with the notes that `find` gives and `matches` knows by their text, again whenever one changes meanwhile.
+   * Its `write` tells `edit` what the others have at that very moment, in open editors too.
+   */
+  async function amongNotes<T>(
+    find: () => ReturnType<typeof notesOf>,
+    matches: (text: string) => boolean,
+    job: (
+      notes: Note[], write: (path: string, edit: (text: string, others: BookNote[]) => string | null) => Promise<boolean>, isStale: () => boolean,
+    ) => Promise<T | undefined>,
+  ): Promise<T> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (attempt) await sleep(50);
+      await searched();
+      for (const { path } of (await find()).notes) await settle(path);
+      const seen = changes;
+      const isStale = () => reading.size > 0 || !complete || changes !== seen;
+      const found = await find();
+      if (isStale()) continue;
+      if (found.problems.length) throw new Error(found.problems[0]); // it may have what counts
+      const notes = found.notes.filter(({ text }) => matches(text));
+      const result = await job(notes, (path, edit) => change(path, text => (isStale() ? null : edit(text,
+        [...notes.filter(note => note.path !== path), ...openEditorsMatching(matches, path, text)].map(note => parseBookNote(note.path, note.text))))), isStale);
+      if (result !== undefined) return result;
+    }
+    throw new Error("the book's notes keep changing");
+  }
+
+  async function fillShelfNow(book: BookRef, kept: { shelf: Shelf | null; favorite: boolean }): Promise<{ shelf: Shelf | null; favorite: boolean }> {
+    let set: { shelf: Shelf | null; favorite: boolean } = { shelf: null, favorite: false };
+    if (!kept.shelf && !kept.favorite) return set;
+    const isOfBook = (text: string) => bookOf(text) === book.sha256;
+    return amongNotes(() => notesOf(book.sha256), isOfBook, async (notes, write, isStale) => {
+      const path = (notes[0] ?? openEditorsMatching(isOfBook)[0])?.path;
+      if (path === undefined) {
+        const text = fillIn(newNote(book), kept);
+        const isCreated = await createFile(
+          book, () => (isStale() || openEditorsMatching(isOfBook).length ? null : text), entry => entry.sha256 === book.sha256, { sha256: book.sha256 },
+        );
+        return isCreated ? kept : undefined;
+      }
+      // One note is enough, as the library looks at all of them.
+      const done = await write(path, (text, others) => {
+        if (!isOfBook(text)) return null;
+        const filled = fillIn(text, kept, others);
+        const before = parseBookNote(path, text), after = parseBookNote(path, filled);
+        set = { shelf: before.shelf ? null : after.shelf, favorite: !before.favorite && after.favorite };
+        return filled;
+      });
+      if (done && !notes.length) await look(path, true);
+      return done ? set : undefined;
+    });
+  }
+
+  async function keepDetachedNow(
+    source: SourceRef,
+    kept: { shelf?: Shelf | null; favorite?: boolean; progress?: ImportedProgress | null },
+  ): Promise<void> {
+    const isWaiting = (text: string) => bookOf(text) === null && sameSource(sourceOf(text) ?? undefined, source);
+    await amongNotes(() => notesOfSource(source), isWaiting, async (notes, write) => {
+      // A sync can leave two. What one of them has, the other doesn't need.
+      const path = (notes.find(({ path, text }) => parseBookNote(path, text).progress) ?? notes[0])?.path;
+      if (path === undefined) throw new Error("there is no note of this book without a file");
+      return await write(path, (text, others) => (isWaiting(text) ? fillIn(text, kept, others) : null)) || undefined;
+    });
+  }
+
+  async function setProgressNow(note: BookNote, progress: ImportedProgress | null): Promise<boolean> {
+    const shown = note.progress;
+    if (!shown) return false;
+    await settle(note.path);
+    // Another book's note can be at this path by now, even with the same progress.
+    return change(note.path, text =>
+      (bookOf(text) === note.sha256 && sameSource(sourceOf(text) ?? undefined, note.source) ? replaceProgress(text, shown, progress) : null));
+  }
+
   async function attachNow(note: BookNote, book: BookRef, placements: readonly Placement[]): Promise<void> {
     if (note.sha256 !== null && note.sha256 !== book.sha256) throw new Error("the note has another book already");
     if (!note.source) throw new Error("the note isn't an imported book note");
-    await settle(note.path);
-    if (!await exists(note.path)) throw new Error("the note isn't there any more");
-    const ok = await change(note.path, text => attachNote(text, book, placements, note.source, note.highlights));
-    if (!ok) throw new Error("the note isn't there any more");
+    await amongNotes(() => notesOf(book.sha256), text => bookOf(text) === book.sha256, async (_, write) => {
+      await settle(note.path);
+      if (!await exists(note.path)) throw new Error("the note isn't there any more");
+      return await write(note.path, (text, others) => {
+        const attached = attachNote(text, book, placements, note.source, note.highlights);
+        return bookOf(text) === null ? yieldShelf(attached, others) : attached; // or another device has connected it
+      }) || undefined;
+    });
     await look(note.path, true);
   }
 
@@ -702,6 +782,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     update: (book, shown, changeSpec) => inTurn(() => updateNow(book, shown, changeSpec)),
     addMany: (book, highlights) => inTurn(() => addManyNow(book, highlights)),
     setShelf: (book, shelfChange) => inTurn(() => setShelfNow(book, shelfChange)),
+    fillShelf: (book, kept) => inTurn(() => fillShelfNow(book, kept)),
     async notes() {
       await searched();
       const paths = [...known].filter(([, entry]) => isBookNote(entry) || entry.problem).map(([path]) => path).sort();
@@ -728,6 +809,8 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       return () => { anyListeners.delete(entry); };
     },
     addDetached: (info, source, highlights) => inTurn(() => addDetachedNow(info, source, highlights)),
+    keepDetached: (source, kept) => inTurn(() => keepDetachedNow(source, kept)),
+    setProgress: (note, progress) => inTurn(() => setProgressNow(note, progress)),
     attach: (note, book, placements) => inTurn(() => attachNow(note, book, placements)),
   };
 }

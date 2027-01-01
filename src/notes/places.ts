@@ -237,7 +237,10 @@ export function createPlaceStore(app: App, register: (event: EventRef) => void):
     return results.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   }
 
-  async function saveNow(book: BookRef, place: { at: SavedPlace["at"]; pos: number }, time = now()): Promise<void> {
+  /** Resolves with whether it did: `mayWrite` is asked at the last moment, with the place of this device. */
+  async function saveNow(
+    book: BookRef, place: { at: SavedPlace["at"]; pos: number }, time = now(), mayWrite = (_?: SavedPlace) => true,
+  ): Promise<boolean> {
     const sha256 = book.sha256.toLowerCase();
     const rootPath = findRootFolder()?.path ?? ROOT_FOLDER;
     await ensureFolder(rootPath);
@@ -249,6 +252,7 @@ export function createPlaceStore(app: App, register: (event: EventRef) => void):
     const cleanAt = typeof place.at === "string" && place.at !== "" ? place.at : null;
     const entry: SavedPlace = { sha256, title: book.title, at: cleanAt, pos: clamp01(place.pos), time, device: ownDevice };
 
+    let saved = false;
     const update = (disk: string) => {
       if (!isReadingPlacesFile(disk)) {
         const error = new Error("the reading places file contains other content and was not overwritten");
@@ -257,14 +261,17 @@ export function createPlaceStore(app: App, register: (event: EventRef) => void):
       }
       const end = endOf(disk) || "\n";
       const entries = parsePlaces(disk, ownDevice);
+      saved = mayWrite(entries.get(sha256));
+      if (!saved) return disk;
       entries.set(sha256, entry);
       return formatPlaces(entries.values(), end);
     };
 
     if (!await exists(ownPath)) {
+      if (!mayWrite()) return false;
       try {
         await vault.create(ownPath, formatPlaces([entry]));
-        return;
+        return true;
       } catch (error) {
         if (!await exists(ownPath)) throw error;
       }
@@ -275,28 +282,58 @@ export function createPlaceStore(app: App, register: (event: EventRef) => void):
       await vault.process(file, update);
     } else {
       await vault.adapter.process(ownPath, update);
-      fire();
+      if (saved) fire();
+    }
+    return saved;
+  }
+
+  async function load(sha256: string): Promise<{ own: SavedPlace | null; other: SavedPlace | null }> {
+    const key = sha256.toLowerCase();
+    const allFiles = await readAll();
+    let own: SavedPlace | null = null;
+    let other: SavedPlace | null = null;
+    for (const file of allFiles) {
+      const found = file.places.get(key);
+      if (!found) continue;
+      if (file.isOwn) {
+        if (isNewer(found, own)) own = found;
+      } else if (isNewer(found, other)) {
+        other = found;
+      }
+    }
+    return { own, other };
+  }
+
+  function onChange(listener: () => void): () => void {
+    start();
+    const entry = () => listener();
+    listeners.add(entry);
+    return () => { listeners.delete(entry); };
+  }
+
+  async function saveImportedNow(book: BookRef, place: { at: SavedPlace["at"]; pos: number }, time: string | null): Promise<boolean> {
+    let changed = false;
+    const off = onChange(() => { changed = true; });
+    try {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        changed = false;
+        const { own, other } = await load(book.sha256);
+        if (own || other) return false;
+        // A sync may have brought one since, of this device or another.
+        if (changed || !await saveNow(book, place, time ?? undefined, there => !there && !changed)) continue;
+        if (!(await load(book.sha256)).own) throw new Error("reading places can't be stored yet");
+        return true;
+      }
+      throw new Error("the reading places kept changing");
+    } finally {
+      off();
     }
   }
 
   return {
-    async load(sha256) {
-      const key = sha256.toLowerCase();
-      const allFiles = await readAll();
-      let own: SavedPlace | null = null;
-      let other: SavedPlace | null = null;
-      for (const file of allFiles) {
-        const found = file.places.get(key);
-        if (!found) continue;
-        if (file.isOwn) {
-          if (isNewer(found, own)) own = found;
-        } else if (isNewer(found, other)) {
-          other = found;
-        }
-      }
-      return { own, other };
-    },
-    save: (book, place, time) => inTurn(() => saveNow(book, place, time)),
+    load,
+    save: (book, place, time) => inTurn(async () => { await saveNow(book, place, time); }),
+    saveImported: (book, place, time) => inTurn(() => saveImportedNow(book, place, time)),
     async all() {
       const allFiles = await readAll();
       const newest = new Map<string, SavedPlace>();
@@ -308,11 +345,6 @@ export function createPlaceStore(app: App, register: (event: EventRef) => void):
       }
       return newest;
     },
-    onChange(listener) {
-      start();
-      const entry = () => listener();
-      listeners.add(entry);
-      return () => { listeners.delete(entry); };
-    },
+    onChange,
   };
 }

@@ -95,12 +95,18 @@ export type OpenBookFile = (data: ArrayBuffer) => Promise<BookFile>;
 export interface BookRef { path: string; sha256: string; title: string; author: string }   // `author` is "" if unknown
 
 export type Shelf = "to-read" | "have-read";
+/** How far ReadEra was, 0 to 1, and when (ISO 8601, UTC; null if the backup doesn't say). */
+export interface ImportedProgress { pos: number; time: string | null }
 /** One book note. `sha256` is null while an imported book has no file in the vault. */
 export interface BookNote {
   path: string; sha256: string | null; bookPath: string | null; title: string; author: string;
   shelf: Shelf | null; favorite: boolean;
   highlights: Highlight[]; problems: string[];
   source?: { from: string; id: string };
+  /** Waits in the note until the book has a file and this is its reading place. */
+  progress?: ImportedProgress;
+  /** What the owner has set in a way of their own, and no import may change: another `status`, or `favorite: false`. */
+  own?: ("status" | "favorite")[];
 }
 export type HighlightChange = Partial<Pick<Highlight, "quote" | "comment" | "color" | "at" | "pos" | "before" | "after" | "chapter">>;
 
@@ -112,13 +118,28 @@ export interface HighlightStore {
   /** In one write. Skips any whose `source` is in the book's notes already, and returns the ids added. */
   addMany(book: BookRef, highlights: readonly Highlight[]): Promise<string[]>;
   setShelf(book: BookRef, change: { shelf?: Shelf | null; favorite?: boolean }): Promise<void>;
+  /**
+   * For an import: sets only what none of the book's notes has with any value, as they are at the moment of writing, open
+   * editors included. Resolves with what it set.
+   */
+  fillShelf(book: BookRef, kept: { shelf: Shelf | null; favorite: boolean }): Promise<{ shelf: Shelf | null; favorite: boolean }>;
   /** Every book note of the vault, after a complete search. */
   notes(): Promise<BookNote[]>;
   onAnyChange(listener: () => void): () => void;
   /** A note for an imported book whose file isn't in the vault. The same `source` gives the same note. */
   addDetached(info: BookInfo, source: { from: string; id: string }, highlights: readonly Highlight[]): Promise<string[]>;
-  /** Gives such a note its book, once the file is there, with the places found for its highlights. */
+  /**
+   * Keeps these in such a note until the file is there. Whatever shelf, favorite or progress is in it already stays, but
+   * older progress gives way to newer. Rejects if there is no such note without a file.
+   */
+  keepDetached(source: { from: string; id: string }, kept: { shelf?: Shelf | null; favorite?: boolean; progress?: ImportedProgress | null }): Promise<void>;
+  /** Gives such a note its book, once the file is there, with the places found for its highlights. What the book's other notes say of shelf and favorite wins. */
   attach(note: BookNote, book: BookRef, placements: readonly Placement[]): Promise<void>;
+  /**
+   * Replaces the progress of a note, or takes it out, once the book has a place. Changes nothing and resolves with false
+   * if the note isn't that book's any more, or has other progress by now.
+   */
+  setProgress(note: BookNote, progress: ImportedProgress | null): Promise<boolean>;
 }
 
 export interface SavedPlace { sha256: string; title: string; at: Point | null; pos: number; time: string; device: string }
@@ -126,6 +147,11 @@ export interface PlaceStore {
   /** The newest of this device and the newest of the others. */
   load(sha256: string): Promise<{ own: SavedPlace | null; other: SavedPlace | null }>;
   save(book: BookRef, place: { at: Point | null; pos: number }, time?: string): Promise<void>;
+  /**
+   * Saves a place from elsewhere, unless the book has one of any device by then. Resolves with whether it did, and
+   * rejects if it couldn't. `time` is now if null.
+   */
+  saveImported(book: BookRef, place: { at: Point | null; pos: number }, time: string | null): Promise<boolean>;
   all(): Promise<Map<string, SavedPlace>>;                    // the newest per book, for the library
   onChange(listener: () => void): () => void;
 }
@@ -193,7 +219,11 @@ export interface Services {
 
 **Title and author** are written as `title` and `author` when a note is created, and never changed afterwards.
 
-**Imported books without a file:** the note has `title`, `author` and `readera-id` but no `book-sha256`. `attach` adds `book` and `book-sha256`.
+**Imported books without a file:** the note has `title`, `author` and `readera-id` but no `book-sha256`. Shelf and favorite are in their ordinary properties, and ReadEra's progress with its date is in `readera-progress: "43.21 %, 2024-05-03T10:20:30Z"`, or without the date if the backup has none. `keepDetached` writes these. It changes nothing that is there, be it a shelf, another `status`, `favorite: false` or progress rewritten by hand, except that progress with a newer date replaces older or undated progress. `attach` adds `book` and `book-sha256`. It connects nothing while a note that may be the book's can't be read.
+
+**Shelves from an import** have one rule, in the store: they only fill in what none of the book's notes has. `status` and `favorite` with any value count as set, also `status: reading`, `favorite: false` and quotes with nothing in them. A property with nothing after its colon doesn't. That is decided in the write itself, on the text it changes and on open editors. `fillShelf` and `keepDetached` write nothing that is set, and `attach` takes out of the imported note what another note of the book has. Only the owner's choice in the library or the reader overwrites.
+
+`setProgress` takes the progress out once the book has a reading place.
 
 **Areas** have `"area":true` in the JSON.
 
@@ -231,6 +261,7 @@ Accepted limits: a failed Adjust has to be drawn again. A newer place that is sy
 - A tab of its own, opened by a ribbon icon, a command and the reader's back button. Obsidian restores it.
 - A grid of covers with title, author and progress, or a list. Recently read first; also by title, author, date added. Shelves as tabs: All, To Read, Have Read, Favorites. Search over title, author and file name. Grouping by author or format. The choice is remembered on this device.
 - A long press or right click, or a button on the book, opens a menu: shelves, favorite, open the note, show in the file list.
+- On every device, the menu of a book has its title at the top, shortened if it is long, as on a phone the menu covers the book. Sorting and grouping are in one menu. All filters are visible without a swipe: on narrow screens the colours have no names.
 - A book without a cover gets one drawn from its title and author.
 - **Reading files in the background** is done one at a time, only while the library or the reader is open, never while the reader is loading or being scrolled. On phones and tablets, files over 60 MB are read only when they are opened. Results are kept in IndexedDB, by path, size and time.
 - **Quotes:** a second tab of the library with the highlights of all books, newest first or by book, searchable, and filtered by colour and book. A tap opens the passage. Imported books without a file are listed too.
@@ -252,7 +283,8 @@ From the library's menu and a command. The backup is chosen with the system's fi
    - ReadEra can give its own ids to something else later, so ours add a fingerprint: `<document>/<highlight>/<fingerprint>`, and `<document>/<fingerprint>` for `readera-id`. Both are made from ReadEra's ids and the hash of the book's file, or if the backup has none every file name with its path, title, author and format it gives. A highlight's also has its words, and if it has none, or no id of ReadEra's, its page, position and date. An id of ReadEra's is a text or a number, and anything else counts as none. A long, strange or missing one is written as `-`, and is in the fingerprint only.
    - Fingerprints hold only what is written in the backup, exactly as it is written there and with its type: nothing cleaned, decoded, parsed or made up, and not the comment. Missing, null and blank are the same. Order never counts: the keys of objects are sorted, and a list is a set, so its order and repeats don't matter, at any depth. One function (`canonical`) makes that text.
    - Highlights that have the same id even so get a number, in the order of their raw date, position, page and then everything else, comment included, compared as text.
-5. **Progress:** a place of this reader is never overwritten. Otherwise ReadEra's becomes the saved place, with ReadEra's time. Finished books go to Have Read unless a shelf is set.
+5. **Progress:** a place of this reader is never overwritten. Otherwise ReadEra's becomes the saved place, with ReadEra's time. Finished books go to Have Read unless a shelf is set. A `status` or `favorite: false` that the owner wrote stays too.
+   - **A book without a file** keeps all this in its note, as "Notes" describes, and it applies by the same rules when the note gets its file, through the library's offer or another import. Of the note's progress and the backup's, the newer counts. If the place can't be saved then, the library or the report says so, and the newer progress stays in the note. Importing again saves it.
 6. **Report:** found, placed, not placed, already there, per book and in total; they add up to the number of highlights in the backup, repeats counted once. It can be cancelled between books and run again, which adds only what is missing.
 7. **Copy the backup's structure** copies only the names and types of the backup's fields, without any value, for finding out what the backup holds.
 
@@ -260,6 +292,8 @@ From the library's menu and a command. The backup is chosen with the system's fi
 - Whatever a backup writes differently than the one before is added again. Without a hash that goes for all highlights of a book that was renamed or moved in ReadEra or got another path there, or if a later backup has a hash. With one, it goes for all if a later backup has more hashes. For highlights without words, or without an id of ReadEra's, it goes for their page and position.
 - Without a hash, every book imported before has to be checked again, and two books with the same ReadEra id, names, titles, authors and format count as one. A highlight that got the id of a deleted one in the same book, and has the same words, counts as already there.
 - If a later backup has a new highlight with the id and words of another, and it comes first in the order above, the wrong one can count as already there. Those that differ only in their comment are all kept.
+- A book that isn't in the vault and has only progress or a shelf, but no highlights, gets no note, so nothing of it is kept. The report says so, and importing again once its file is there brings it in.
+- **Decided:** connecting a note, or importing, takes the progress it finds and tries to save it once. Newer progress that a sync brings in the middle stays in the note. The next import takes it out without using it if a reading place exists by then, as a place that exists is never overwritten. So that newer place of ReadEra can be lost, which the failure model accepts ("a reading place that is somewhat old"), and ReadEra's own backup still has it. If saving the place fails, the progress always stays in the note and the next import applies it.
 - A match the owner corrected for a book with only progress or a shelf isn't remembered.
 - A file with exactly the book's name is taken as certain even if its contents differ from what ReadEra had, and so is the only match of a file name that stands in the book's entry for another reason.
 - A hash counts only in the fields of the book itself, not deeper.

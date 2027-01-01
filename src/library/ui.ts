@@ -1,6 +1,6 @@
 // Library UI (Books & Quotes). Imports no `obsidian`, so it runs in both Obsidian and the Playwright harness.
-import type { BookNote, BookRef, Color, LibraryBook, SavedPlace, Services, Shelf } from "../contract";
-import { sha256Hex } from "../shared";
+import type { BookNote, BookRef, Color, LibraryBook, Point, SavedPlace, Services, Shelf } from "../contract";
+import { sha256Hex, takeProgress } from "../shared";
 import { COLORS, iconButton, logError, openSheet, segmented, type Sheet } from "../ui";
 import { renderFallbackCover } from "./cover";
 import {
@@ -14,6 +14,8 @@ import {
 
 export interface LibraryMenuItem {
   label: string;
+  /** Begins a part of the menu with this above it. */
+  heading?: string;
   icon?: string;
   checked?: boolean;
   onClick(): void;
@@ -32,6 +34,7 @@ export interface LibraryHost {
   readBook(bookPath: string): Promise<ArrayBuffer>;
   fileStamp?(bookPath: string): BookFileStamp | null;
   notify(message: string): void;
+  /** `title` says what the menu is for where that can't be seen, such as the book. */
   showMenu?(anchor: { x: number; y: number } | HTMLElement, items: LibraryMenuItem[], title?: string): void;
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
 }
@@ -116,7 +119,6 @@ export class LibraryUI {
   private readonly booksPane: HTMLElement;
   private readonly quotesPane: HTMLElement;
   private readonly shelfButtons = new Map<ShelfFilter, HTMLButtonElement>();
-  private readonly viewModeButton: ReturnType<typeof iconButton>;
   private readonly errorBanner: HTMLElement;
   private readonly connectList: HTMLElement;
   private readonly booksScroll: HTMLElement;
@@ -181,23 +183,19 @@ export class LibraryUI {
       this.renderBooks();
     });
 
-    this.createSelect(bookToolbar, "Sort books", SORT_CHOICES, this.prefs.sort, sort => {
-      this.updatePrefs({ sort });
-      this.renderBooks();
+    const arrangeBtn = iconButton(bookToolbar, {
+      icon: "sliders-horizontal",
+      label: "Sort and group",
+      onClick: () => this.openArrangeMenu(arrangeBtn.element),
     });
-
-    this.createSelect(bookToolbar, "Group books", GROUP_CHOICES, this.prefs.group, group => {
-      this.updatePrefs({ group });
-      this.renderBooks();
-    });
-
-    this.viewModeButton = iconButton(bookToolbar, {
+    // Not in that menu, which would then be too long for a phone to show at once.
+    const viewBtn = iconButton(bookToolbar, {
       icon: this.prefs.viewMode === "grid" ? "list" : "layout-grid",
       label: this.prefs.viewMode === "grid" ? "List view" : "Grid view",
       onClick: () => {
         const next = this.prefs.viewMode === "grid" ? "list" : "grid";
         this.updatePrefs({ viewMode: next });
-        this.viewModeButton.set(next === "grid" ? "list" : "layout-grid", next === "grid" ? "List view" : "Grid view");
+        viewBtn.set(next === "grid" ? "list" : "layout-grid", next === "grid" ? "List view" : "Grid view");
         this.renderBooks();
       },
     });
@@ -218,16 +216,20 @@ export class LibraryUI {
       this.renderQuotes();
     });
 
-    this.createSelect(quoteToolbar, "Sort quotes", QUOTE_SORT_CHOICES, this.prefs.quoteSort, quoteSort => {
-      this.updatePrefs({ quoteSort });
-      this.renderQuotes();
-    });
-
     this.quoteBookSelect = this.make(quoteToolbar, "select", "dropdown ver-library-select");
     this.quoteBookSelect.setAttribute("aria-label", "Filter by book");
     this.quoteBookSelect.addEventListener("change", () => {
       this.quoteBookKey = this.quoteBookSelect.value || "all";
       this.renderQuotes();
+    });
+
+    const sortBtn = iconButton(quoteToolbar, {
+      icon: "sliders-horizontal",
+      label: "Sort quotes",
+      onClick: () => this.showMenu(sortBtn.element, "Sort quotes", this.choices("Sort by", QUOTE_SORT_CHOICES, this.prefs.quoteSort, quoteSort => {
+        this.updatePrefs({ quoteSort });
+        this.renderQuotes();
+      })),
     });
 
     const colorRow = this.make(quoteControls, "div", "ver-color-filters");
@@ -236,7 +238,8 @@ export class LibraryUI {
 
     const allColorBtn = this.make(colorRow, "button", "ver-chip");
     allColorBtn.type = "button";
-    allColorBtn.textContent = "All colours";
+    allColorBtn.textContent = "All";
+    allColorBtn.setAttribute("aria-label", "All colours");
     allColorBtn.setAttribute("aria-pressed", "true");
     allColorBtn.addEventListener("click", () => this.setColorFilter("all"));
     this.colorButtons.set("all", allColorBtn);
@@ -246,9 +249,8 @@ export class LibraryUI {
       btn.type = "button";
       const swatch = this.make(btn, "span", "ver-color-swatch");
       swatch.style.backgroundColor = `var(--ver-${color})`;
-      const label = this.doc.createElement("span");
-      label.textContent = colorLabel(color);
-      btn.append(label);
+      this.make(btn, "span", "ver-color-name").textContent = colorLabel(color);
+      btn.setAttribute("aria-label", colorLabel(color)); // phones show only the colour
       btn.setAttribute("aria-pressed", "false");
       btn.addEventListener("click", () => this.setColorFilter(color));
       this.colorButtons.set(color, btn);
@@ -370,25 +372,6 @@ export class LibraryUI {
       clear.element.hidden = input.value.length === 0;
       onInput(input.value);
     });
-  }
-
-  private createSelect<T extends string>(
-    parent: HTMLElement,
-    label: string,
-    choices: readonly { value: T; label: string }[],
-    value: T,
-    onChange: (value: T) => void,
-  ): HTMLSelectElement {
-    const select = this.make(parent, "select", "dropdown ver-library-select");
-    select.setAttribute("aria-label", label);
-    for (const choice of choices) {
-      const option = this.make(select, "option", "");
-      option.value = choice.value;
-      option.textContent = choice.label;
-      if (choice.value === value) option.selected = true;
-    }
-    select.addEventListener("change", () => onChange(select.value as T));
-    return select;
   }
 
   private scheduleReload() {
@@ -614,12 +597,13 @@ export class LibraryUI {
         if (this.isBookUnchanged(book.path, beforeBook, beforeStamp, readByteLength, sha256, beforeGen)) {
           services.library.learn(book.path, sha256, info);
         }
+        const progress = note.progress ? await this.applyProgress(ref, pos => bookFile!.pointAt(pos)) : "";
         const unplaced = placements.filter(placement => placement.state === "unplaced").length;
         const placed = placements.length - unplaced;
         this.host.notify(
-          unplaced > 0
+          (unplaced > 0
             ? `Connected ${ref.title}: ${placed} placed, ${unplaced} not placed.`
-            : `Connected ${ref.title}: ${placed} highlights placed.`,
+            : `Connected ${ref.title}: ${placed} ${placed === 1 ? "highlight" : "highlights"} placed.`) + progress,
         );
         await this.reload();
       } catch (error) {
@@ -631,6 +615,22 @@ export class LibraryUI {
     } finally {
       this.connectingNotes.delete(note.path);
       if (!this.destroyed) this.renderConnectBanner();
+    }
+  }
+
+  /** Makes ReadEra's progress the reading place of a book that was just connected, and returns what to tell. */
+  private async applyProgress(book: BookRef, pointAt: (pos: number) => Promise<Point | null>): Promise<string> {
+    const taken = await takeProgress(this.host.services, book, null, pos => pointAt(pos).catch(error => {
+      logError("the place of an imported book can't be found", error);
+      return null;
+    }), logError);
+    switch (taken.state) {
+      case "none": return "";
+      case "saved": return ` Reading progress: ${Math.round(taken.pos * 100)} %.`;
+      case "already": return " Your reading place in it stays as it was.";
+      case "failed":
+        logError("the progress of an imported book can't be saved", taken.error);
+        return ` Its reading progress couldn't be saved (${errorMessage(taken.error)}). It is still in the book's note, and importing again saves it.`;
     }
   }
 
@@ -853,6 +853,31 @@ export class LibraryUI {
     return row;
   }
 
+  private choices<T extends string>(
+    heading: string,
+    choices: readonly { value: T; label: string }[],
+    value: T,
+    onChange: (value: T) => void,
+  ): LibraryMenuItem[] {
+    return choices.map((choice, i) => ({
+      label: choice.label,
+      checked: choice.value === value,
+      onClick: () => onChange(choice.value),
+      ...i ? {} : { heading },
+    }));
+  }
+
+  private openArrangeMenu(anchor: HTMLElement) {
+    const change = (prefs: Partial<LibraryPrefs>) => {
+      this.updatePrefs(prefs);
+      this.renderBooks();
+    };
+    this.showMenu(anchor, "Sort and group", [
+      ...this.choices("Sort by", SORT_CHOICES, this.prefs.sort, sort => change({ sort })),
+      ...this.choices("Group", GROUP_CHOICES, this.prefs.group, group => change({ group })),
+    ]);
+  }
+
   private openLibraryMenu(anchor: HTMLElement) {
     this.showMenu(anchor, "Library", [
       {
@@ -916,12 +941,12 @@ export class LibraryUI {
         this.host.notify(`Couldn't show file: ${errorMessage(error)}`);
       }),
     });
-    this.showMenu(anchor, item.book.title, items);
+    this.showMenu(anchor, item.book.title, items, true);
   }
 
-  private showMenu(anchor: { x: number; y: number } | HTMLElement, title: string, items: LibraryMenuItem[]) {
+  private showMenu(anchor: { x: number; y: number } | HTMLElement, title: string, items: LibraryMenuItem[], isNamed = false) {
     if (this.host.showMenu) {
-      this.host.showMenu(anchor, items, title);
+      this.host.showMenu(anchor, items, isNamed ? title : undefined);
       return;
     }
     this.activeSheet?.destroy();
@@ -930,6 +955,7 @@ export class LibraryUI {
       content: (body, sheet) => {
         const list = this.make(body, "div", "ver-menu-sheet");
         for (const item of items) {
+          if (item.heading) this.make(list, "div", "ver-menu-heading").textContent = item.heading;
           const btn = this.make(list, "button", "");
           btn.type = "button";
           const label = this.doc.createElement("span");

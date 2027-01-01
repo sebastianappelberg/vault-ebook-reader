@@ -106,6 +106,7 @@ async function pick(button: string, choice: string, during?: () => Promise<void>
   await app.press(button);
   let last = "";
   await expect.poll(async () => {
+    await sleep(150); // it can stand still for a moment before it slides in
     const now = await app.run<string>(`return JSON.stringify([...document.querySelectorAll(".menu .menu-item")].map(e => e.getBoundingClientRect().top))`);
     return now !== "[]" && now === last || !(last = now);
   }).toBe(true);
@@ -192,16 +193,16 @@ it("finds, sorts and shelves sixty books", async () => {
   await openLibrary();
   await known();
   await expect.poll(async () => (await titles()).length).toBe(60);
-  await choose("Sort books", "Title");
+  await pick("Sort and group", "Title", () => look("2 sort and group"));
   await expect.poll(async () => (await titles()).slice(0, 4)).toEqual([long, "The Archive 6", "The Archive 15", "The Archive 24"]);
   expect(await cut()).toEqual([]);
   await look("2 by title");
-  await choose("Group books", "By author");
+  await pick("Sort and group", "By author");
   await expect.poll(heading).toEqual(["Émile Côté", "Hieronymus Bartholomäus von und zu Langenschwalbach the Younger", "J. R. Quill", "Mara Ilves", "Nobody in Particular", "Oskar Fell", "Zoë Ångström", "كاتب مجهول", "Unknown author"]);
   await look("2 by author");
-  await choose("Group books", "By format");
+  await pick("Sort and group", "By format");
   await expect.poll(heading).toEqual(["EPUB", "PDF"]);
-  await choose("Group books", "No grouping");
+  await pick("Sort and group", "No grouping");
   await typeInto("Search books", "ANGSTROM");
   await expect.poll(async () => new Set((await shown()).map(text => text.split(" | ").at(-2)))).toEqual(new Set(["Zoë Ångström"]));
   await look("2 search");
@@ -217,12 +218,21 @@ it("finds, sorts and shelves sixty books", async () => {
         const card = [...document.querySelectorAll(".ver-book-card, .ver-book-row")].find(e => e.offsetParent && e.querySelector(".ver-book-title").textContent === ${JSON.stringify(title)});
         card?.scrollIntoView({ block: "center" });
         return !!card;`);
-      await pick("Actions for " + title, choice, choice === choices[0] ? () => look("2 menu " + choice) : undefined);
+      await pick("Actions for " + title, choice, async () => {
+        expect(await app.run(`return document.querySelector(".menu .is-label").textContent`)).toBe(title);
+        if (choice === choices[0]) await look("2 menu " + choice);
+      });
       await expect.poll(() => note(title)).toMatch(choice === "Favorite" ? /^favorite: true$/m : choice === "To Read" ? /^status: to-read$/m : /^status: have-read$/m);
       await expect.poll(async () => (await shown()).some(text => text.includes(title + " |") && text.includes(` | ${choice}`))).toBe(true);
     }
   };
   await menu("The Comet 7", "To Read");
+  await app.run(`document.querySelector('[data-path="Books/Deep/Long.epub"]').scrollIntoView({ block: "center" })`);
+  await pick("Actions for " + long, "Show in file list", async () => {
+    expect(await app.run(`return document.querySelector(".menu .is-label").textContent`)).toBe(long.slice(0, 59).trimEnd() + "…");
+    await look("2 menu long");
+  });
+  await openLibrary();
   await menu("The Archive 6", "Have Read", "Favorite");
   await menu("The Glacier 4", "Favorite");
   expect(note("The Archive 6")).toMatch(/^author: "Émile Côté"$/m);
@@ -354,10 +364,8 @@ it("shows the quotes of all books, and what happens to them in the reader", asyn
   expect(await app.run(`return [...document.querySelectorAll(".ver-quote-text")].map(e => getComputedStyle(e).direction).filter(way => way === "rtl").length`)).toBe(1);
   expect(await cut()).toEqual([]);
   await look("4 quotes");
-  await app.run(`[...document.querySelectorAll(".ver-chip")].at(-1).scrollIntoView()`); // a swipe away on a phone
   await app.press("Purple");
   await expect.poll(quotes).toContain("purple " + arabic.slice(0, -1));
-  await app.run(`document.querySelector(".ver-color-filters").scrollLeft = 0`);
   await app.press("All colours");
   await typeInto("Search quotes", "mara* about");
   await expect.poll(async () => (await quotes()).length).toBe(1);
@@ -366,7 +374,7 @@ it("shows the quotes of all books, and what happens to them in the reader", asyn
   await app.press("Clear quote search");
   await choose("Filter by book", "The Harbour");
   await expect.poll(async () => (await quotes()).length).toBe(2);
-  await choose("Sort quotes", "By book");
+  await pick("Sort quotes", "By book");
   await expect.poll(quotes).toEqual(["blue " + lines.join("\n"), expect.stringContaining(only("The Harbour"))]);
   await choose("Filter by book", "All books");
   await expect.poll(async () => (await quotes()).length).toBe(4);
@@ -409,8 +417,12 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
     // Only like a book of the vault, but the owner knows the right one.
     { data: { doc_title: "The Glacier", doc_author: "O. Fell" }, citations: [cite(only("Eis"))] },
     // Not in the vault yet.
-    { data: { doc_title: "The Ferry", doc_author: "Émile Côté", doc_position: 0.5, doc_last_read_time: read }, citations: [
+    { data: { doc_title: "The Ferry", doc_author: "Émile Côté", doc_position: 0.5, doc_last_read_time: read, doc_to_read_time: read, doc_favorite_time: read }, citations: [
       cite(only("The Ferry"), { note_extra: "For the crossing." }), cite("Not in this edition of the ferry.")] },
+    // The same, but the owner reads it here before connecting it.
+    { data: { doc_title: "The Meadow", doc_author: "Mara Ilves", doc_position: 0.9, doc_last_read_time: read }, citations: [cite(only("The Meadow"))] },
+    // Not in the vault, and without a highlight.
+    { data: { doc_title: "The Railway", doc_author: "Mara Ilves", doc_position: 0.9, doc_last_read_time: read }, citations: [] },
     // This reader has been in it since.
     { data: { doc_title: "The Comet", doc_author: "J. R. Quill", doc_position: 0.9, doc_last_read_time: read }, citations: [] },
     { data: { doc_title: "The Orchard", doc_author: "Oskar Fell", doc_to_read_time: read }, citations: [cite(only("The Orchard"), { note_page: 2 })] },
@@ -455,7 +467,8 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
   await app.press("Close");
   await app.noSheet();
   await preview();
-  expect(await badges()).toEqual(["The Glacier: Check match", "The Ferry: Not in vault"]);
+  const missing = ["The Ferry: Not in vault", "The Meadow: Not in vault", "The Railway: Not in vault"];
+  expect(await badges()).toEqual(["The Glacier: Check match", ...missing]);
   expect(await app.run(`return document.querySelector(".ver-import-summary").innerText`)).toContain(`${docs.length - 1} books · ${total} highlights · 1 uncertain match · 1 empty skipped`);
   await look("5 preview");
   await choose("Vault book for The Glacier", "Eis");
@@ -486,7 +499,7 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
   await preview();
   // It knows what the owner chose. Without a hash in the backup it asks about every book that has highlights from it.
   const again = docs.map(({ data }) => ("doc_title" in data && data.doc_title) || "lantern-v2").filter(title => title in first.books && title !== "The Comet");
-  expect(await badges()).toEqual([...again.map(title => `${title}: Check match`), "The Ferry: Not in vault"]);
+  expect(await badges()).toEqual([...again.map(title => `${title}: Check match`), ...missing]);
   expect(again).toContain("The Glacier");
   expect(await app.run(`return document.querySelector('[aria-label="Vault book for The Glacier"]').value`)).toBe("Books/Eis.epub");
   expect(await app.run(`return document.querySelector(".ver-import-book-reason").textContent`)).toBe("Used last time, please check");
@@ -494,13 +507,19 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
   await app.press("Start import");
   const second = await report();
   await look("5 report");
-  expect(second.total).toEqual({ Found: total, Placed: total - 3 - first.total["Placed"]!, "Not placed": 3 - first.total["Not placed"]!, "Already there": first.total["Found"] });
+  expect(second.total).toEqual({ Found: total, Placed: total - 4 - first.total["Placed"]!, "Not placed": 4 - first.total["Not placed"]!, "Already there": first.total["Found"] });
   expect(Object.keys(second.books)).toHaveLength(docs.length - 1);
+  const said = await app.run<string>(`return document.querySelector(".ver-import-totals").parentElement.innerText`);
+  expect(said).toContain("2 books aren't in the vault. The highlights are kept in notes all the same, with reading progress and shelf");
+  expect(said).toContain("1 book without highlights isn't in the vault either, so its reading progress and shelf aren't saved.");
+  await app.run(`[...document.querySelectorAll(".ver-import-book")].find(e => e.textContent.includes("The Ferry")).scrollIntoView()`);
+  await look("5 report without a file");
+  await app.run(`document.querySelector(".ver-import-totals").scrollIntoView({ block: "center" })`);
   await app.press("Done");
   await app.noSheet();
   const notes = () => Object.fromEntries(app.files().filter(path => path.endsWith(".md")).map(path => [path, app.read(path)]));
   const imported = notes();
-  expect(app.files().filter(path => !before.includes(path)).length).toBe(docs.length - 2); // a note for each, but none for the comet
+  expect(app.files().filter(path => !before.includes(path)).length).toBe(docs.length - 3); // a note for each, but none for those without highlights
 
   await preview();
   await app.press("Start import");
@@ -530,16 +549,23 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
   await choose("Filter by book", "The Ferry (not in vault)");
   await look("6 before");
   await app.press("Books");
+  expect(note("The Ferry")).toMatch(/^status: to-read\nfavorite: true\nreadera-progress: "50 %, 2024-05-03T10:20:30Z"$/m);
+  await app.restart();
+  if (device !== "desktop") await app.emulateMobile(device);
+  await openLibrary();
   app.write("Books/Ferry.epub", ferry);
   await app.until("the offer", `return document.querySelector(".ver-connect-card")?.offsetParent`);
   await app.run(`document.querySelector(".ver-connect-card").scrollIntoView()`); // above all books
   await look("6 offer");
   await app.press("Connect");
   await app.until("the offer to go", `return !document.querySelector(".ver-connect-card")`);
-  await expect.poll(async () => (await app.notices()).join()).toContain("Connected The Ferry: 1 placed, 1 not placed");
+  await expect.poll(async () => (await app.notices()).join()).toContain("Connected The Ferry: 1 placed, 1 not placed. Reading progress: 50 %.");
   expect(note("The Ferry")).toMatch(/^book: .*Ferry/m);
+  expect(note("The Ferry")).not.toContain("readera-progress");
+  await expect.poll(async () => (await shown()).find(text => text.includes("The Ferry"))).toMatch(/EPUB · 50 % · 2 quotes \| To Read \| Favorite$/);
   await look("6 connected");
   await openFrom("The Ferry");
+  await expect.poll(() => app.run(`return parseInt([...document.querySelectorAll(".ver-percent")].find(e => e.offsetParent)?.textContent)`)).toSatisfy((percent: number) => percent >= 45 && percent <= 51);
   await app.locate(only("The Ferry"));
   await isOn(only("The Ferry"));
   await app.press("Contents");
@@ -547,6 +573,34 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
   await app.press("Highlights");
   await app.until("the one without a place", `return document.querySelector(".ver-highlight-item.is-unplaced")?.textContent.includes("Not in this edition")`);
   await look("6 panel");
+  await app.press("Close");
+  await app.noSheet();
+  await app.press("Library");
+
+  // This one is opened before it is connected. Where the owner is in it stays.
+  app.write("Books/Meadow.epub", epub({ title: "The Meadow", author: "Mara Ilves" }));
+  await expect.poll(titles).toContain("The Meadow");
+  await openFrom("The Meadow");
+  await opened();
+  await app.locate(only("The Meadow"));
+  await app.press("Library");
+  const meadow = async () => (await shown()).find(text => text.includes("The Meadow"));
+  await expect.poll(meadow).toMatch(/EPUB · [1-4]\d %$/);
+  const place = await meadow();
+  await app.run(`document.querySelector(".ver-connect-card").scrollIntoView()`);
+  await app.press("Connect");
+  await expect.poll(async () => (await app.notices()).join()).toContain("Connected The Meadow: 1 highlight placed. Your reading place in it stays as it was.");
+  await expect.poll(meadow).toBe(place + " · 1 quote");
+  expect(note("The Meadow")).not.toContain("readera-progress");
+
+  // Importing once more changes nothing of all this.
+  const connected = notes();
+  await preview();
+  await app.press("Start import");
+  expect((await report()).total).toEqual({ Found: total, Placed: 0, "Not placed": 0, "Already there": total });
+  await app.press("Done");
+  await app.noSheet();
+  expect(notes()).toEqual(connected);
 }, 300_000);
 
 it.skipIf(process.env["DEVICE"] === "desktop")("reads a large vault in without holding up the owner", async () => {

@@ -1,13 +1,13 @@
 // The stores and the library, in memory.
 import type {
-  BookInfo, BookNote, BookRef, Highlight, HighlightChange, HighlightStore, Library, LibraryBook, OpenBookFile, Placement, PlaceStore,
+  BookInfo, BookNote, BookRef, Highlight, HighlightChange, HighlightStore, ImportedProgress, Library, LibraryBook, OpenBookFile, Placement, PlaceStore,
   SavedPlace, Services, Shelf,
 } from "../../src/contract";
 import { now } from "../../src/shared/highlight";
 import { copy, FakeBookFile, Listeners } from "./book";
 
 /** Whether two highlights read the same, whatever the order of their keys. */
-const same = (a: Highlight, b: Highlight) => {
+const same = (a: unknown, b: unknown) => {
   const sorted = (value: unknown): unknown => (value && typeof value === "object"
     ? Object.entries(value).filter(([, part]) => part !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, part]) => [key, sorted(part)]) : value);
   return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
@@ -93,6 +93,17 @@ export class FakeHighlightStore implements HighlightStore {
     Object.assign(this.noteFor(book), Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined)));
     this.changed(book.sha256);
   }
+  private isSet(sha256: string, key: "status" | "favorite") {
+    return this.of(sha256).some(({ shelf, favorite, own }) => (key === "status" ? shelf : favorite) || own?.includes(key));
+  }
+  async fillShelf(book: BookRef, kept: { shelf: Shelf | null; favorite: boolean }) {
+    const set = {
+      shelf: this.isSet(book.sha256, "status") ? null : kept.shelf, favorite: kept.favorite && !this.isSet(book.sha256, "favorite"),
+    };
+    if (set.shelf) await this.setShelf(book, { shelf: set.shelf });
+    if (set.favorite) await this.setShelf(book, { favorite: true });
+    return set;
+  }
   async notes() { return copy(this.all); }
   async searched() {}
   onChange({ sha256 }: BookRef, listener: () => void) {
@@ -106,10 +117,34 @@ export class FakeHighlightStore implements HighlightStore {
     this.changed(note.sha256);
     return ids;
   }
+  async keepDetached(
+    source: { from: string; id: string },
+    { shelf, favorite, progress }: { shelf?: Shelf | null; favorite?: boolean; progress?: ImportedProgress | null },
+  ) {
+    const note = this.all.find(note => note.sha256 === null && note.source?.from === source.from && note.source.id === source.id);
+    if (!note) throw new Error("there is no note of this book without a file");
+    if (shelf && !note.shelf && !note.own?.includes("status")) note.shelf = shelf;
+    if (favorite && !note.own?.includes("favorite")) note.favorite = true;
+    const timeOf = ({ time }: ImportedProgress) => (time ? Date.parse(time) : -Infinity);
+    if (progress && (!note.progress || timeOf(progress) > timeOf(note.progress))) note.progress = copy(progress);
+    this.changed(null);
+  }
+  async setProgress({ path, sha256, source, progress }: BookNote, next: ImportedProgress | null) {
+    const note = this.all.find(note => note.path === path);
+    if (!progress || !note || !same([note.sha256, note.source, note.progress], [sha256, source, progress])) return false;
+    if (next) note.progress = copy(next);
+    else delete note.progress;
+    this.changed(note.sha256);
+    return true;
+  }
   async attach({ path }: BookNote, book: BookRef, placements: readonly Placement[]) {
     const note = this.all.find(note => note.path === path);
     if (!note) throw new Error("the note isn't there any more");
     if (note.sha256 && note.sha256 !== book.sha256) throw new Error("the note has another book already");
+    if (!note.sha256) {
+      if (this.isSet(book.sha256, "status")) note.shelf = null;
+      if (this.isSet(book.sha256, "favorite")) note.favorite = false;
+    }
     Object.assign(note, { sha256: book.sha256, bookPath: book.path });
     for (const placement of placements) {
       const highlight = note.highlights.find(({ id }) => id === placement.id);
@@ -134,6 +169,11 @@ export class FakePlaceStore implements PlaceStore {
     this.listeners.tell();
   }
   async save(book: BookRef, place: { at: SavedPlace["at"]; pos: number }, time?: string) { this.saveFrom(this.device, book, place, time); }
+  async saveImported(book: BookRef, place: { at: SavedPlace["at"]; pos: number }, time: string | null) {
+    if (this.newest(book.sha256)) return false;
+    this.saveFrom(this.device, book, place, time ?? undefined);
+    return true;
+  }
   async load(sha256: string) {
     const own = this.devices.get(this.device)?.get(sha256) ?? null;
     return copy({ own, other: this.newest(sha256, device => device !== this.device) });

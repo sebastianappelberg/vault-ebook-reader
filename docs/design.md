@@ -142,12 +142,18 @@ export type OpenBookFile = (data: ArrayBuffer) => Promise<BookFile>;
 export interface BookRef { path: string; sha256: string; title: string; author: string }
 
 export type Shelf = "to-read" | "have-read";
+/** How far ReadEra was, 0 to 1, and when (ISO 8601, UTC; null if the backup doesn't say). */
+export interface ImportedProgress { pos: number; time: string | null }
 /** One book note. `sha256` is null while an imported book has no file in the vault. */
 export interface BookNote {
   path: string; sha256: string | null; bookPath: string | null; title: string; author: string;
   shelf: Shelf | null; favorite: boolean;
   highlights: Highlight[]; problems: string[];
   source?: { from: string; id: string };
+  /** Waits in the note until the book has a file and this is its reading place. */
+  progress?: ImportedProgress;
+  /** What the owner has set in a way of their own, and no import may change: another `status`, or `favorite: false`. */
+  own?: ("status" | "favorite")[];
 }
 export type HighlightChange = Partial<Pick<Highlight, "quote" | "comment" | "color" | "at" | "pos" | "before" | "after" | "chapter">>;
 
@@ -161,6 +167,11 @@ export interface HighlightStore {
   /** In one write. Skips any whose `source` is in the book's notes already, and returns the ids added. */
   addMany(book: BookRef, highlights: readonly Highlight[]): Promise<string[]>;
   setShelf(book: BookRef, change: { shelf?: Shelf | null; favorite?: boolean }): Promise<void>;
+  /**
+   * For an import: sets only what none of the book's notes has with any value, as they are at the moment of writing, open
+   * editors included. Resolves with what it set.
+   */
+  fillShelf(book: BookRef, kept: { shelf: Shelf | null; favorite: boolean }): Promise<{ shelf: Shelf | null; favorite: boolean }>;
   /** Every book note of the vault, after a complete search. */
   notes(): Promise<BookNote[]>;
   /** Resolves once the whole vault has been searched. Until then `load` may not know every note of a book. */
@@ -171,8 +182,18 @@ export interface HighlightStore {
   onAnyChange(listener: () => void): () => void;
   /** A note for an imported book whose file isn't in the vault. The same `source` gives the same note. Returns the ids added. */
   addDetached(info: BookInfo, source: { from: string; id: string }, highlights: readonly Highlight[]): Promise<string[]>;
-  /** Gives such a note its book, once the file is there, with the places found for its highlights. */
+  /**
+   * Keeps these in such a note until the file is there. Whatever shelf, favorite or progress is in it already stays, but
+   * older progress gives way to newer. Rejects if there is no such note without a file.
+   */
+  keepDetached(source: { from: string; id: string }, kept: { shelf?: Shelf | null; favorite?: boolean; progress?: ImportedProgress | null }): Promise<void>;
+  /** Gives such a note its book, once the file is there, with the places found for its highlights. What the book's other notes say of shelf and favorite wins. */
   attach(note: BookNote, book: BookRef, placements: readonly Placement[]): Promise<void>;
+  /**
+   * Replaces the progress of a note, or takes it out, once the book has a place. Changes nothing and resolves with false
+   * if the note isn't that book's any more, or has other progress by now.
+   */
+  setProgress(note: BookNote, progress: ImportedProgress | null): Promise<boolean>;
 }
 
 export interface SavedPlace { sha256: string; title: string; at: Point | null; pos: number; time: string; device: string }
@@ -181,6 +202,11 @@ export interface PlaceStore {
   load(sha256: string): Promise<{ own: SavedPlace | null; other: SavedPlace | null }>;
   /** `time` is ISO 8601, UTC; now if left out. */
   save(book: BookRef, place: { at: Point | null; pos: number }, time?: string): Promise<void>;
+  /**
+   * Saves a place from elsewhere, unless the book has one of any device by then. Resolves with whether it did, and
+   * rejects if it couldn't. `time` is now if null.
+   */
+  saveImported(book: BookRef, place: { at: Point | null; pos: number }, time: string | null): Promise<boolean>;
   all(): Promise<Map<string, SavedPlace>>;                    // the newest per book, by its hash, for the library
   onChange(listener: () => void): () => void;
 }
@@ -248,7 +274,7 @@ book-sha256: 3b1f…
 - **`self`**, always the last key, is the same checksum of the JSON without it. It tells whether anything on the JSON line was edited, which `sum` doesn't cover.
 - **`chapter`** is there only if the highlight's chapter differs from the heading it is under, such as for an unplaced one. It wins over the heading, and can be null.
 - **Unknown JSON keys and frontmatter keys are kept** whenever an entry is rewritten.
-- **`status` and `favorite`** in the properties are the shelves. `docs/full-design.md` describes them, and `title`, `author` and `readera-id`.
+- **`status` and `favorite`** in the properties are the shelves. `docs/full-design.md` describes them, and `title`, `author`, `readera-id` and `readera-progress`.
 - **Order:** a new entry goes after the last one with a `pos` not above its own, under a `##` heading for its chapter, which is added if there is none at that place. Between two entries of another chapter, that chapter's heading is written again below the new entry. Unplaced entries go under `## Not placed in the book` at the end. Such a heading that has placed entries below it isn't used for a first one; a new one is added at the end.
 - **No chapter:** no heading, unless the entry would then be under another chapter's. Then it is `## No chapter`.
 - **The link** leaves out the vault name because it can differ between devices.

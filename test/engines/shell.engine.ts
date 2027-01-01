@@ -195,6 +195,9 @@ describe.each(ENGINES)("%s", engine => {
     const message = () => page.evaluate(() => (document.querySelector("iframe")?.contentDocument ?? document)
       .querySelector(".ver-failed, .ver-pdf-failed")?.getBoundingClientRect().top ?? Infinity);
     await expect.poll(message).toBeLessThan(700);
+    // The part that can be read may come after the message, and the reader rightly looks again then.
+    await expect.poll(() => page.evaluate(() => (document.querySelector("iframe")?.contentDocument ?? document)
+      .querySelector(".ver-chapter, .ver-pdf-text")?.textContent)).toContain("The only words.");
     await read();
     await page.waitForTimeout(1000);
     expect(await offer()).toBe("");

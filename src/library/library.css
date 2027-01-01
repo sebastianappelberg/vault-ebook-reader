@@ -85,15 +85,8 @@
 .ver-shelf-tabs,
 .ver-color-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--size-2-2);
-  overflow-x: auto;
-  padding-bottom: 2px;
-  scrollbar-width: none;
-}
-
-.ver-shelf-tabs::-webkit-scrollbar,
-.ver-color-filters::-webkit-scrollbar {
-  display: none;
 }
 
 .ver-chip {
@@ -140,7 +133,6 @@
 
 .ver-library-toolbar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--size-4-2);
 }
@@ -148,14 +140,20 @@
 .ver-search-wrap {
   position: relative;
   display: flex;
-  flex: 1 1 180px;
+  flex: 1 1 0;
   align-items: center;
   min-width: 0;
 }
 
+/* All colours fit in one row, so none is hidden behind a swipe. */
 @media (max-width: 520px) {
-  .ver-search-wrap {
-    flex-basis: 100%;
+  .ver-color-name {
+    display: none;
+  }
+
+  .ver-color-filters .ver-color-swatch {
+    width: 20px;
+    height: 20px;
   }
 }
 
@@ -196,6 +194,11 @@
   max-width: 100%;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-m);
+}
+
+.ver-library-toolbar .ver-library-select {
+  max-width: 40%;
+  text-overflow: ellipsis;
 }
 
 .ver-library-select:focus-visible {
@@ -669,6 +672,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--size-4-1);
+}
+
+.ver-menu-heading {
+  margin-top: var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
 }
 
 .ver-menu-sheet button {

@@ -1,6 +1,6 @@
 // Runs a confirmed ReadEra import plan and produces a reconciled per-book and total report.
-import type { BookFile, BookInfo, BookNote, BookRef, Highlight, LibraryBook, Placement, Services, Shelf } from "../contract";
-import { newId, sha256Hex } from "../shared";
+import type { BookFile, BookInfo, BookNote, BookRef, Highlight, ImportedProgress, LibraryBook, Placement, Services, Shelf } from "../contract";
+import { newId, sha256Hex, takeProgress } from "../shared";
 import { logError } from "../ui";
 import type { BackupBook } from "./backup";
 import { earlierNotes } from "./match";
@@ -30,6 +30,10 @@ export interface BookImportReport {
   shelfSet: Shelf | null;
   favoriteSet: boolean;
   attached: boolean;
+  /** Progress or a shelf was there, but nothing to keep it in. */
+  metaLost: boolean;
+  /** They couldn't be kept in the note, whatever the reason. */
+  metaFailed: boolean;
   notes: string[];
   error?: string;
 }
@@ -42,6 +46,9 @@ export interface ImportReport {
   alreadyThere: number;
   failed: number;
   detachedCount: number;
+  metaLostCount: number;
+  /** Of `detachedCount`. */
+  metaFailedCount: number;
   cancelled: boolean;
 }
 
@@ -79,10 +86,8 @@ const notesOf = (book: BackupBook, notes: readonly BookNote[]): BookNote[] => {
   return notes.filter(note => earlier.has(note) || (note.source?.from === "readera" && note.source.id === book.sourceId));
 };
 
-const MAX_CHANGE_RETRIES = 10;
-
-const DETACHED_META_NOTE =
-  "Reading progress and shelf aren't saved, as the book isn't in the vault. Import again once it is: nothing is added twice.";
+const ofBackup = ({ progress, lastReadTime }: BackupBook): ImportedProgress | null =>
+  (progress === null ? null : { pos: progress, time: lastReadTime });
 
 export async function runImport(plan: readonly ImportPlanItem[], options: RunImportOptions): Promise<ImportReport> {
   const { services, readBook, signal, onProgress } = options;
@@ -115,14 +120,19 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
         shelfSet: null,
         favoriteSet: false,
         attached: false,
+        metaLost: false,
+        metaFailed: false,
         notes: [],
       };
-      const hasDeferredMeta = book.progress !== null || book.shelf !== null || book.favorite;
-      if (found === 0) {
-        if (hasDeferredMeta) report.notes.push(DETACHED_META_NOTE);
+      const meta = [
+        ...book.progress !== null ? ["reading progress"] : [], ...book.shelf ? ["shelf"] : [], ...book.favorite ? ["favorite"] : [],
+      ].join(", ").replace(/, (?=[^,]*$)/, " and ").replace(/^./, first => first.toUpperCase());
+      if (found === 0 && !meta) {
         reports.push(report);
         continue;
       }
+      /** The note without a file that keeps the progress and the shelf. */
+      let source: BookNote["source"];
       try {
         // Whatever is in a note already isn't added again, whether that has a file or not.
         const currentNotes = await services.highlights.notes();
@@ -132,12 +142,14 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
           currentNotes.flatMap(n => n.highlights.map(readeraSourceId).filter((id): id is string => id !== null)),
         );
         const missing = candidates.filter(candidate => !existingSourceIds.has(readeraSourceId(candidate)!));
+        source = own.find(note => note.sha256 === null && note.source?.from === "readera")?.source;
         if (missing.length === 0) {
           report.alreadyThere = found;
           const ids = new Set(candidates.map(readeraSourceId));
-          report.detached = !currentNotes.some(note => note.sha256 !== null && note.highlights.some(h => ids.has(readeraSourceId(h))));
-          if (!report.detached) report.notes.push("All highlights are already in an existing book note in the vault.");
-          else if (hasDeferredMeta) report.notes.push(DETACHED_META_NOTE);
+          report.detached = found
+            ? !currentNotes.some(note => note.sha256 !== null && note.highlights.some(h => ids.has(readeraSourceId(h))))
+            : !attached;
+          if (!report.detached && found) report.notes.push("All highlights are already in an existing book note in the vault.");
         } else if (attached) {
           report.detached = false;
           const existingRef: BookRef = {
@@ -149,21 +161,34 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
           const addedIds = await services.highlights.addMany(existingRef, missing);
           report.unplaced = addedIds.length;
           report.alreadyThere = found - addedIds.length;
-          if (hasDeferredMeta) report.notes.push(DETACHED_META_NOTE);
         } else {
-          const addedIds = await services.highlights.addDetached(
-            { title: book.title, author: book.author, language: "" },
-            own.find(({ source }) => source?.from === "readera")?.source ?? { from: "readera", id: book.sourceId },
-            missing,
-          );
+          source = own.find(note => note.source?.from === "readera")?.source ?? { from: "readera", id: book.sourceId };
+          const addedIds = await services.highlights.addDetached({ title: book.title, author: book.author, language: "" }, source, missing);
           report.unplaced = addedIds.length;
           report.alreadyThere = found - addedIds.length;
-          if (hasDeferredMeta) report.notes.push(DETACHED_META_NOTE);
         }
       } catch (error) {
         logError("importing detached book from ReadEra", error);
         report.failed = found;
         report.error = errorMessage(error);
+      }
+      if (meta && !report.error) {
+        const verb = / and /.test(meta) ? "are" : "is";
+        if (source) {
+          try {
+            await services.highlights.keepDetached(source, { shelf: book.shelf, favorite: book.favorite, progress: ofBackup(book) });
+            report.notes.push(`${meta} ${verb} kept in the note until it is connected to the book's file.`);
+          } catch (error) {
+            logError("keeping progress and shelf from ReadEra", error);
+            report.metaFailed = true;
+            report.notes.push(`${meta} couldn't be kept (${errorMessage(error)}). Import again once the book is in the vault.`);
+          }
+        } else if (!report.detached) {
+          report.notes.push(`${meta} ${verb} not saved, as no file was chosen for this book. Its note has one already: import again and choose it.`);
+        } else {
+          report.metaLost = true;
+          report.notes.push(`${meta} ${verb} not saved: the book isn't in the vault and has no highlights, so it gets no note. Import again once its file is there.`);
+        }
       }
       reports.push(report);
       continue;
@@ -182,6 +207,8 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
       shelfSet: null,
       favoriteSet: false,
       attached: false,
+      metaLost: false,
+      metaFailed: false,
       notes: [],
     };
 
@@ -288,89 +315,28 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
         }
       }
 
-      // Reading progress: never overwrite an existing place from this reader, and verify persistence.
-      // Subscribe to onChange before reading so an in-flight reader save triggers a re-read before saving.
-      if (book.progress !== null) {
-        let dirty = false;
-        const offPlace = services.places.onChange(() => { dirty = true; });
-        try {
-          const beforePlace = await services.places.load(sha256);
-          if (!beforePlace.own && !beforePlace.other) {
-            const at = bookFile
-              ? await bookFile.pointAt(book.progress).catch(error => {
-                logError("finding reading position for ReadEra import", error);
-                return null;
-              })
-              : null;
-            let existing = false;
-            let ready = false;
-            for (let attempt = 0; attempt < MAX_CHANGE_RETRIES; attempt++) {
-              dirty = false;
-              const afterPlace = await services.places.load(sha256);
-              if (afterPlace.own || afterPlace.other) {
-                existing = true;
-                break;
-              }
-              if (dirty) continue;
-              ready = true;
-              break;
-            }
-            if (!existing && ready) {
-              await services.places.save(bookRef, { at, pos: book.progress }, book.lastReadTime ?? undefined);
-              const verifiedPlace = await services.places.load(sha256);
-              if (verifiedPlace.own) {
-                report.progressSaved = true;
-              } else {
-                report.notes.push("Reading progress wasn't saved (reading-place storage isn't available yet).");
-              }
-            } else if (!existing && !ready) {
-              report.notes.push("Reading progress wasn't saved because the reading position kept changing.");
-            }
-          }
-        } catch (error) {
-          logError("saving reading progress from ReadEra", error);
-          report.notes.push(`Reading progress couldn't be saved (${errorMessage(error)}).`);
-        } finally {
-          offPlace();
+      // Reading progress: the newest of the backup's and of what waits in the book's notes, unless there is a place.
+      if (book.progress !== null || [...detachedNotes, ...currentNotes.filter(note => note.sha256 === sha256)].some(note => note.progress)) {
+        const taken = await takeProgress(services, bookRef, ofBackup(book), async pos =>
+          await bookFile?.pointAt(pos).catch(error => {
+            logError("finding reading position for ReadEra import", error);
+            return null;
+          }) ?? null, logError);
+        report.progressSaved = taken.state === "saved";
+        if (taken.state === "failed") {
+          logError("saving reading progress from ReadEra", taken.error);
+          report.notes.push(`Reading progress wasn't saved (${errorMessage(taken.error)}).${taken.kept ? " It is kept in the book's note, and importing again saves it." : ""}`);
         }
       }
 
-      // Shelf and favorite: subscribe before reading notes() and re-read if a change fires in flight
-      // so a concurrent shelf edit is never overwritten within the settled contract API.
-      if (book.shelf !== null || book.favorite) {
-        let dirty = false;
-        const markDirty = () => { dirty = true; };
-        const offBook = services.highlights.onChange(bookRef, markDirty);
-        const offAny = services.highlights.onAnyChange(markDirty);
+      if (book.shelf || book.favorite) {
         try {
-          let settled = false;
-          for (let attempt = 0; attempt < MAX_CHANGE_RETRIES; attempt++) {
-            dirty = false;
-            const latestNotes = await services.highlights.notes();
-            if (dirty) continue;
-            const bookNotes = latestNotes.filter(note => note.sha256 === sha256);
-            const hasShelf = bookNotes.some(note => note.shelf !== null);
-            const hasFavorite = bookNotes.some(note => note.favorite);
-            const change: { shelf?: Shelf | null; favorite?: boolean } = {};
-            if (book.shelf && !hasShelf) change.shelf = book.shelf;
-            if (book.favorite && !hasFavorite) change.favorite = true;
-            if (change.shelf !== undefined || change.favorite !== undefined) {
-              await services.highlights.setShelf(bookRef, change);
-              if (change.shelf) report.shelfSet = change.shelf;
-              if (change.favorite) report.favoriteSet = true;
-            }
-            settled = true;
-            break;
-          }
-          if (!settled) {
-            report.notes.push("Shelf status wasn't saved because notes kept changing.");
-          }
+          const set = await services.highlights.fillShelf(bookRef, { shelf: book.shelf, favorite: book.favorite });
+          report.shelfSet = set.shelf;
+          report.favoriteSet = set.favorite;
         } catch (error) {
           logError("saving shelf from ReadEra", error);
           report.notes.push(`Shelf status couldn't be saved (${errorMessage(error)}).`);
-        } finally {
-          offBook();
-          offAny();
         }
       }
     } catch (error) {
@@ -390,14 +356,20 @@ export async function runImport(plan: readonly ImportPlanItem[], options: RunImp
   let alreadyThere = 0;
   let failed = 0;
   let detachedCount = 0;
+  let metaLostCount = 0;
+  let metaFailedCount = 0;
   for (const r of reports) {
     found += r.found;
     placed += r.placed;
     unplaced += r.unplaced;
     alreadyThere += r.alreadyThere;
     failed += r.failed;
-    if (r.detached && !r.error && (r.unplaced > 0 || r.alreadyThere > 0)) detachedCount++;
+    if (r.detached && !r.error && (r.unplaced > 0 || r.alreadyThere > 0)) {
+      detachedCount++;
+      if (r.metaFailed) metaFailedCount++;
+    }
+    if (r.metaLost) metaLostCount++;
   }
 
-  return { books: reports, found, placed, unplaced, alreadyThere, failed, detachedCount, cancelled };
+  return { books: reports, found, placed, unplaced, alreadyThere, failed, detachedCount, metaLostCount, metaFailedCount, cancelled };
 }

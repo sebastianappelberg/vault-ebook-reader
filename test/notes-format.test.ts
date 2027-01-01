@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Highlight } from "../src/contract";
 import {
   attachNote, bookOf, escapeMarkdown, insertHighlight, insertHighlights, newDetachedNote, newNote, noteName, parseBookNote, parseNote,
-  removeHighlight, setShelfProperties, sourceOf, unescapeMarkdown, updateHighlight,
+  removeHighlight, setShelfProperties, replaceProgress, fillIn, sourceOf, unescapeMarkdown, updateHighlight, yieldShelf,
 } from "../src/notes/format";
 
 const SHA = "3b1f".repeat(16);
@@ -1342,6 +1342,67 @@ describe("updateHighlight", () => {
     expect(parseNote(recolored).problems).toEqual([]);
     expect(read(recolored)[0]).toMatchObject({ quote: "Original", comment, color: "green" });
     expect(recolored).toContain("> after\n\n\n[Open in book]");
+  });
+});
+
+describe("fillIn and replaceProgress", () => {
+  const progress = { pos: 0.5, time: "2024-05-03T10:20:30Z" }, kept = { shelf: "have-read", favorite: true, progress } as const;
+  const note = (...lines: string[]) => ["---", `readera-id: "x"`, ...lines, "---", "", "Mine.", ""].join("\n");
+  const line = `readera-progress: "50 %, 2024-05-03T10:20:30Z"`;
+
+  it("changes nothing that the owner has set", () => {
+    for (const status of ["status: to-read", "status: reading # slowly", "status: [a, b]", "status:\n  - a", '"status": reading']) {
+      for (const favorite of ["favorite: true", "favorite: false", "favorite: perhaps"]) {
+        expect(fillIn(note(status, favorite), kept)).toBe(note(status, favorite, line));
+      }
+    }
+    for (const own of ["readera-progress: about half", "readera-progress:", "readera-progress: 50 %, yesterday", "readera-progress:\n  - 1", "readera-progress: 500 %"]) {
+      expect(fillIn(note(own), { progress })).toBe(note(own));
+      expect(replaceProgress(note(own), progress, null)).toBeNull();
+    }
+    expect(() => fillIn("Mine.\n", { progress })).toThrow("damaged");
+  });
+
+  it("counts quotes with nothing in them as set, but not a property without a value", () => {
+    const brought = note("status: have-read", "favorite: true");
+    for (const empty of [`""`, "''", `"" # not yet`, `" "`, "~", "null"]) {
+      const own = note(`status: ${empty}`, `favorite: ${empty}`);
+      expect(fillIn(own, kept)).toBe(note(`status: ${empty}`, `favorite: ${empty}`, line));
+      expect(fillIn(note(), kept, [parseBookNote("a.md", own)])).toBe(note(line));
+      expect(yieldShelf(brought, [parseBookNote("a.md", own)])).toBe(note());
+    }
+    for (const bare of ["", " ", " # not yet"]) {
+      const own = note(`status:${bare}`, `favorite:${bare}`), comment = bare.trim() && bare;
+      expect(fillIn(own, kept)).toBe(note(`status: have-read${comment}`, `favorite: true${comment}`, line));
+      expect(yieldShelf(brought, [parseBookNote("a.md", own)])).toBe(brought);
+    }
+  });
+
+  it("replaces only older progress, and takes out only what was saved, with the note's own line endings", () => {
+    const old = `readera-progress: 20 %, 2023-01-01T00:00:00Z # from my phone`;
+    for (const end of ["\n", "\r\n"]) {
+      const on = (text: string) => text.replaceAll("\n", end);
+      const newer = on(note(`${line} # from my phone`, "custom: 1"));
+      expect(fillIn(on(note(old, "custom: 1")), { progress })).toBe(newer);
+      expect(fillIn(newer, { progress: { pos: 0.2, time: "2023-01-01T00:00:00Z" } })).toBe(newer);
+      expect(fillIn(newer, { progress: { pos: 0.2, time: null } })).toBe(newer);
+      expect(replaceProgress(newer, { ...progress, pos: 0.4 }, null)).toBeNull();
+      expect(replaceProgress(newer, progress, { pos: 0.7, time: null })).toBe(newer.replace(line, `readera-progress: "70 %"`));
+      expect(replaceProgress(newer, progress, null)).toBe(on(note("# from my phone", "custom: 1")));
+      expect(fillIn(on(note("readera-progress: 7 %")), { progress })).toBe(on(note(line)));
+    }
+  });
+
+  it("reads back what it writes, rounded to what is readable", () => {
+    for (const [pos, read] of [[0, 0], [1, 1], [0.07, 0.07], [1 / 3, 0.3333], [0.29, 0.29]] as const) {
+      for (const time of [progress.time, null]) {
+        const written = fillIn(note(), { progress: { pos, time } });
+        const found = parseBookNote("a.md", written).progress!;
+        expect(found.pos).toBeCloseTo(read, 10);
+        expect(found.time).toBe(time);
+        expect(replaceProgress(written, found, null)).toBe(note());
+      }
+    }
   });
 });
 

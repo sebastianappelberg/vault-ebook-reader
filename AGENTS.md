@@ -45,7 +45,7 @@ This repository is public. Commit only generated or public-domain books, and no 
 
 ## Helpers
 
-`src/shared`: `sha256Hex`, `newId`, `now` (a time as in notes), `newHighlight(capture)`, `formatOf(extension)`, `DEFAULT_APPEARANCE`, `isReadInBackground(size, isMobile)` (whether the library reads a file of this size before it is opened).
+`src/shared`: `sha256Hex`, `newId`, `now` (a time as in notes), `newHighlight(capture)`, `formatOf(extension)`, `DEFAULT_APPEARANCE`, `isReadInBackground(size, isMobile)` (whether the library reads a file of this size before it is opened), `takeProgress(services, book, backup, pointAt, logError)` (makes the progress that waits in the book's notes, or a backup's, the reading place, unless there is one).
 
 `src/anchor`:
 - `findQuote(text, quote, { before, after, hint })` returns `{ start, end }` in the original text, or null. `hint` runs from 0 to 1 over the given text, whitespace included. For many quotes in one text, make `indexText(text)` once and pass that.

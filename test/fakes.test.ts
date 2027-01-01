@@ -165,7 +165,15 @@ describe("the highlight store", () => {
     const source = { from: "readera", id: "book" };
     expect(await store.addDetached(BOOK, source, [imported])).toEqual([imported.id]);
     expect(await store.addDetached(BOOK, source, [imported])).toEqual([]);
+    const progress = { pos: 0.5, time: "2026-01-02T00:00:00Z" };
+    await store.keepDetached(source, { favorite: true, progress });
+    await store.keepDetached(source, { progress: { pos: 0.1, time: null } });
+    await expect(store.keepDetached({ ...source, id: "other" }, {})).rejects.toThrow();
     const note = (await store.notes()).find(({ sha256 }) => !sha256)!;
+    expect(note).toMatchObject({ favorite: true, progress });
+    expect(await store.setProgress({ ...note, source: { ...source, id: "other" } }, null)).toBe(false);
+    expect(await store.setProgress(note, null)).toBe(true);
+    expect((await store.notes()).every(({ progress }) => !progress)).toBe(true);
     const book = { ...REF, sha256: "cd".repeat(32) };
     await store.attach(note, book, await new FakeBookFile().place(note.highlights));
     const { highlights: [placed] } = await store.load(book);
@@ -173,6 +181,8 @@ describe("the highlight store", () => {
     await store.setShelf(book, { favorite: true });
     await store.setShelf(book, { shelf: "have-read" });
     expect(await store.notes()).toMatchObject([{ shelf: null }, { shelf: "have-read", favorite: true }]);
+    expect(await store.fillShelf(book, { shelf: "to-read", favorite: true })).toEqual({ shelf: null, favorite: false });
+    expect(await store.fillShelf(REF, { shelf: "to-read", favorite: true })).toEqual({ shelf: "to-read", favorite: true });
   });
 });
 
@@ -187,6 +197,11 @@ it("the place store tells this device's place from the others'", async () => {
   expect(await store.load(REF.sha256)).toMatchObject({ own: { pos: 0.1 }, other: { device: "iPhone a1b2" } });
   expect((await store.all()).get(REF.sha256)!.pos).toBe(0.4);
   expect(changed).toHaveBeenCalledTimes(3);
+
+  const other = { ...REF, sha256: "cd".repeat(32) }, time = "2026-01-01T00:00:00Z";
+  expect(await store.saveImported(other, { at: null, pos: 0.2 }, time)).toBe(true);
+  expect(await store.saveImported(other, { at: null, pos: 0.3 }, time)).toBe(false);
+  expect((await store.load(other.sha256)).own).toMatchObject({ pos: 0.2, time });
 });
 
 it("the library and the services", async () => {

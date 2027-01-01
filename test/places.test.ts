@@ -175,6 +175,86 @@ describe("PlaceStore", () => {
     expect((await second.load(SHA_B)).own?.device).toBe(savedName);
   });
 
+  it("saves an imported place only if there is none by its turn", async () => {
+    const store = createPlaceStore(v.app, () => {});
+    const time = "2024-01-01T00:00:00Z";
+    // The reader's save is under way, so no place can be seen yet.
+    const reading = store.save(BOOK_A, { at: "9", pos: 0.9 });
+    expect((await store.load(SHA_A)).own).toBeNull();
+    expect(await store.saveImported(BOOK_A, { at: null, pos: 0.2 }, time)).toBe(false);
+    await reading;
+    expect((await store.load(SHA_A)).own).toMatchObject({ at: "9", pos: 0.9 });
+
+    expect(await store.saveImported(BOOK_B, { at: null, pos: 0.2 }, time)).toBe(true);
+    expect(await store.saveImported(BOOK_B, { at: null, pos: 0.3 }, time)).toBe(false);
+    expect((await store.load(SHA_B)).own).toMatchObject({ pos: 0.2, time });
+    // With a date that can't be read back, it isn't saved, whatever the disk says.
+    await expect(store.saveImported({ ...BOOK_A, sha256: "12".repeat(32) }, { at: null, pos: 0.2 }, "yesterday")).rejects.toThrow("can't be stored yet");
+  });
+
+  describe("an imported place, and one that a sync brings meanwhile", () => {
+    const time = "2024-01-01T00:00:00Z";
+    const other = "Book notes/Reading places/iPhone k3f9.md";
+    const synced = formatPlaces([{ sha256: SHA_A, title: "", at: "1", pos: 0.1, time, device: "iPhone k3f9" }]);
+
+    it.each([true, false])("leaves another device's that comes while it loads, with a file of its own there: %s", async hasOwn => {
+      const store = createPlaceStore(v.app, () => {});
+      if (hasOwn) await store.save(BOOK_B, { at: null, pos: 0.5 });
+      const list = v.app.vault.adapter.list;
+      if (!hasOwn) v.put("Book notes/Reading places/Tablet m7n8.md", formatPlaces([])); // or there is no folder to list
+      v.app.vault.adapter.list = async (folder: string) => {
+        const found = await list(folder);
+        if (!v.disk.has(other)) v.put(other, synced);
+        return found;
+      };
+      expect(await store.saveImported(BOOK_A, { at: null, pos: 0.5 }, time)).toBe(false);
+      expect(await store.load(SHA_A)).toMatchObject({ own: null, other: { pos: 0.1 } });
+    });
+
+    it.each(["iPhone k3f9", "own"])("leaves one that comes just before the write, in the file of: %s", async device => {
+      const store = createPlaceStore(v.app, () => {});
+      await store.save(BOOK_B, { at: null, pos: 0.5 });
+      const own = [...v.disk.keys()][0]!;
+      const process = v.app.vault.process;
+      v.app.vault.process = (file: any, edit: any) => {
+        v.app.vault.process = process;
+        v.put(device === "own" ? own : other, synced);
+        return process(file, edit);
+      };
+      expect(await store.saveImported(BOOK_A, { at: null, pos: 0.5 }, time)).toBe(false);
+      const { own: mine, other: theirs } = await store.load(SHA_A);
+      expect((mine ?? theirs)!.pos).toBe(0.1);
+    });
+
+    it("leaves one that comes just before this device gets its file", async () => {
+      const store = createPlaceStore(v.app, () => {});
+      v.put("Book notes/Reading places/Tablet m7n8.md", formatPlaces([]));
+      const exists = v.app.vault.adapter.exists;
+      v.app.vault.adapter.exists = async (path: string) => {
+        const found = await exists(path);
+        if (!found && !v.disk.has(other)) v.put(other, synced);
+        return found;
+      };
+      expect(await store.saveImported(BOOK_A, { at: null, pos: 0.5 }, time)).toBe(false);
+      expect([...v.disk.keys()].sort()).toEqual(["Book notes/Reading places/Tablet m7n8.md", other]);
+    });
+
+    it("gives up without writing if the places keep changing", async () => {
+      const store = createPlaceStore(v.app, () => {});
+      await store.save(BOOK_B, { at: null, pos: 0.5 });
+      const own = [...v.disk.keys()][0]!, before = v.disk.get(own);
+      const list = v.app.vault.adapter.list;
+      let count = 0;
+      v.app.vault.adapter.list = async (folder: string) => {
+        v.put(other, formatPlaces([{ sha256: SHA_B, title: "", at: "1", pos: ++count / 100, time, device: "iPhone k3f9" }]));
+        return list(folder);
+      };
+      await expect(store.saveImported(BOOK_A, { at: null, pos: 0.5 }, time)).rejects.toThrow("kept changing");
+      expect(count).toBe(10);
+      expect(v.disk.get(own)).toBe(before);
+    });
+  });
+
   it("writes a readable intro sentence + one readable line per book with hidden escaped JSON", async () => {
     storage.setItem("vault-ebook-reader:device", "Windows ab12");
     const store = createPlaceStore(v.app, () => {});

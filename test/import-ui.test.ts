@@ -101,6 +101,28 @@ describe("openImportSheet", () => {
     sheet.destroy();
   });
 
+  it("says in the summary that progress and shelf weren't kept", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const services = fakeServices();
+    vi.spyOn(services.highlights, "keepDetached").mockRejectedValueOnce(new Error("The disk is full."));
+    const bak = makeBak({ docs: ["One", "Two"].map(title => ({ data: { doc_title: title, doc_position: 0.3 }, citations: [{ note_body: title }] })) });
+    const summary = async () => {
+      const sheet = openImportSheet({
+        container: document.body, services, isMobile: false, listVaultBackups: () => [{ path: "a.bak", name: "a.bak", size: bak.byteLength }],
+        readVaultFile: async () => bak, readBook: async () => FAKE_BYTES, copyText: async () => {}, notify: () => {},
+      });
+      document.querySelector<HTMLButtonElement>(".ver-import-vault-item")!.click();
+      await vi.waitFor(() => expect(buttonByText("Start import")).toBeTruthy());
+      buttonByText("Start import")!.click();
+      await vi.waitFor(() => expect(buttonByText("Done")).toBeTruthy());
+      const text = document.querySelector(".ver-import-note")!.textContent;
+      sheet.destroy();
+      return text;
+    };
+    expect(await summary()).toBe("2 books aren't in the vault. The highlights are kept in notes all the same, and the library offers to connect them once a book's file is there. For 1 of them, reading progress or shelf couldn't be kept: see below.");
+    expect(await summary()).toBe("2 books aren't in the vault. The highlights are kept in notes all the same, with reading progress and shelf, and the library offers to connect them once a book's file is there.");
+  });
+
   it("cancels safely between books when Cancel or close is pressed during import", async () => {
     const services = fakeServices();
     let resolveFirst!: (ids: string[]) => void;

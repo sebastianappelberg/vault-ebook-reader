@@ -4,7 +4,7 @@
 // entry in question stays as it is, byte for byte. Reading is lenient about what was edited by hand, and
 // removing/updating touch only an entry that still reads as the owner saw it. docs/design.md and docs/full-design.md have the rules.
 
-import type { BookInfo, BookNote, BookRef, Color, Highlight, HighlightChange, Placement, Shelf } from "../contract";
+import type { BookInfo, BookNote, BookRef, Color, Highlight, HighlightChange, ImportedProgress, Placement, Shelf } from "../contract";
 
 export const UNPLACED = "Not placed in the book";
 /** The heading for highlights without a chapter where they would otherwise be under another chapter's. */
@@ -271,6 +271,9 @@ function parseYamlScalar(raw: string): string {
   }
   return trimmed;
 }
+
+/** Whether anything is written there, `""` included. */
+const hasValue = (raw: string) => splitYamlValueAndComment(raw).value.trim() !== "";
 
 const PROPERTY = /^\s*(["']?)book-sha256\1\s*:\s*(["']?)([0-9a-fA-F]{64})\2\s*$/;
 const UNQUOTED_READERA_ID = /^ *readera-id[ \t]*:(?:[ \t]|$)/;
@@ -784,6 +787,19 @@ export function newDetachedNote({ title, author }: BookInfo, source: { from: str
   ].join("\n");
 }
 
+const PROGRESS = "readera-progress";
+const PROGRESS_VALUE = /^(\d{1,3}(?:\.\d+)?) ?%(?:, (\S+))?$/;
+
+/** As the owner reads it: `43.21 %, 2024-05-03T10:20:30Z`. */
+const progressValue = ({ pos, time }: ImportedProgress) =>
+  `${Math.round(Math.max(0, Math.min(1, pos)) * 10000) / 100} %${parseUtcIso(time) === null ? "" : `, ${time}`}`;
+
+function parseProgress(value: string): ImportedProgress | null {
+  const [, percent, time] = PROGRESS_VALUE.exec(value) ?? [];
+  if (percent === undefined || Number(percent) > 100 || (time !== undefined && parseUtcIso(time) === null)) return null;
+  return { pos: Number(percent) / 100, time: time ?? null };
+}
+
 /** Reads a complete `BookNote` (metadata, shelves, highlights, problems) from its path and text. */
 export function parseBookNote(path: string, text: string): BookNote {
   const note = scan(text);
@@ -795,14 +811,21 @@ export function parseBookNote(path: string, text: string): BookNote {
   let author = "";
   let shelf: Shelf | null = null;
   let favorite = false;
+  let progress: ImportedProgress | null = null;
+  const own: NonNullable<BookNote["own"]> = [];
 
   if (fm) {
     const indent = frontmatterIndent(note.lines, fm);
-    if (indent !== null) {
+    if (indent === null) own.push("status", "favorite"); // for all we can tell
+    else {
       for (let i = fm.start + 1; i < fm.end; i++) {
         const parsed = parseFrontmatterKey(note.lines[i]!, indent);
-        if (!parsed || parsed.quoted) continue;
+        if (!parsed) continue;
         const { key, rest } = parsed;
+        if (parsed.quoted) {
+          if (key === "status" || key === "favorite") own.push(key);
+          continue;
+        }
         const value = parseYamlScalar(rest);
         if (key === "book" && !bookPath && value) {
           const wiki = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/.exec(value);
@@ -814,9 +837,14 @@ export function parseBookNote(path: string, text: string): BookNote {
         } else if (key === "status" && shelf === null) {
           const prop = inspectSimpleYamlProperty(note.lines, i, fm.end, rest, indent.length);
           if (prop.simple && (prop.value === "to-read" || prop.value === "have-read")) shelf = prop.value;
+          else if (!prop.simple || hasValue(rest)) own.push("status");
         } else if (key === "favorite") {
           const prop = inspectSimpleYamlProperty(note.lines, i, fm.end, rest, indent.length);
           if (prop.simple) favorite = prop.value.toLowerCase() === "true";
+          if (!favorite && (!prop.simple || hasValue(rest))) own.push("favorite");
+        } else if (key === PROGRESS && !progress) {
+          const prop = inspectSimpleYamlProperty(note.lines, i, fm.end, rest, indent.length);
+          if (prop.simple) progress = parseProgress(prop.value);
         }
       }
     }
@@ -838,6 +866,8 @@ export function parseBookNote(path: string, text: string): BookNote {
     highlights: [...byId.values()],
     problems: note.problems,
     ...source ? { source } : {},
+    ...progress ? { progress } : {},
+    ...own.length ? { own } : {},
   };
 }
 
@@ -1318,6 +1348,69 @@ export function updateHighlight(text: string, sha256: string, shown: Highlight, 
     throw new Error("the highlight couldn't be changed safely");
   }
   return out;
+}
+
+/** Writes ReadEra's progress into the properties, or takes it out. Every other line stays byte for byte. */
+function setProgressProperty(text: string, progress: ImportedProgress | null): string {
+  const note = scan(text);
+  const fm = findFrontmatter(note);
+  const indent = fm && frontmatterIndent(note.lines, fm);
+  if (!fm || indent === null || note.lines.slice(0, fm.start).some(line => /```|~~~/.test(line))) {
+    throw new Error("the note's properties are damaged or use custom YAML formatting");
+  }
+  const end = endOf(note.raw[fm.start]!) || "\n";
+  const at: number[] = [];
+  for (let i = fm.start + 1; i < fm.end; i++) if (parseFrontmatterKey(note.lines[i]!, indent)?.key === PROGRESS) at.push(i);
+  if (at.length > 1) throw new Error(`the note has ${PROGRESS} more than once`);
+  const line = progress && `${indent}${PROGRESS}: ${JSON.stringify(progressValue(progress))}`;
+  const result = [...note.raw];
+  if (at[0] === undefined) {
+    if (line) result.splice(fm.end, 0, line + end);
+    return markOf(text) + result.join("");
+  }
+  const { rest, quoted } = parseFrontmatterKey(note.lines[at[0]]!, indent)!;
+  const prop = inspectSimpleYamlProperty(note.lines, at[0], fm.end, rest, indent.length);
+  // What the owner has made of it is theirs.
+  if (quoted || !prop.simple || !parseProgress(prop.value)) return text;
+  const comment = prop.comment && (line ? prop.comment : indent + prop.comment.trimStart());
+  result.splice(at[0], 1, ...line || comment ? [(line ?? "") + comment + (endOf(note.raw[at[0]]!) || end)] : []);
+  return markOf(text) + result.join("");
+}
+
+/** Without a date, nothing says that it is newer. */
+const isNewer = (a: ImportedProgress, b: ImportedProgress) => (parseUtcIso(a.time) ?? -Infinity) > (parseUtcIso(b.time) ?? -Infinity);
+
+/** The one rule for what an import brings: whatever the owner has written for it, in any of the book's notes, counts as set. */
+const isSet = (notes: readonly BookNote[], key: "status" | "favorite") =>
+  notes.some(({ shelf, favorite, own }) => (key === "status" ? shelf : favorite) || own?.includes(key));
+
+/** Adds what an import knows of a book and neither this note nor the `others` have. Newer progress replaces older. */
+export function fillIn(
+  text: string,
+  { shelf, favorite, progress }: { shelf?: Shelf | null; favorite?: boolean; progress?: ImportedProgress | null },
+  others: readonly BookNote[] = [],
+): string {
+  const now = parseBookNote("", text);
+  const filled = setShelfProperties(text, {
+    ...shelf && !isSet([now, ...others], "status") ? { shelf } : {},
+    ...favorite && !isSet([now, ...others], "favorite") ? { favorite } : {},
+  });
+  return progress && (!now.progress || isNewer(progress, now.progress)) ? setProgressProperty(filled, progress) : filled;
+}
+
+/** Replaces the progress, or takes it out. Null if it isn't `shown` any more. */
+export function replaceProgress(text: string, shown: ImportedProgress, progress: ImportedProgress | null): string | null {
+  const now = parseBookNote("", text).progress;
+  return now?.pos === shown.pos && now.time === shown.time ? setProgressProperty(text, progress) : null;
+}
+
+/** Takes the shelf and favorite out of an imported note where the book's other notes have them set. */
+export function yieldShelf(text: string, others: readonly BookNote[]): string {
+  const { shelf, favorite } = parseBookNote("", text);
+  return setShelfProperties(text, {
+    ...shelf && isSet(others, "status") ? { shelf: null } : {},
+    ...favorite && isSet(others, "favorite") ? { favorite: false } : {},
+  });
 }
 
 /**

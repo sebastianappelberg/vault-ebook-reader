@@ -137,6 +137,13 @@ describe("LibraryUI", () => {
     // Toggle list view
     m.container.querySelector<HTMLButtonElement>('button[aria-label="List view"]')!.click();
     expect(m.container.querySelectorAll(".ver-book-row")).toHaveLength(1);
+
+    // Group them, in the menu
+    m.container.querySelector<HTMLButtonElement>('button[aria-label="Sort and group"]')!.click();
+    expect([...document.querySelectorAll(".ver-menu-heading")].map(e => e.textContent)).toEqual(["Sort by", "Group"]);
+    [...document.querySelectorAll<HTMLButtonElement>(".ver-menu-sheet button")].find(b => b.textContent === "By format")!.click();
+    await flush();
+    expect(m.container.querySelector(".ver-group-heading")!.textContent).toBe("EPUB");
     m.ui.destroy();
   });
 
@@ -210,6 +217,58 @@ describe("LibraryUI", () => {
     expect(m.notices[0]).toContain("Connected");
     expect(m.container.querySelectorAll(".ver-connect-card")).toHaveLength(0);
     m.ui.destroy();
+  });
+
+  describe("connecting a note with ReadEra's progress", () => {
+    const progress = { pos: 0.4, time: "2024-01-01T00:00:00Z" };
+    const connect = async (before?: (m: ReturnType<typeof mountUi>) => void) => {
+      const m = mountUi({ notes: [{
+        path: "Book notes/Imported.md", sha256: null, bookPath: null, title: "The Lighthouse That Wasn't", author: "", shelf: "have-read", favorite: false,
+        highlights: [makeHighlight({ quote: "the lamp", at: null, pos: null })], problems: [], source: { from: "readera", id: "re-1" }, progress,
+      }] });
+      before?.(m);
+      await flush();
+      [...m.container.querySelectorAll<HTMLButtonElement>(".ver-connect-actions button")].find(b => b.textContent === "Connect")!.click();
+      await flush();
+      return { ...m, note: (await m.highlights.notes())[0]!, place: await m.places.load(sha("book-bytes")) };
+    };
+
+    it("makes it the reading place, with its date", async () => {
+      const { note, place, notices } = await connect();
+      expect(place).toMatchObject({ own: progress, other: null });
+      expect(place.own!.at).not.toBeNull();
+      expect(note).toMatchObject({ sha256: sha("book-bytes"), shelf: "have-read" });
+      expect(note.progress).toBeUndefined();
+      expect(notices).toEqual(["Connected The Lighthouse That Wasn't: 1 highlight placed. Reading progress: 40 %."]);
+    });
+
+    it("takes newer progress that a sync brings before it is saved", async () => {
+      const newer = { pos: 0.7, time: "2024-02-01T00:00:00Z" };
+      const { note, place, notices } = await connect(m => {
+        const attach = m.highlights.attach.bind(m.highlights);
+        vi.spyOn(m.highlights, "attach").mockImplementation((...args) => {
+          m.highlights.all[0]!.progress = newer;
+          return attach(...args);
+        });
+      });
+      expect(place.own).toMatchObject(newer);
+      expect(note.progress).toBeUndefined();
+      expect(notices[0]).toContain("Reading progress: 70 %.");
+    });
+
+    it("leaves a place that this reader has saved", async () => {
+      const { note, place, notices } = await connect(m => m.places.saveFrom(m.places.device, { path: "", sha256: sha("book-bytes"), title: "", author: "" }, { at: "1", pos: 0.1 }, "2020-01-01T00:00:00Z"));
+      expect(place.own).toMatchObject({ pos: 0.1, time: "2020-01-01T00:00:00Z" });
+      expect(note.progress).toBeUndefined();
+      expect(notices[0]).toContain("Your reading place in it stays as it was.");
+    });
+
+    it("leaves it in the note and says so if it can't be saved", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { note, notices } = await connect(m => vi.spyOn(m.places, "saveImported").mockRejectedValue(new Error("The disk is full.")));
+      expect(note).toMatchObject({ sha256: sha("book-bytes"), progress });
+      expect(notices[0]).toMatch(/1 highlight placed\. Its reading progress couldn't be saved \(The disk is full\.\)\. It is still in the book's note/);
+    });
   });
 
   it("F2: quote with contradicting sha256 at saved bookPath never opens the replacement book", async () => {
@@ -884,7 +943,7 @@ describe("LibraryUI", () => {
 
     // Filter by detached book & click -> opens note and notifies
     [...m.container.querySelectorAll<HTMLButtonElement>(".ver-color-filters button")]
-      .find(b => b.textContent?.includes("All colours"))!.click();
+      .find(b => b.ariaLabel === "All colours" || b.getAttribute("aria-label") === "All colours")!.click();
     const bookSelect = m.container.querySelector<HTMLSelectElement>('select[aria-label="Filter by book"]')!;
     bookSelect.value = "note:Book notes/Missing.md";
     bookSelect.dispatchEvent(new Event("change"));

@@ -1236,6 +1236,7 @@ describe("runImport", () => {
     expect(services.highlights.all).toHaveLength(1);
     expect(services.highlights.all[0]!.sha256).toBeNull();
     expect((await services.places.load(BOOK_SHA)).own).toBeNull();
+    expect(services.highlights.all[0]).toMatchObject({ shelf: "have-read", progress: { pos: 0.4, time: "2024-12-28T15:33:20Z" } });
 
     // Now the user adds the book file and re-runs the import.
     const vaultBook = libraryBook({ path: "Books/lighthouse.epub", title: BOOK.title, author: BOOK.author, sha256: BOOK_SHA });
@@ -1248,11 +1249,117 @@ describe("runImport", () => {
     expect(attachedReport).toMatchObject({ found: 1, placed: 0, unplaced: 0, alreadyThere: 1, detachedCount: 0 });
     expect(attachedReport.books[0]!.attached).toBe(true);
     expect(attachedReport.books[0]!.progressSaved).toBe(true);
-    expect(attachedReport.books[0]!.shelfSet).toBe("have-read");
+    expect(attachedReport.books[0]!.shelfSet).toBeNull(); // it has been in the note since the first import
     expect(services.highlights.all).toHaveLength(1);
-    expect(services.highlights.all[0]!.sha256).toBe(BOOK_SHA);
+    expect(services.highlights.all[0]).toMatchObject({ sha256: BOOK_SHA, shelf: "have-read" });
+    expect(services.highlights.all[0]!.progress).toBeUndefined();
+    expect((await services.places.load(BOOK_SHA)).own).toMatchObject({ pos: 0.4, time: "2024-12-28T15:33:20Z" });
     expect(services.highlights.all[0]!.highlights).toHaveLength(1);
     expect(services.highlights.all[0]!.highlights[0]!.at).not.toBeNull();
+  });
+
+  describe("of a book without a file, with progress and a shelf", () => {
+    const vaultBook = libraryBook({ path: "Books/later.epub", title: BOOK.title, author: BOOK.author, sha256: BOOK_SHA });
+    const backup = async (data: object = {}, citations: object[] = [{ note_body: "The boat put in at dusk." }]) => (await parseBackup({ docs: [{ data: {
+      doc_id: "later", doc_title: BOOK.title, doc_author: BOOK.author, doc_position: 0.4, doc_last_read_time: Date.UTC(2024, 0, 1), doc_to_read_time: 1735403600000, doc_favorite_time: 1735403600000, ...data,
+    }, citations }] })).books[0]!;
+    const run = async (services: ReturnType<typeof fakeServices>, book: BackupBook, target: LibraryBook | null = null) =>
+      runImport([{ book, target }], { services, readBook: async () => BOOK_BYTES });
+
+    it("keeps them once, and lets only newer progress replace older", async () => {
+      const services = fakeServices();
+      const first = await run(services, await backup());
+      expect(first.books[0]!.notes).toEqual(["Reading progress, shelf and favorite are kept in the note until it is connected to the book's file."]);
+      const [note] = services.highlights.all;
+      expect(note).toMatchObject({ shelf: "to-read", favorite: true, progress: { pos: 0.4, time: "2024-01-01T00:00:00Z" } });
+      const before = structuredClone(services.highlights.all);
+      await run(services, await backup());
+      await run(services, await backup({ doc_position: 0.1, doc_last_read_time: Date.UTC(2023, 0, 1) }));
+      expect(services.highlights.all).toEqual(before);
+
+      note!.shelf = "have-read"; // the owner's
+      await run(services, await backup({ doc_position: 0.7, doc_last_read_time: Date.UTC(2025, 0, 1) }));
+      expect(services.highlights.all).toMatchObject([{ shelf: "have-read", progress: { pos: 0.7, time: "2025-01-01T00:00:00Z" } }]);
+      // The note can know more than the backup that is imported once the file is there.
+      await run(services, await backup(), vaultBook);
+      expect((await services.places.load(BOOK_SHA)).own).toMatchObject({ pos: 0.7, time: "2025-01-01T00:00:00Z" });
+      expect(services.highlights.all).toMatchObject([{ sha256: BOOK_SHA, shelf: "have-read" }]);
+      expect(services.highlights.all[0]!.progress).toBeUndefined();
+    });
+
+    it("keeps the progress in the note while it can't be saved, and saves it with the next import", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const services = fakeServices();
+      await run(services, await backup());
+      vi.spyOn(services.places, "saveImported").mockRejectedValueOnce(new Error("The disk is full."));
+      const failed = await run(services, await backup(), vaultBook);
+      expect(failed.books[0]).toMatchObject({ attached: true, progressSaved: false, notes: ["Reading progress wasn't saved (The disk is full.). It is kept in the book's note, and importing again saves it."] });
+      expect(services.highlights.all[0]!.progress).toEqual({ pos: 0.4, time: "2024-01-01T00:00:00Z" });
+      expect((await run(services, await backup(), vaultBook)).books[0]!.progressSaved).toBe(true);
+      expect(services.highlights.all[0]!.progress).toBeUndefined();
+    });
+
+    it("keeps the backup's newer progress in the note if it can't be saved", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const services = fakeServices();
+      const newer = { doc_position: 0.7, doc_last_read_time: Date.UTC(2024, 1, 1) }, progress = { pos: 0.7, time: "2024-02-01T00:00:00Z" };
+      await run(services, await backup());
+      vi.spyOn(services.places, "saveImported").mockRejectedValue(new Error("The disk is full."));
+      const setProgress = vi.spyOn(services.highlights, "setProgress").mockRejectedValueOnce(new Error("The disk is full."));
+      // First not even the note can be written.
+      expect((await run(services, await backup(newer), vaultBook)).books[0]!.notes).toEqual(["Reading progress wasn't saved (The disk is full.)."]);
+      expect((await run(services, await backup(newer), vaultBook)).books[0]!.notes[0]).toContain("It is kept in the book's note");
+      expect(setProgress).toHaveBeenCalledTimes(2);
+      expect(services.highlights.all[0]!.progress).toEqual(progress);
+      vi.mocked(services.places.saveImported).mockRestore();
+      await run(services, await backup(), vaultBook);
+      expect((await services.places.load(BOOK_SHA)).own).toMatchObject(progress);
+      expect(services.highlights.all[0]!.progress).toBeUndefined();
+    });
+
+    it("leaves newer progress that a sync brings in the middle in the note, until the next import", async () => {
+      const services = fakeServices();
+      await run(services, await backup());
+      const progress = { pos: 0.7, time: "2024-02-01T00:00:00Z" };
+      const save = services.places.saveImported.bind(services.places);
+      const spy = vi.spyOn(services.places, "saveImported").mockImplementationOnce((...args) => {
+        services.highlights.all[0]!.progress = progress;
+        return save(...args);
+      });
+      expect((await run(services, await backup(), vaultBook)).books[0]).toMatchObject({ progressSaved: true, notes: [] });
+      expect(spy).toHaveBeenCalledOnce();
+      expect(services.highlights.all[0]!.progress).toEqual(progress);
+      // Decided: a place that exists is never overwritten, and the waiting line goes.
+      await run(services, await backup(), vaultBook);
+      expect((await services.places.load(BOOK_SHA)).own).toMatchObject({ pos: 0.4 });
+      expect(services.highlights.all[0]!.progress).toBeUndefined();
+    });
+
+    it("leaves a place of this reader, and a status and favorite of the owner's own", async () => {
+      const services = fakeServices();
+      await run(services, await backup());
+      services.places.saveFrom("iPhone a1b2", vaultBook as never, { at: "1", pos: 0.9 }, "2020-01-01T00:00:00Z");
+      Object.assign(services.highlights.all[0]!, { shelf: null, favorite: false, own: ["status", "favorite"] });
+      for (const target of [null, vaultBook, vaultBook]) await run(services, await backup(), target);
+      expect(services.highlights.all).toMatchObject([{ shelf: null, favorite: false }]);
+      expect(await services.places.load(BOOK_SHA)).toMatchObject({ own: null, other: { pos: 0.9 } });
+      expect(services.highlights.all[0]!.progress).toBeUndefined();
+    });
+
+    it("says so if they can't be kept, or if there are no highlights and so no note", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const services = fakeServices();
+      vi.spyOn(services.highlights, "keepDetached").mockRejectedValueOnce(new Error("The disk is full."));
+      const failed = await run(services, await backup());
+      expect(failed).toMatchObject({ unplaced: 1, failed: 0, detachedCount: 1, metaFailedCount: 1 });
+      expect(failed.books[0]!.notes[0]).toMatch(/couldn't be kept \(The disk is full\.\)/);
+
+      const without = fakeServices();
+      const report = await run(without, await backup({}, []));
+      expect(report).toMatchObject({ metaLostCount: 1, detachedCount: 0 });
+      expect(report.books[0]!.notes[0]).toMatch(/not saved: .* no highlights, so it gets no note/);
+      expect(without.highlights.all).toEqual([]);
+    });
   });
 
   it("stops cleanly between books when cancelled", async () => {
@@ -1357,12 +1464,12 @@ describe("runImport", () => {
     expect(failedReport.books[0]!.shelfSet).toBeNull();
     expect(services.highlights.all[0]!.shelf).toBe("to-read");
 
-    // (b) An attached note has shelf: null while another note for the same hash has shelf: "to-read".
+    // (b) The note without a file has the backup's shelf, while another note for the same hash has shelf: "to-read".
     const detachedBackup = await parseBackup({
       docs: [{ data: { doc_id: "det-shelf", doc_title: BOOK.title, doc_author: BOOK.author, doc_have_read_time: 1735403600000 }, citations: [{ note_body: "The boat put in at dusk." }] }],
     });
     await runImport([{ book: detachedBackup.books[0]!, target: null }], { services, readBook: async () => BOOK_BYTES });
-    expect(services.highlights.all.some(n => n.sha256 === null && n.shelf === null)).toBe(true);
+    expect(services.highlights.all.some(n => n.sha256 === null && n.shelf === "have-read")).toBe(true);
 
     const attachedReport = await runImport([{ book: detachedBackup.books[0]!, target: vaultBook }], { services, readBook: async () => BOOK_BYTES });
     expect(attachedReport.books[0]!.attached).toBe(true);
@@ -1464,11 +1571,12 @@ describe("runImport", () => {
     ]);
   });
 
-  it("F9: does not report progress saved when PlaceStore does not persist it", async () => {
+  it("F9: does not report progress saved when PlaceStore cannot save it", async () => {
     const services = fakeServices({
       places: {
         load: async () => ({ own: null, other: null }),
         save: async () => {},
+        saveImported: async () => { throw new Error("The disk is full."); },
         all: async () => new Map(),
         onChange: () => () => {},
       } as never,
@@ -1536,45 +1644,30 @@ describe("runImport", () => {
     expect(loaded.highlights.map(h => h.comment).sort()).toEqual(["comment10", "comment20"]);
   });
 
-  it("F3/F16: re-reads notes() when a concurrent shelf edit fires during the subscribed final shelf lookup", async () => {
+  it("leaves a shelf that the owner chooses just before the import's is written", async () => {
     const services = fakeServices();
     const vaultBook = libraryBook({ path: "Books/shelf-race.epub", title: BOOK.title, author: BOOK.author, sha256: BOOK_SHA });
-    const ref = { path: vaultBook.path, sha256: BOOK_SHA, title: BOOK.title, author: BOOK.author };
-    const origNotes = services.highlights.notes.bind(services.highlights);
-    let notesCalls = 0;
-    vi.spyOn(services.highlights, "notes").mockImplementation(async () => {
-      notesCalls++;
-      const snapshot = await origNotes();
-      if (notesCalls === 2) {
-        // Inject during the second notes() call (the final shelf lookup, after onChange/onAnyChange subscriptions are installed).
-        await services.highlights.setShelf(ref, { shelf: "to-read" });
-      }
-      return snapshot;
+    const fill = services.highlights.fillShelf.bind(services.highlights);
+    vi.spyOn(services.highlights, "fillShelf").mockImplementation(async (book, kept) => {
+      await services.highlights.setShelf(book, { shelf: "to-read" });
+      return fill(book, kept);
     });
-
     const parsed = await parseBackup({
       docs: [{ data: { doc_title: BOOK.title, doc_author: BOOK.author, doc_have_read_time: 1735403600000 }, citations: [] }],
     });
     const report = await runImport([{ book: parsed.books[0]!, target: vaultBook }], { services, readBook: async () => BOOK_BYTES });
-    expect(notesCalls).toBeGreaterThanOrEqual(3);
     expect(report.books[0]!.shelfSet).toBeNull();
     expect(services.highlights.all[0]!.shelf).toBe("to-read");
   });
 
-  it("F4: re-reads places.load() when a concurrent reader save fires before the post-pointAt load resolves", async () => {
+  it("F4: leaves the place of a reader save that was under way", async () => {
     const services = fakeServices();
     const vaultBook = libraryBook({ path: "Books/place-race.epub", title: BOOK.title, author: BOOK.author, sha256: BOOK_SHA });
     const ref = { path: vaultBook.path, sha256: BOOK_SHA, title: BOOK.title, author: BOOK.author };
-    const origLoad = services.places.load.bind(services.places);
-    let calls = 0;
-    vi.spyOn(services.places, "load").mockImplementation(async sha => {
-      calls++;
-      const snapshot = await origLoad(sha);
-      if (calls === 2) {
-        // Post-pointAt load: save 0.83 after capturing empty snapshot but before returning.
-        services.places.saveFrom("Computer k3f9", ref, { at: "42", pos: 0.83 });
-      }
-      return snapshot;
+    const save = services.places.saveImported.bind(services.places);
+    vi.spyOn(services.places, "saveImported").mockImplementation((...args) => {
+      services.places.saveFrom("Computer k3f9", ref, { at: "42", pos: 0.83 }); // it was before us in the queue
+      return save(...args);
     });
 
     const parsed = await parseBackup({
@@ -1582,7 +1675,7 @@ describe("runImport", () => {
     });
     const report = await runImport([{ book: parsed.books[0]!, target: vaultBook }], { services, readBook: async () => BOOK_BYTES });
     expect(report.books[0]!.progressSaved).toBe(false);
-    expect((await origLoad(BOOK_SHA)).own!.pos).toBe(0.83);
+    expect((await services.places.load(BOOK_SHA)).own!.pos).toBe(0.83);
   });
 
   it("F14: avoids duplicate detached notes and reconciles duplicates when attaching a detached note", async () => {

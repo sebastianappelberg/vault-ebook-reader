@@ -1,15 +1,20 @@
 // The storage with a made-up vault. test/obsidian/notes.e2e.ts has the real one.
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BookRef, Highlight } from "../src/contract";
+import { parseBackup } from "../src/import/backup";
+import { runImport } from "../src/import/run";
+import { sha256Hex } from "../src/shared";
+import { fakeServices, libraryBook } from "./fakes";
 
 vi.mock("obsidian", () => {
   class TFile { path = ""; name = ""; extension = ""; stat = { mtime: 0, size: 0 }; }
   class TFolder { path = ""; name = ""; children: unknown[] = []; }
   class MarkdownView {}
-  return { TFile, TFolder, MarkdownView };
+  return { TFile, TFolder, MarkdownView, Platform: {} };
 });
 const { TFile, TFolder, MarkdownView } = await import("obsidian") as any;
 const { createStore } = await import("../src/notes/store");
+const { createPlaceStore } = await import("../src/notes/places");
 const { insertHighlight, newDetachedNote, newNote } = await import("../src/notes/format");
 
 const SHA = "ab".repeat(32);
@@ -1169,6 +1174,200 @@ describe("update, addMany, setShelf, notes, onAnyChange, addDetached and attach"
       { id: "d2", at: { start: "s2", end: "e2" }, pos: 0.7, comment: "Keep 2" },
     ]);
     await expect(store.attach(note!, OTHER, [])).rejects.toThrow("another book already");
+  });
+
+  it("keeps progress and shelf in a note without a file, until the book has them", async () => {
+    const source = { from: "readera", id: "re-10" }, h = { ...make("k1", null), at: null, source: { from: "readera", id: "c1" } };
+    const progress = { pos: 0.4321, time: "2024-05-03T10:20:30Z" };
+    await expect(store.keepDetached(source, { progress })).rejects.toThrow("no note of this book");
+    await store.addDetached({ title: "Orphan", author: "", language: "" }, source, [h]);
+    const [path] = [...v.disk.keys()], plain = v.disk.get(path!)!;
+    const kept = { shelf: "have-read", favorite: true, progress } as const;
+    await store.keepDetached(source, kept);
+    const text = v.disk.get(path!)!;
+    expect(text).toBe(plain.replace(/\n---\n/, `\nstatus: have-read\nfavorite: true\nreadera-progress: "43.21 %, 2024-05-03T10:20:30Z"\n---\n`));
+    await store.keepDetached(source, kept);
+    expect(v.disk.get(path!)).toBe(text);
+    const [note] = await store.notes();
+    expect(note).toMatchObject({ shelf: "have-read", favorite: true, progress });
+
+    // The book has a note and a shelf already, which the owner chose.
+    await store.setShelf(BOOK, { shelf: "to-read" });
+    await store.attach(note!, BOOK, []);
+    expect((await store.notes()).map(({ sha256, shelf }) => [sha256, shelf])).toEqual([[SHA, "to-read"], [SHA, null]]);
+    await expect(store.keepDetached(source, kept)).rejects.toThrow("no note of this book");
+
+    // Newer progress that a sync brings meanwhile isn't taken out.
+    const connected = v.disk.get(path!)!;
+    const attached = (await store.notes()).find(note => note.path === path)!;
+    v.put(path!, connected.replace("43.21 %, 2024", "50 %, 2025"));
+    expect(await store.setProgress(attached, null)).toBe(false);
+    expect(v.disk.get(path!)).toContain(`readera-progress: "50 %, 2025-05-03T10:20:30Z"`);
+    // Nor is that of another imported book, or of another file, that a sync has put there.
+    for (const other of [connected.replace("re-10", "re-11"), connected.replaceAll(SHA, OTHER.sha256)]) {
+      expect(other).not.toBe(connected);
+      v.put(path!, other);
+      expect(await store.setProgress(attached, null)).toBe(false);
+      expect(v.disk.get(path!)).toBe(other);
+    }
+    v.put(path!, connected);
+    expect(await store.setProgress(attached, null)).toBe(true);
+    expect(v.disk.get(path!)).toBe(connected.replace(/readera-progress.*\n/, ""));
+    expect(await store.setProgress(attached, null)).toBe(false);
+  });
+
+  describe("connecting a note to a book that has one", () => {
+    const source = { from: "readera", id: "re-12" };
+    const connect = async (lines: string) => {
+      await store.addDetached({ title: "Orphan", author: "", language: "" }, source, []);
+      await store.keepDetached(source, { shelf: "have-read", favorite: true });
+      v.put("Mine.md", newNote(BOOK).replace(/\n---\n/, `\n${lines}\n---\n`));
+      const note = (await store.notes()).find(({ sha256 }) => !sha256)!;
+      return { note, attach: () => store.attach(note, BOOK, []), now: async () => (await store.notes()).find(({ path }) => path === note.path)! };
+    };
+
+    it("takes nothing over that the owner has set there", async () => {
+      const { attach, now } = await connect("status: reading\nfavorite: false");
+      const mine = v.disk.get("Mine.md");
+      await attach();
+      expect(await now()).toMatchObject({ sha256: SHA, shelf: null, favorite: false });
+      expect(v.disk.get("Mine.md")).toBe(mine);
+    });
+
+    it("takes over what isn't set there", async () => {
+      const { attach, now } = await connect("custom: 1");
+      await attach();
+      expect(await now()).toMatchObject({ sha256: SHA, shelf: "have-read", favorite: true });
+    });
+
+    it("knows what was just typed in an open editor there", async () => {
+      const { attach, now } = await connect("custom: 1");
+      open("Mine.md").text = v.disk.get("Mine.md")!.replace("custom: 1", "status: to-read");
+      await attach();
+      expect(await now()).toMatchObject({ shelf: null, favorite: true });
+    });
+
+    it("waits until every note that may be the book's can be read", async () => {
+      const { note, attach, now } = await connect("status: to-read");
+      const before = v.disk.get(note.path);
+      v.fail.read = "Mine.md";
+      await expect(attach()).rejects.toThrow("Mine.md can't be read");
+      v.fail.read = "";
+      expect(v.disk.get(note.path)).toBe(before);
+      await attach();
+      expect(await now()).toMatchObject({ sha256: SHA, shelf: null });
+    });
+  });
+
+  /** Runs `meddle` once, just before the next write of a note that is there. */
+  const beforeWrite = (meddle: () => void) => {
+    const process = v.app.vault.process;
+    v.app.vault.process = (file: any, edit: any) => {
+      v.app.vault.process = process;
+      meddle();
+      return process(file, edit);
+    };
+  };
+
+  describe("each write of an import, when something of the owner's comes in just before it", () => {
+    const source = { from: "readera", id: "re-13" }, progress = { pos: 0.4, time: "2024-01-01T00:00:00Z" };
+    const imported = (id: string) => ({ ...make(id, null), at: null, source: { from: "readera", id } });
+    const info = { title: "Orphan", author: "", language: "" }, all = { shelf: "have-read", favorite: true } as const;
+    const detached = () => insertHighlight(newDetachedNote(info, source), null, imported("h0"));
+    const attached = () => insertHighlight(newNote(BOOK), SHA, imported("h0")).replace("\n---\n", `\nreadera-id: "re-13"\n---\n`);
+    const waiting = (text: string) => text.replace("\n---\n", `\nreadera-progress: "40 %, ${progress.time}"\n---\n`);
+    const brought = (text: string) => text.replace("\n---\n", "\nstatus: have-read\nfavorite: true\n---\n");
+    const noteAt = async (path: string) => (await store.notes()).find(note => note.path === path)!;
+    /** What is written to, what else the book has, and the write. */
+    const writes: Record<string, [() => string, () => string, () => Promise<unknown>]> = {
+      addMany: [attached, attached, () => store.addMany(BOOK, [imported("h1")])],
+      fillShelf: [attached, attached, () => store.fillShelf(BOOK, all)],
+      setProgress: [() => waiting(attached()), attached, async () => store.setProgress(await noteAt("a.md"), null)],
+      addDetached: [detached, detached, () => store.addDetached(info, source, [imported("h1")])],
+      keepDetached: [detached, detached, () => store.keepDetached(source, { ...all, progress })],
+      attach: [() => brought(detached()), attached, async () => store.attach(await noteAt("a.md"), BOOK, [])],
+    };
+    const own = ["status: reading", "favorite: false", "My own words."];
+    const meddled = (text: string) => text.replace(/(status|favorite): .*\n/g, "").replace("\n---\n", `\n${own[0]}\n${own[1]}\n---\n`) + `\n${own[2]}\n`;
+
+    describe.each(Object.keys(writes))("%s", name => {
+      it.each([["a sync", "a.md"], ["a sync", "b.md"], ["an open editor", "a.md"], ["an open editor", "b.md"]])("from %s, in %s", async (from, path) => {
+        const [target, other, write] = writes[name]!;
+        v.put("a.md", target());
+        v.put("b.md", other());
+        await store.notes();
+        const editor = from === "an open editor" ? open(path) : null;
+        let hasMeddled = false;
+        beforeWrite(() => {
+          hasMeddled = true;
+          if (editor) editor.text = meddled(editor.text);
+          else v.put(path, meddled(v.disk.get(path)!));
+        });
+        await write();
+        expect(hasMeddled).toBe(true);
+        const now = editor ? editor.text : v.disk.get(path)!;
+        for (const line of own) expect(now.split("\n").filter((found: string) => found === line)).toHaveLength(1);
+        expect(now).toContain("h0");
+        // Nor does the import's shelf count beside the owner's, in the other note.
+        for (const text of [v.disk.get("a.md")!, v.disk.get("b.md")!]) expect(text).not.toMatch(/have-read|favorite: true/);
+      });
+    });
+  });
+
+  describe("a whole matched import", () => {
+    const time = "2024-01-01T00:00:00Z";
+    const setUp = async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const bytes = new TextEncoder().encode("made-up book").buffer as ArrayBuffer;
+      const ref = { ...BOOK, sha256: await sha256Hex(bytes.slice(0)) };
+      const book = (await parseBackup({ docs: [{ data: {
+        doc_id: "b", doc_title: "A Book", doc_position: 0.4, doc_last_read_time: Date.parse(time), doc_have_read_time: 1735403600000, doc_favorite_time: 1735403600000,
+      }, citations: [{ note_id: 1, note_body: "Words." }] }] })).books[0]!;
+      const places = createPlaceStore(v.app, () => {});
+      const services = { ...fakeServices(), highlights: store, places } as never;
+      const target = libraryBook({ path: ref.path, title: "A Book", sha256: ref.sha256 });
+      const run = async (isThere = true) => runImport([{ book, target: isThere ? target : null }], { services, readBook: async () => bytes.slice(0) });
+      return { ref, places, run };
+    };
+
+    it.each([
+      [true, "status: reading\nfavorite: false"], [false, "status: reading\nfavorite: false"],
+      [true, `status: ""\nfavorite: ''`], [false, `status: ""\nfavorite: ''`],
+    ])("leaves what was just typed in an open editor, with a note to connect: %s, %j", async (hasDetached, typed) => {
+      const { ref, run } = await setUp();
+      if (hasDetached) await run(false);
+      v.put("Mine.md", newNote(ref));
+      const editor = open("Mine.md");
+      editor.text = editor.text.replace("\n---\n", `\n${typed}\n---\n`);
+      const { books: [report] } = await run();
+      expect(report).toMatchObject({ attached: hasDetached, shelfSet: null, favoriteSet: false, progressSaved: true });
+      expect(report!.error).toBeUndefined();
+      expect(editor.text).toContain(`\n${typed}\n`);
+      for (const text of v.disk.values()) expect(text).not.toMatch(/have-read|favorite: true/);
+    });
+
+    it("keeps the progress after a failed save, and the next one saves it", async () => {
+      const { ref, places, run } = await setUp();
+      await run(false);
+      const create = v.app.vault.create;
+      v.app.vault.create = async (path: string, text: string) => {
+        if (path.includes("Reading places")) throw new Error("The disk is full.");
+        return create(path, text);
+      };
+      expect((await run()).books[0]).toMatchObject({ attached: true, progressSaved: false, notes: [expect.stringContaining("It is kept in the book's note")] });
+      expect((await store.notes())[0]!.progress).toEqual({ pos: 0.4, time });
+      v.app.vault.create = create;
+      expect((await run()).books[0]!.progressSaved).toBe(true);
+      expect((await places.load(ref.sha256)).own).toMatchObject({ pos: 0.4, time });
+      expect((await store.notes())[0]!.progress).toBeUndefined();
+    });
+
+    it("doesn't count progress and shelf as kept when they weren't", async () => {
+      const { run } = await setUp();
+      beforeWrite(() => { throw new Error("The disk is full."); });
+      expect(await run(false)).toMatchObject({ detachedCount: 1, metaFailedCount: 1, books: [{ notes: [expect.stringContaining("couldn't be kept")] }] });
+      expect(await run(false)).toMatchObject({ detachedCount: 1, metaFailedCount: 0 });
+    });
   });
 
   it("ignores Reading places files", async () => {

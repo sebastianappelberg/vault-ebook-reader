@@ -10,6 +10,12 @@ interface FileExplorerView {
   revealInFolder?: (file: TFile) => void;
 }
 
+/** A menu is as wide as its longest line where there is room. */
+const shorten = (title: string) => {
+  const characters = [...title];
+  return characters.length > 60 ? characters.slice(0, 59).join("").trimEnd() + "…" : title;
+};
+
 export class LibraryView extends ItemView {
   override navigation = true;
   private ui: LibraryUI | null = null;
@@ -38,7 +44,7 @@ export class LibraryView extends ItemView {
           : null;
       },
       notify: message => { new Notice(message, 8000); },
-      showMenu: (anchor, items) => this.showMenu(anchor, items),
+      showMenu: (anchor, items, title) => this.showMenu(anchor, items, title),
     };
     this.ui = new LibraryUI(this.contentEl, host);
   }
@@ -88,9 +94,15 @@ export class LibraryView extends ItemView {
     return this.app.vault.readBinary(file);
   }
 
-  private showMenu(anchor: { x: number; y: number } | HTMLElement, items: LibraryMenuItem[]) {
+  private showMenu(anchor: { x: number; y: number } | HTMLElement, items: LibraryMenuItem[], title?: string) {
     const menu = new Menu();
-    for (const entry of items) {
+    const label = (text: string) => menu.addItem(item => item.setTitle(text).setIsLabel(true));
+    if (title) label(shorten(title));
+    for (const [i, entry] of items.entries()) {
+      if (entry.heading) {
+        if (i) menu.addSeparator();
+        label(entry.heading);
+      }
       menu.addItem(item => {
         item.setTitle(entry.label);
         if (entry.icon) item.setIcon(entry.icon);
