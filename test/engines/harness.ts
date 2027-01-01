@@ -14,8 +14,14 @@ import { largePdf } from "../fixtures/generate.ts";
 import type { Found, Place, Rect, SheetSeen } from "../support/page.ts";
 import { PAGE_SCRIPT } from "../support/script.ts";
 
-export const ENGINES = ["chromium", "webkit"] as const;
-export type Engine = (typeof ENGINES)[number];
+const allEngines = ["chromium", "webkit"] as const;
+export type Engine = (typeof allEngines)[number];
+
+const selected = process.env.ENGINES;
+if (selected !== undefined && selected !== "chromium" && selected !== "webkit") {
+  throw new Error("ENGINES must be chromium or webkit, or unset to run both");
+}
+export const ENGINES: readonly Engine[] = selected === undefined ? allEngines : [selected];
 
 const root = join(import.meta.dirname, "../..");
 const RESULTS = join(root, "test-results/engines");

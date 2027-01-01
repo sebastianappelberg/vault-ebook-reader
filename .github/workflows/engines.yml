@@ -15,9 +15,13 @@ concurrency:
 
 jobs:
   test:
-    name: Chromium and WebKit
+    name: ${{ matrix.engine }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,11 +29,13 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium webkit
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
       - run: npm run test:engines
+        env:
+          ENGINES: ${{ matrix.engine }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: engines
+          name: engines-${{ matrix.engine }}
           path: test-results/engines
           if-no-files-found: ignore

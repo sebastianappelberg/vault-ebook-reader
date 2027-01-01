@@ -3650,7 +3650,7 @@ describe.each(ENGINES)("%s", engine => {
   });
 });
 
-it("a pinch zooms the PDF without zooming the viewport (Chromium, emulated)", async () => {
+if (ENGINES.includes("chromium")) it("a pinch zooms the PDF without zooming the viewport (Chromium, emulated)", async () => {
   book = await openBook("chromium", PDF.file, { ...PHONE, hasTouch: true, isMobile: true });
   await book.page.evaluate(() => {
     document.head.insertAdjacentHTML("beforeend", '<meta name="viewport" content="width=device-width, initial-scale=1">');

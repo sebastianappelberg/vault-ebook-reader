@@ -16,13 +16,19 @@ concurrency:
 
 jobs:
   test:
-    name: Obsidian on ${{ matrix.os }}
+    name: Obsidian on ${{ matrix.os }} (${{ matrix.suite }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        suite: [reading, others]
+        include:
+          - suite: reading
+            args: test/obsidian/reading.e2e.ts
+          - suite: others
+            args: --exclude test/obsidian/reading.e2e.ts
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,11 +41,11 @@ jobs:
           path: .obsidian-cache
           key: obsidian-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/obsidian/version.ts') }}
       # Linux runners have no screen.
-      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}npm run test:obsidian
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}npm run test:obsidian -- ${{ matrix.args }}
       # Screenshots and Obsidian's own output. The vaults hold only the test books.
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: obsidian-${{ runner.os }}
+          name: obsidian-${{ runner.os }}-${{ matrix.suite }}
           path: test-results/obsidian
           if-no-files-found: ignore
