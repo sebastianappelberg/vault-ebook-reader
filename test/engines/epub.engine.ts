@@ -389,6 +389,79 @@ describe.each(ENGINES)("%s", engine => {
       clean(book);
     });
 
+    it.each(["stationary finger", "scroll", "selection"])("respects a %s while restoring a delayed illustration", async action => {
+      const book = await openMade(engine, {
+        chapters: [long("Intro", 1), '<img src="../p.png" alt=""/>'],
+        files: { "p.png": png(400, 1200, [180, 60, 60]) },
+      });
+      const before = await book.page.evaluate(async () => {
+        const view = window.harness.view!;
+        const { library } = view as unknown as { library: { pointAt(n: number): Promise<string>; newUrl(path: string): Promise<string> } };
+        const newUrl = library.newUrl.bind(library);
+        let release!: () => void;
+        const wait = new Promise<void>(resolve => { release = resolve; });
+        library.newUrl = async path => { await wait; return newUrl(path); };
+        await view.goTo(await library.pointAt(1));
+        const doc = document.querySelector("iframe")!.contentDocument!;
+        doc.dispatchEvent(Object.assign(new Event("touchstart"), { touches: [{}] }));
+        release();
+        return doc.images[0]!.getBoundingClientRect().top;
+      });
+      expect(before).toBeGreaterThan(50);
+      await restoredPictures(book, 1);
+      const top = () => inFrame(book, doc => doc.images[0]!.getBoundingClientRect().top);
+      expect(await top()).toBeCloseTo(before, 0);
+      if (action === "selection") {
+        // Clear it before release so only the earlier selectionchange can cancel the retry.
+        await inFrame(book, async doc => {
+          const selection = doc.getSelection()!;
+          const changed = new Promise<void>(resolve => doc.addEventListener("selectionchange", () => resolve(), { once: true }));
+          selection.selectAllChildren([...doc.querySelectorAll("p")].at(-1)!);
+          await changed;
+          selection.removeAllRanges();
+        });
+      }
+      if (action === "scroll") await inFrame(book, doc => { doc.scrollingElement!.scrollTop += 400; });
+      await inFrame(book, doc => doc.dispatchEvent(Object.assign(new Event("touchend"), { touches: [] })));
+      if (action !== "stationary finger") {
+        await book.page.waitForTimeout(400); // past settlement
+        const expected = action === "scroll" ? before - 400 : before;
+        expect(Math.abs(await top() - expected)).toBeLessThan(2);
+      } else {
+        await expect.poll(async () => Math.abs(await top())).toBeLessThan(2);
+      }
+      clean(book);
+    });
+
+    it("keeps a loading SVG image URL alive when its chapter is freed", async () => {
+      const book = await openMade(engine, {
+        chapters: [long("Intro", 1), '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"><image href="../p.png" width="400" height="600"/></svg>'],
+        files: { "p.png": png(400, 600, [180, 60, 60]) },
+      });
+      const result = await book.page.evaluate(async at => {
+        const view = window.harness.view!;
+        const reader = view as unknown as { library: { urls: Set<string> }; chapters: unknown[]; free(chapter: unknown): void };
+        const doc = document.querySelector("iframe")!.contentDocument!;
+        const freed = new Promise<{ url: string; retained: boolean }>(resolve => {
+          const observer = new MutationObserver(() => {
+            const image = doc.querySelector("image[href]");
+            if (!image) return;
+            observer.disconnect();
+            const url = image.getAttribute("href")!;
+            reader.free(reader.chapters[1]);
+            resolve({ url, retained: reader.library.urls.has(url) });
+          });
+          observer.observe(doc.body, { subtree: true, attributes: true, attributeFilter: ["href"] });
+        });
+        await view.goTo(at);
+        return freed;
+      }, book.info!.toc[1]!.at!);
+      expect(result.retained).toBe(true);
+      await expect.poll(() => book.page.evaluate(url =>
+        (window.harness.view as unknown as { library: { urls: Set<string> } }).library.urls.has(url), result.url)).toBe(false);
+      clean(book);
+    });
+
     it("stays when pictures arrive above it, and when size and width change and change back", async () => {
       const pictures = Array.from({ length: 6 }, (_, i) => `<p>Before picture ${i}</p><img src="../p.png" alt=""/>`).join("");
       const book = await openMade(engine, { chapters: [pictures + long("Body", 1)], files: { "p.png": png(700, 500, [9, 200, 90]) } });

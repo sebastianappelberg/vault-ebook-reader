@@ -25,6 +25,7 @@ interface Loaded {
   layer: HighlightLayer;
   markLayer: HTMLElement;
   urls: string[];
+  pendingImages: Set<Promise<void>>;
   /** The size at which the highlights were drawn. */
   drawn: string;
   /** It couldn't be read or shown, and a message is in its place. */
@@ -72,6 +73,8 @@ interface Kept {
   /** Distance from the top of the screen, and from the top of the page. */
   y: number;
   pageY: number;
+  /** Retry only while this is still the same place after a press. */
+  retryImage?: boolean;
 }
 
 const SETTLED = 150;
@@ -213,12 +216,7 @@ export class EpubView implements BookView {
     on(doc, "scroll", event => { if (event.target !== doc) this.redraw(event.target); }, { capture: true, passive: true });
     on(doc, "load", event => {
       this.changed();
-      // Near the end of the book, scrolling to an unloaded picture can hit the
-      // scroll limit. Its top needn't move when it grows, but it's reachable now.
-      const place = this.kept;
-      if (event.target === place.element && place.element?.localName === "img" && !this.scrolling
-        && !this.touching && !this.selection()
-        && this.isShown() && Math.abs(this.topOf(place) - place.y) > 1) this.scrollTo(place);
+      if (event.target === this.kept.element && this.kept.element?.localName === "img") this.restoreImage();
       this.redraw(event.target);
     }, { capture: true });
     on(this.win, "resize", () => this.changed());
@@ -475,7 +473,7 @@ export class EpubView implements BookView {
       const markLayer = this.doc.createElement("div");
       markLayer.className = "ver-marks";
       markLayer.setAttribute("aria-hidden", "true");
-      loaded = { source, root, nodes, words, pictures, elements, elementIndex, layer: createHighlightLayer(element), markLayer, urls: [], drawn: "", failed: false };
+      loaded = { source, root, nodes, words, pictures, elements, elementIndex, layer: createHighlightLayer(element), markLayer, urls: [], pendingImages: new Set(), drawn: "", failed: false };
     } catch (error) {
       if (page !== this.page || this.destroyed) return;
       logError(`chapter ${index + 1} can't be shown`, error);
@@ -492,7 +490,7 @@ export class EpubView implements BookView {
         source: { doc: this.doc, content: EMPTY, hidden: new Set(), styles: NO_STYLES },
         root: message, nodes: [], words: [], pictures: new Map(), elements: [], elementIndex: new Map(),
         layer: createHighlightLayer(element), markLayer,
-        urls: [], drawn: "", failed: true,
+        urls: [], pendingImages: new Set(), drawn: "", failed: true,
       };
     }
     const now = chapter.loaded = loaded;
@@ -530,7 +528,16 @@ export class EpubView implements BookView {
         urls.set(path, url);
       }
       const url = urls.get(path);
-      if (url) element.setAttribute(element.localName === "img" ? "src" : "href", url);
+      if (!url) continue;
+      // SVG images have no .complete flag. Track both kinds before assigning the URL.
+      const { pendingImages } = loaded;
+      const pending = new Promise<void>(resolve => {
+        element.addEventListener("load", () => resolve(), { once: true });
+        element.addEventListener("error", () => resolve(), { once: true });
+      });
+      pendingImages.add(pending);
+      void pending.then(() => pendingImages.delete(pending));
+      element.setAttribute(element.localName === "img" ? "src" : "href", url);
     }
   }
 
@@ -545,14 +552,17 @@ export class EpubView implements BookView {
     element.style.height = chapter.height + "px";
   }
 
-  private async freeImages({ root, urls }: Loaded) {
+  private async freeImages({ pendingImages, urls }: Loaded) {
     // WebKit can still be fetching an image after its chapter leaves the page.
     // Several images may share one URL. Closing the book also frees all URLs.
-    const pending = [...root.querySelectorAll<HTMLImageElement>("img[src]")].filter(img => !img.complete);
-    if (pending.length) await Promise.all(pending.map(img => new Promise<void>(resolve => {
-      img.addEventListener("load", () => resolve(), { once: true });
-      img.addEventListener("error", () => resolve(), { once: true });
-    })));
+    if (pendingImages.size) await new Promise<void>(resolve => {
+      // A detached image can be cancelled without either event.
+      const timeout = setTimeout(resolve, 10_000);
+      void Promise.all(pendingImages).then(() => {
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
     for (const url of urls) this.library!.freeUrl(url);
   }
 
@@ -718,6 +728,17 @@ export class EpubView implements BookView {
     return this.slack < 0 && this.scroller.scrollTop < 1 && !this.touching;
   }
 
+  // Near the end of the book, scrolling to an unloaded picture can hit the
+  // scroll limit. Its top needn't move when it grows, but it's reachable now.
+  private restoreImage() {
+    const place = this.kept;
+    place.retryImage = false;
+    if (this.scrolling || this.selection() || !this.isShown() || !this.isHere(place.element)) return;
+    if (Math.abs(this.topOf(place) - place.y) <= 1) return;
+    if (this.touching) place.retryImage = true;
+    else this.scrollTo(place);
+  }
+
   private settleSoon() {
     clearTimeout(this.idle);
     this.idle = setTimeout(() => this.settle(), SETTLED + 10);
@@ -738,6 +759,7 @@ export class EpubView implements BookView {
           this.scrollBy(-slack);
         }
       }
+      if (this.kept.retryImage && !this.touching) this.restoreImage();
       this.update();
     }
     if (this.scrolling) {
@@ -2055,6 +2077,7 @@ export class EpubView implements BookView {
   }
 
   private selectionChanged() {
+    if (this.kept.retryImage && this.selection()) this.kept.retryImage = false;
     clearTimeout(this.settling);
     this.settling = setTimeout(() => {
       this.selectionSeen = this.seesSelection();
