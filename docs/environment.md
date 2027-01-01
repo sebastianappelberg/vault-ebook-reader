@@ -65,12 +65,38 @@ if [ -f package.json ]; then npm test; fi
 
 ## Test before merge
 
-Runs once per delivery, in about eight minutes.
+Runs once per delivery. In three warm runs, the median time was about 12½ minutes, down from just over 15 minutes in sequence.
+
+Obsidian and the engines each get a virtual screen. One engine worker runs both Chromium and WebKit. Two workers alongside Obsidian exhausted the workbench's 2 GiB memory limit. Wait for both suites, print their logs separately and fail if either failed.
 
 ```sh
 set -e
-if [ -f vitest.obsidian.config.ts ]; then with-test-libs npm run test:obsidian; fi
-if [ -f vitest.engines.config.ts ]; then with-test-libs npm run test:engines; fi
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+
+run_suite() {
+  suite=$1
+  shift
+  if [ -f "vitest.$suite.config.ts" ]; then
+    with-test-libs npm run "test:$suite" "$@" > "$logs/$suite" 2>&1
+  fi
+}
+
+run_suite obsidian &
+obsidian=$!
+run_suite engines -- --maxWorkers=1 &
+engines=$!
+
+status=0
+wait "$obsidian" || status=$?
+wait "$engines" || status=$?
+for suite in obsidian engines; do
+  if [ -f "$logs/$suite" ]; then
+    echo "=== $suite ==="
+    cat "$logs/$suite"
+  fi
+done
+exit "$status"
 ```
 
 No start command, ports, services or variables are needed.
