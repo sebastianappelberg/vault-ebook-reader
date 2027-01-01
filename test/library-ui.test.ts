@@ -524,6 +524,8 @@ describe("LibraryUI", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const oldBytes = new TextEncoder().encode("1").buffer;
     let stamp: BookFileStamp = { size: 1, mtime: 10 };
+    let startedRead!: () => void;
+    const readStarted = new Promise<void>(resolve => { startedRead = resolve; });
     let releaseRead!: (data: ArrayBuffer) => void;
     const readGate = new Promise<ArrayBuffer>(resolve => { releaseRead = resolve; });
 
@@ -531,17 +533,21 @@ describe("LibraryUI", () => {
       books: [
         libraryBook({ path: "Books/ShelfRace.pdf", title: "Shelf Race", author: "Alice", size: 1, sha256: null }),
       ],
-      readBook: () => readGate,
+      readBook: () => {
+        startedRead();
+        return readGate;
+      },
       fileStamp: () => stamp,
     });
     const learnSpy = vi.spyOn(m.library, "learn");
     const setShelfSpy = vi.spyOn(m.highlights, "setShelf");
-    await flush();
+    const actions = () => m.container.querySelector<HTMLButtonElement>('button[aria-label="Actions for Shelf Race"]');
+    await expect.poll(actions).not.toBeNull();
 
-    m.container.querySelector<HTMLButtonElement>('button[aria-label="Actions for Shelf Race"]')!.click();
+    actions()!.click();
     [...document.querySelectorAll<HTMLButtonElement>(".ver-menu-sheet button")]
       .find(b => b.textContent?.includes("To Read"))!.click();
-    await flush(3);
+    await readStarted;
 
     // Replace file before readBook resolves
     stamp = { size: 2, mtime: 20 };
@@ -549,11 +555,11 @@ describe("LibraryUI", () => {
       libraryBook({ path: "Books/ShelfRace.pdf", title: "Shelf Race", author: "Alice", size: 2, sha256: null }),
     ]);
     releaseRead(oldBytes);
-    await flush();
+    // The change check runs after the asynchronous hash of the old bytes.
+    await expect.poll(() => m.notices.some(n => n.includes("changed while reading"))).toBe(true);
 
     expect(learnSpy).not.toHaveBeenCalled();
     expect(setShelfSpy).not.toHaveBeenCalled();
-    expect(m.notices.some(n => n.includes("changed while reading"))).toBe(true);
     m.ui.destroy();
   });
 
