@@ -1134,8 +1134,8 @@ describe("illustration reading place", () => {
       doc.close();
       let scrollTop = 0;
       const scrollHeight = 6250;
-      Object.defineProperty(frame, "offsetWidth", { configurable: true, get: () => 600 });
-      Object.defineProperty(frame, "offsetHeight", { configurable: true, get: () => 600 });
+      // Leave the frame hidden during setup. With jsdom's zero chapter rects, open()
+      // would otherwise start a prefetch that goTo could reuse after the injected failure.
       Object.defineProperty(win, "innerWidth", { configurable: true, get: () => 600 });
       Object.defineProperty(win, "innerHeight", { configurable: true, get: () => 600 });
       const scroller = doc.scrollingElement ?? doc.documentElement;
@@ -1154,16 +1154,14 @@ describe("illustration reading place", () => {
 
       const internal = view as unknown as {
         library: Library;
-        chapters: { element: HTMLElement; loaded: { failed: boolean } | null }[];
+        chapters: { element: HTMLElement; loading: Promise<void> | null; loaded: { failed: boolean } | null }[];
         kept: { spot: { chapter: number; offset: number }; element: Element | null; share: number; within: number };
-        free(chapter: unknown): void;
       };
       const lib = internal.library;
       const libInternal = lib as unknown as {
         archive: { text(path: string): Promise<string | null> };
         sources: Map<number, unknown>;
         files: Map<number, unknown>;
-        texts: (string | undefined)[];
         before: number[];
         total: number;
         size(i: number): number;
@@ -1183,11 +1181,9 @@ describe("illustration reading place", () => {
         elementShare: 0.5,
       });
 
-      // 2. Evict chapter 1 so it is unloaded and uncached (jsdom rects are 0x0, so open() prefetches it).
-      internal.free(internal.chapters[1]!);
-      libInternal.sources.delete(1);
-      libInternal.files.delete(1);
-      libInternal.texts[1] = undefined;
+      // 2. Start navigation with no pending load or cached copy of the illustrated chapter.
+      expect(internal.chapters[1]!.loading).toBeNull();
+      expect(libInternal.files.has(1)).toBe(false);
       expect(internal.chapters[1]!.loaded).toBeNull();
       expect(lib.knownText(1)).toBeUndefined();
       expect(libInternal.sources.has(1)).toBe(false);
@@ -1207,6 +1203,8 @@ describe("illustration reading place", () => {
       };
 
       // pos = 0.8 => chapter 1, share = 0.6 => scaled = 2.4 => img[2], elementShare = 0.4.
+      Object.defineProperty(frame, "offsetWidth", { configurable: true, get: () => 600 });
+      Object.defineProperty(frame, "offsetHeight", { configurable: true, get: () => 600 });
       await view.goTo(0.8);
       expect(failedOnce).toBe(true);
       expect(attempts).toBe(2);
