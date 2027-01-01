@@ -211,7 +211,16 @@ export class EpubView implements BookView {
     on(doc, "scroll", () => this.scrolled());
     // A wide table that scrolls by itself, or a picture that is there now.
     on(doc, "scroll", event => { if (event.target !== doc) this.redraw(event.target); }, { capture: true, passive: true });
-    on(doc, "load", event => { this.changed(); this.redraw(event.target); }, { capture: true });
+    on(doc, "load", event => {
+      this.changed();
+      // Near the end of the book, scrolling to an unloaded picture can hit the
+      // scroll limit. Its top needn't move when it grows, but it's reachable now.
+      const place = this.kept;
+      if (event.target === place.element && place.element?.localName === "img" && !this.scrolling
+        && !this.touching && !this.selection()
+        && this.isShown() && Math.abs(this.topOf(place) - place.y) > 1) this.scrollTo(place);
+      this.redraw(event.target);
+    }, { capture: true });
     on(this.win, "resize", () => this.changed());
     on(doc, "selectionchange", () => this.selectionChanged());
     on(doc, "touchstart", noteTouch);
@@ -531,9 +540,20 @@ export class EpubView implements BookView {
     chapter.height = element.getBoundingClientRect().height || chapter.height; // it has none in a hidden tab
     this.sizes!.unobserve(element);
     chapter.loaded = null;
+    void this.freeImages(loaded);
     element.replaceChildren();
     element.style.height = chapter.height + "px";
-    for (const url of loaded.urls) this.library!.freeUrl(url);
+  }
+
+  private async freeImages({ root, urls }: Loaded) {
+    // WebKit can still be fetching an image after its chapter leaves the page.
+    // Several images may share one URL. Closing the book also frees all URLs.
+    const pending = [...root.querySelectorAll<HTMLImageElement>("img[src]")].filter(img => !img.complete);
+    if (pending.length) await Promise.all(pending.map(img => new Promise<void>(resolve => {
+      img.addEventListener("load", () => resolve(), { once: true });
+      img.addEventListener("error", () => resolve(), { once: true });
+    })));
+    for (const url of urls) this.library!.freeUrl(url);
   }
 
   /** Shows chapters that could be read while highlights were placed, where a message was. */

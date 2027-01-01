@@ -93,9 +93,18 @@ export class ReaderView extends FileView {
   private keepText(message: string, text: string) {
     const content = createFragment();
     content.createDiv({ text: message });
-    // A tap on a notice dismisses it, but not one that selects the text or copies it.
-    content.createDiv({ cls: "ver-unsaved-text", text }).addEventListener("click", event => event.stopPropagation());
+    content.createDiv({ cls: "ver-unsaved-text", text });
     const copy = content.createEl("button", { cls: "mod-cta", text: "Copy" });
+    const dismiss = content.createEl("button", { text: "Dismiss" });
+    const notice = new Notice(content, 0);
+    // Even a tap in the padding would otherwise dismiss the only copy.
+    notice.containerEl.addEventListener("click", event => {
+      if (event.target !== copy && event.target !== dismiss) event.stopImmediatePropagation();
+    }, true);
+    dismiss.addEventListener("click", event => {
+      event.stopPropagation();
+      notice.hide();
+    });
     copy.addEventListener("click", event => {
       event.stopPropagation();
       navigator.clipboard.writeText(text).then(() => copy.setText("Copied"), error => {
@@ -103,7 +112,6 @@ export class ReaderView extends FileView {
         copy.setText("Couldn't be copied. Tap to try again");
       });
     });
-    new Notice(content, 0);
   }
 
   private setFullScreen(active: boolean) {

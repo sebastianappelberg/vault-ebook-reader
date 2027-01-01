@@ -37,6 +37,12 @@ const text = (seed: number, sentences: number) => paragraph(random(seed), senten
 const long = (name: string, seed: number) =>
   `<h2>${name}</h2>` + Array.from({ length: 30 }, (_, i) => `<p>${name}, paragraph ${i + 1}. ${text(seed * 100 + i, 5)}</p>`).join("\n");
 
+/** Returning from chapter one loads the chapter and its pictures afresh. */
+async function restoredPictures(book: Harness, count: number) {
+  await expect.poll(() => inFrame(book, doc => [...doc.images].map(img => img.complete && img.naturalHeight)))
+    .toEqual(Array(count).fill(1200));
+}
+
 /** Selects between two characters on screen with the mouse, from the first to the second. */
 async function selectBetween(book: Harness, from: string, to: string, backwards = false) {
   await book.page.evaluate(() => window.harness.view!.clearSelection());
@@ -1534,6 +1540,32 @@ describe.each(ENGINES)("%s", engine => {
       clean(emptyEnd);
     });
 
+    it("lets a picture finish loading when its chapter is freed", async () => {
+      const book = await openMade(engine, {
+        chapters: [long("First", 1) + long("Intro", 2), '<img src="../images/dot.png" alt="End"/>'],
+        files: { "images/dot.png": png(80, 80, [40, 120, 200]) },
+      });
+      const result = await book.page.evaluate(async () => {
+        const doc = document.querySelector("iframe")!.contentDocument!;
+        const requested = new Promise<HTMLImageElement>(resolve => {
+          const observer = new MutationObserver(() => {
+            const img = doc.images[0];
+            if (!img?.src) return;
+            observer.disconnect();
+            resolve(img);
+          });
+          observer.observe(doc, { subtree: true, attributes: true, attributeFilter: ["src"] });
+        });
+        await window.harness.view!.goTo(1);
+        const img = await requested;
+        await window.harness.view!.goTo(0);
+        await img.decode();
+        return { attached: img.isConnected, height: img.naturalHeight };
+      });
+      expect(result).toEqual({ attached: false, height: 80 });
+      clean(book);
+    });
+
     it("reports pos 1 at the end of an image-only final chapter when visible and across hidden-to-visible transitions", async () => {
       // 1. Tall image-only final chapter.
       const book = await openMade(engine, {
@@ -1640,6 +1672,7 @@ describe.each(ENGINES)("%s", engine => {
       const shortRestored = await shortImg.page.evaluate(() => window.harness.view!.place()!);
       expect(shortRestored.pos).toBe(1);
       expect(shortRestored.at).toMatch(/^epubcfi\(\/6\/4/);
+      await expect.poll(() => inFrame(shortImg, doc => doc.images[0]?.naturalHeight)).toBe(80);
       clean(shortImg);
     });
 
@@ -1721,6 +1754,7 @@ describe.each(ENGINES)("%s", engine => {
       // Reopening from the saved anchor must restore to the tall illustration with the unread paragraph still below the viewport.
       await textBook.page.evaluate(() => window.harness.view!.goTo(0));
       await textBook.page.evaluate(at => window.harness.view!.goTo(at), textMid.at);
+      await restoredPictures(textBook, 1);
       const restoredTextBook = await inFrame(textBook, doc => {
         const img = doc.querySelector("img")!;
         const p = [...doc.querySelectorAll("p")].find(el => el.textContent?.includes("Unread trailing paragraph"))!;
@@ -1740,7 +1774,8 @@ describe.each(ENGINES)("%s", engine => {
     it("restores reading place to a tall mid-chapter illustration instead of jumping back or skipping ahead", async () => {
       const book = await openMade(engine, {
         chapters: [
-          long("First", 1),
+          // Long enough to free the next chapter even with compact fallback fonts.
+          long("First", 1) + long("First", 3),
           long("Earlier", 2)
             + `<figure><img src="../images/tall.png" width="400" height="1200" alt="Tall"/></figure>`
             + `<p>Unread trailing paragraph below the tall image.</p>`,
@@ -1771,9 +1806,20 @@ describe.each(ENGINES)("%s", engine => {
       expect(hiddenPlace.pos).toBeLessThan(1);
       await book.page.evaluate(() => { document.querySelector<HTMLElement>("#book")!.style.display = ""; });
 
+      // Make the chapter available before the picture, even on a fast machine.
+      await book.page.evaluate(() => {
+        const { library } = window.harness.view as unknown as { library: { newUrl(path: string): Promise<string | null> } };
+        const original = library.newUrl.bind(library);
+        library.newUrl = async path => {
+          await new Promise(resolve => setTimeout(resolve, 200));
+          return original(path);
+        };
+      });
       // Reopening from saved.at must land on the illustration, not back at chapter start or ahead at the trailing paragraph.
       await book.page.evaluate(() => window.harness.view!.goTo(0));
+      expect(await inFrame(book, doc => doc.images.length)).toBe(0);
       await book.page.evaluate(at => window.harness.view!.goTo(at), saved.at);
+      await restoredPictures(book, 1);
       const geom = await inFrame(book, doc => {
         const ch2 = doc.querySelectorAll("section")[1]!;
         const img = ch2.querySelector("img")!;
@@ -1845,6 +1891,7 @@ describe.each(ENGINES)("%s", engine => {
 
       await book.page.evaluate(() => window.harness.view!.goTo(0));
       await book.page.evaluate(at => window.harness.view!.goTo(at), endPlace.at);
+      await restoredPictures(book, 4);
       const restored = await inFrame(book, doc => {
         const imgs = [...doc.querySelectorAll("section")[1]!.querySelectorAll("img")];
         return {

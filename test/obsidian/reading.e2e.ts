@@ -366,19 +366,33 @@ it.each([
   await app.press("Adjust");
   await look("adjust");
   const shorter = "A single blue heron stood on the harbour wall";
+  await settled();
   const { end } = await app.locate(shorter);
   const last = (await app.locate(UNIQUE)).end;
-  const handle = await app.run<Place>(`
+  const handle = await app.until<Place>("the end handle to stand still under the finger", `
     const all = [];
     const look = (doc, x, y) => {
-      for (const e of doc.querySelectorAll(".ver-handle, .ver-pdf-handle")) { const r = e.getBoundingClientRect(); all.push({ x: x + r.left + r.width / 2, y: y + r.top + r.height / 2 }); }
+      for (const e of doc.querySelectorAll(".ver-handle, .ver-pdf-handle")) { const r = e.getBoundingClientRect(); all.push({ e, x: x + r.left + r.width / 2, y: y + r.top + r.height / 2 }); }
       for (const frame of doc.querySelectorAll("iframe")) { const r = frame.getBoundingClientRect(); if (frame.contentDocument) look(frame.contentDocument, x + r.left, y + r.top); }
     };
     look(document, 0, 0);
-    return all.sort((a, b) => a.y - b.y || a.x - b.x).at(-1);`);
+    const { e, x, y } = all.sort((a, b) => a.y - b.y || a.x - b.x).at(-1);
+    const before = e.getBoundingClientRect();
+    await sleep(150);
+    const now = e.getBoundingClientRect();
+    if (before.x !== now.x || before.y !== now.y) return;
+    const hit = e.ownerDocument.elementFromPoint(now.x + now.width / 2 + 14, now.y + now.height / 2 + 14);
+    return e.contains(hit) && { x, y };`);
   // Held off its centre, as by a finger: the end moves by as much, and doesn't jump there.
   const held = { x: handle.x + 14, y: handle.y + 14 };
   await move(held, { x: held.x + end.x - last.x, y: held.y + end.y - last.y });
+  // Distinguish a missed drag from a save that disagrees with the preview.
+  const adjustingId = entry(title, "heron")!.id;
+  await expect.poll(() => app.run(`
+    return { dropped: ${LEAF}.view.reader.adjustedCapture?.quote ?? null,
+      preview: testing.highlights()[${json(adjustingId)}], target: testing.textRects(${json(shorter)}) };`),
+    { message: json({ held, end, last }) }).toMatchObject({ dropped: shorter });
+  await fits(adjustingId, shorter);
   await app.press("Done");
   await expect.poll(() => entry(title, "heron")?.quote).toBe(shorter);
   await fits(entry(title, "heron")!.id, shorter);

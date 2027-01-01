@@ -124,16 +124,33 @@ it("keeps a comment that can't be saved on screen, and in a notice once the book
   await app.noSheet();
 
   const middle = (selector: string): Promise<{ x: number; y: number }> => app.until(selector, `
-    const box = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
-    return box?.width && { x: box.x + box.width / 2, y: box.y + box.height / 2 };`);
+    const element = document.querySelector(${JSON.stringify(selector)});
+    const before = element?.getBoundingClientRect();
+    await sleep(150);
+    const box = element?.getBoundingClientRect();
+    if (!box?.width || before.x !== box.x || before.y !== box.y) return;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    return element.contains(document.elementFromPoint(x, y)) && { x, y };`);
   await app.until("the notice", `return document.querySelector(".notice .ver-unsaved-text")?.textContent === "My only copy"`);
   await app.screenshot("comment-notice");
+  await app.run(`
+    window.noticeClicks = [];
+    document.addEventListener("click", e => {
+      window.noticeClicks.push([e.target.tagName, e.target.className, e.clientX, e.clientY]);
+    }, true);`);
   await app.click(await middle(".notice .ver-unsaved-text"));
-  await app.click(await middle(".notice button"));
-  await app.until("the copy", `return await navigator.clipboard.readText() === "My only copy"`);
+  const copy = ".notice .ver-unsaved-text + button";
+  const point = await middle(copy);
+  const right = await app.run<number>(`return document.querySelector("${copy}").getBoundingClientRect().right`);
+  await app.click({ x: right + 3, y: point.y }); // a near miss
+  await app.click(await middle(copy));
+  await expect.poll(() => app.run(`return { copied: await navigator.clipboard.readText() === "My only copy", clicks: window.noticeClicks }`))
+    .toMatchObject({ copied: true });
   await new Promise(resolve => setTimeout(resolve, 11_000)); // longer than other notices stay
   expect((await app.notices()).join()).toContain("The comment couldn't be saved: read-only");
-  await app.click(await middle(".notice .ver-unsaved-text + button")); // still there to be tapped
+  await app.click(await middle(copy)); // still there to be tapped
+  await app.click(await middle(copy + " + button"));
+  await app.until("the notice to go", `return !document.querySelector(".notice .ver-unsaved-text")`);
   expect(readdirSync(join(app.vault), { recursive: true }).filter(name => String(name).endsWith(".md"))).toEqual([]);
   app.errors.length = 0;
 });
