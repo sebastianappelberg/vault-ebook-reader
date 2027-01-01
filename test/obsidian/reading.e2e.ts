@@ -1,6 +1,6 @@
 // Reading and annotating as the owner does it: whole journeys through all parts of the plugin, on a computer, a phone and
-// a tablet. Every step leaves a screenshot in test-results/ in light and in dark, and is checked in both for controls that
-// are covered, cut off, out of reach or hard to read. What the parts do in detail is tested in their own files.
+// a tablet. Check controls in light and dark for anything covered, cut off, out of reach or hard to read.
+// LOOK=1 npm run test:obsidian -- reading saves every step in both themes in test-results/obsidian/.
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -38,18 +38,20 @@ async function start(name: string, on: Device, first: Theme, ...options: Paramet
 }
 const wear = (theme: Theme) => app.run(`app.changeTheme("${theme === "light" ? "moonstone" : "obsidian"}")`);
 
-/** Takes a screenshot of this step in both themes, and ends in the one it began in. */
+/** Visit both themes and end in the one we began in, even when saving only failures. */
 async function shoot(name: string, check = async (_: string) => {}) {
   const number = String(++steps).padStart(2, "0");
   for (const now of [theme === "light" ? "dark" : "light", theme] as const) {
     await wear(now);
     await check(`${number} ${name} ${now}`);
-    await app.screenshot(`${step} ${number} ${name} ${now}`);
+    if (process.env["LOOK"] === "1") await app.screenshot(`${step} ${number} ${name} ${now}`);
+    // Let the theme paint before switching back or acting on the next control.
+    else await app.run(`await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
   }
 }
 
 /**
- * A screenshot of this step, having looked for what a person would stumble over: a button, a number or a row of a list
+ * Look for what a person would stumble over: a button, a number or a row of a list
  * that something covers, that is cut off, that lies over another one, or whose text is hardly there.
  */
 const look = (name: string) => shoot(name, async title => {
@@ -813,10 +815,15 @@ it.each([
       const part = frame ? frame.contentDocument.querySelector(".ver-chapter:last-child ver-scope") : [...document.querySelectorAll(".ver-pdf-text")].at(-1);
       const texts = [...part.querySelectorAll(frame ? "p" : ".ver-pdf-line")].map(e => e.textContent.trim()).filter(Boolean);
       return texts.at(-1);`);
-    // Back to where the last text begins to come up, and on until all of it is there.
-    await app.run(`await ${LEAF}.view.reader.view.goTo(0.5)`);
+    // Approach the final paragraph from the preceding short chapter on the phone.
+    await app.run(`await ${LEAF}.view.reader.view.goTo(${book === "epub" ? 0.94 : 0.5})`);
     await settled();
     expect(await banner()).toBe("");
+    if (book === "epub") {
+      const rects = await app.run<Rect[]>(`return testing.textRects(${json(last)})`);
+      expect(rects.length).toBeGreaterThan(0);
+      expect(Math.min(...rects.map(r => r.top))).toBeGreaterThanOrEqual((await bookRect()).bottom);
+    }
     const isLastOnScreen = () => app.run<boolean>(`
       const rects = testing.textRects(${json(last)}), bar = document.querySelector(".ver-bottom-bar").getBoundingClientRect();
       return rects.length > 0 && rects.every(r => r.bottom <= bar.top + 1)`);
