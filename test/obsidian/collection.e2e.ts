@@ -175,6 +175,7 @@ it("goes from the library to a book and back, and has everything again after a r
   await look("1 list");
 
   const before = await shown();
+  expect(before.filter(row => row.endsWith(" | Reading Now"))).toHaveLength(2);
   await app.restart();
   if (device !== "desktop") await app.emulateMobile(device); // which the screen has forgotten
   await openLibrary();
@@ -252,6 +253,7 @@ it("finds, sorts and shelves sixty books", async () => {
 
   // Reads one to its end, and takes the offer.
   await openFrom("The Comet 7");
+  await expect.poll(() => note("The Comet 7")).toMatch(/^status: reading-now$/m);
   await opened();
   await app.run(`await app.workspace.getLeavesOfType("vault-ebook-reader")[0].view.reader.view.goTo(1)`);
   await app.until("the offer", `return document.querySelector(".ver-banner.is-end")`);
@@ -534,6 +536,7 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
   expect(note("The Orchard")).toMatch(/^status: to-read$/m);
   await expect.poll(async () => (await shown()).find(text => text.includes("The Comet"))).toBe(comet);
 
+  expect(note("The Harbour")).not.toContain("status:");
   await openFrom("The Harbour");
   // ReadEra's 60 %, which comes to lie in the upper third of the screen: a few lines further down.
   await expect.poll(() => app.run(`return parseInt([...document.querySelectorAll(".ver-percent")].find(e => e.offsetParent)?.textContent)`)).toSatisfy((percent: number) => percent >= 56 && percent <= 60);
@@ -565,6 +568,7 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
   await expect.poll(async () => (await shown()).find(text => text.includes("The Ferry"))).toMatch(/EPUB · 50 % · 2 quotes \| To Read \| Favorite$/);
   await look("6 connected");
   await openFrom("The Ferry");
+  await expect.poll(() => note("The Ferry")).toMatch(/^status: reading-now\nfavorite: true$/m);
   await expect.poll(() => app.run(`return parseInt([...document.querySelectorAll(".ver-percent")].find(e => e.offsetParent)?.textContent)`)).toSatisfy((percent: number) => percent >= 45 && percent <= 51);
   await app.locate(only("The Ferry"));
   await isOn(only("The Ferry"));
@@ -585,12 +589,12 @@ it("moves over from ReadEra: what the owner chose, once, on its text, and with a
   await app.locate(only("The Meadow"));
   await app.press("Library");
   const meadow = async () => (await shown()).find(text => text.includes("The Meadow"));
-  await expect.poll(meadow).toMatch(/EPUB · [1-4]\d %$/);
+  await expect.poll(meadow).toMatch(/EPUB · [1-4]\d % \| Reading Now$/);
   const place = await meadow();
   await app.run(`document.querySelector(".ver-connect-card").scrollIntoView()`);
   await app.press("Connect");
   await expect.poll(async () => (await app.notices()).join()).toContain("Connected The Meadow: 1 highlight placed. Your reading place in it stays as it was.");
-  await expect.poll(meadow).toBe(place + " · 1 quote");
+  await expect.poll(meadow).toBe(place!.replace(" | Reading Now", " · 1 quote | Reading Now"));
   expect(note("The Meadow")).not.toContain("readera-progress");
 
   // Importing once more changes nothing of all this.

@@ -150,6 +150,8 @@ export interface HighlightStore {
   update(book: BookRef, shown: Highlight, change: HighlightChange): Promise<void>;
   /** In one write. Skips any whose `source` is in the book's notes already, and returns the ids added. */
   addMany(book: BookRef, highlights: readonly Highlight[]): Promise<string[]>;
+  /** Queue on open before later manual choices. Wait for the initial eligibility check, then recheck all notes at write time. */
+  markReadingNow(book: BookRef, eligible?: Promise<boolean>): Promise<void>;
   setShelf(book: BookRef, change: { shelf?: Shelf | null; favorite?: boolean }): Promise<void>;
   /**
    * For an import: sets only what none of the book's notes has with any value, as they are at the moment of writing, open

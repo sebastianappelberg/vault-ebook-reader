@@ -12,7 +12,7 @@ An Obsidian plugin for reading the EPUBs and PDFs in your vault, and for keeping
 
 ## Start
 
-- **Open the library** with the **Open library** icon in Obsidian's left ribbon, or with the command of the same name. Tap a book to read it. Its **⋮** button, a long press or a right click has the shelves and more.
+- **Open the library** with the **Open library** icon in Obsidian's left ribbon, or with the command of the same name. Tap a book to read it. Opening a book in the reader puts it on **Reading Now** if it was on **To Read** or had no shelf. This creates a book note if needed. Its **⋮** button, a long press or a right click has the shelves and more.
 - **From the file list,** an EPUB opens in the reader. A PDF opens in Obsidian's own viewer: choose **Open in reader** in the file's menu instead, or run that command.
 - **Highlight:** select text, then tap a colour in the bar at the bottom. That bar also has **Comment** (the speech bubble), **Copy** (two sheets) and **Translate** (two letters). On a PDF page, **More → Highlight area** marks a picture or a table with a box.
 - **Change a highlight:** tap it. You can then choose another colour, and there are two more buttons: **Adjust** (the sliders), to drag its ends, and **Delete** (the bin). After deleting, **Undo** is there for some seconds.

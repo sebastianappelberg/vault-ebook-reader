@@ -19,7 +19,7 @@ const EDITOR_WAIT = 2500;
 
 interface Note { path: string; text: string }
 /** What setting a shelf did to a note. */
-interface ShelfWrite { path: string; before: string; after: string }
+interface ShelfWrite { path: string; file: TFile | null; before: string; after: string }
 interface SourceRef { from: string; id: string }
 /** The book a note is about (attached or detached), if any, or why it couldn't be read. */
 interface Known { sha256: string | null; source?: SourceRef; problem?: string }
@@ -788,7 +788,8 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     text: string | (() => string | null),
     matches: (entry: Known) => boolean,
     initial: Known,
-  ): Promise<boolean> {
+    failOnCreateError = false,
+  ): Promise<{ path: string; file: TFile | null } | false> {
     // The folder as it is called in this vault: it may have been created with other capitals.
     const parent = vault.getRoot().children.find(child => child instanceof TFolder && child.name.toLowerCase() === FOLDER.toLowerCase())?.path ?? FOLDER;
     if (!await exists(parent)) {
@@ -805,15 +806,16 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       if (there) { n++; continue; } // empty or not
       const content = typeof text === "function" ? text() : text;
       if (content === null) return false;
+      let file: TFile | null;
       try {
-        await vault.create(wanted, content);
+        file = await vault.create(wanted, content);
       } catch (error) {
-        // Perhaps a sync was faster. Then what it wrote decides.
-        if (++failures === 3 || !await exists(wanted)) throw error;
+        // A failed create cannot prove who owns the file, even if its contents match.
+        if (failOnCreateError || ++failures === 3 || !await exists(wanted)) throw error;
         continue;
       }
-      known.set(wanted, initial);
-      return true;
+      known.set(file?.path ?? wanted, initial);
+      return { path: wanted, file };
     }
   }
 
@@ -971,29 +973,63 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     throw new Error("the book's notes keep changing");
   }
 
+  type ShelfChange = { shelf?: Shelf | null; favorite?: boolean; onOpen?: boolean };
+  const shelfProtected = Symbol("shelf protected");
+  function checkOpeningShelf(text: string, alreadyWritten = false) {
+    const { shelf, own } = parseBookNote("", text);
+    // Once we wrote this note, any other shelf (including none) is a later choice.
+    const expected = alreadyWritten ? shelf === "reading-now" : shelf === null || shelf === "to-read";
+    if (!expected || own?.includes("status")) throw shelfProtected;
+    return shelf;
+  }
+
   /**
    * Changes the shelves in all notes of the book, or in none if one of them can't be written.
    *
    * If the app is closed between two notes they may differ, as docs/full-design.md allows. Choosing again brings
    * them back in line.
    */
-  async function setShelfNow(book: BookRef, shelfChange: { shelf?: Shelf | null; favorite?: boolean }): Promise<void> {
+  async function setShelfNow(book: BookRef, shelfChange: ShelfChange): Promise<void> {
     const written: ShelfWrite[] = [];
     try {
       await writeShelf(book, shelfChange, written);
     } catch (error) {
-      for (const { path, before, after } of written.reverse()) {
-        // One that has changed since is left alone, so nothing written meanwhile is lost.
-        await change(path, text => (text === after ? before : null)).catch(failure => logError("a shelf can't be put back", failure));
+      let rollbackError: unknown;
+      for (const { path, file, before, after } of written.reverse()) {
+        // The file follows a rename. Never restore a snapshot over later edits.
+        const currentPath = file?.path ?? path;
+        try {
+          const restored = await change(currentPath, text => {
+            if (text === after) return before;
+            if (!shelfChange.onOpen) return null;
+            // As in verification, a replacement at this path must still be this
+            // book and carry our shelf. Keep all other changes in the replacement.
+            if (bookOf(text) !== book.sha256) return text;
+            const current = parseBookNote("", text);
+            if (current.shelf !== "reading-now" || current.own?.includes("status")) return text;
+            return setShelfProperties(text, { shelf: parseBookNote("", before).shelf });
+          });
+          if (shelfChange.onOpen) {
+            const saved = await read(file?.path ?? path);
+            if (saved !== undefined && bookOf(saved) === book.sha256 &&
+                (!restored || parseBookNote("", saved).shelf === "reading-now")) {
+              throw new Error("the automatic shelf change couldn't be undone");
+            }
+          }
+        } catch (failure) {
+          logError("a shelf can't be put back", failure);
+          rollbackError ??= failure;
+        }
       }
-      throw error;
+      if (error !== shelfProtected) throw error;
+      if (rollbackError !== undefined) throw rollbackError;
     }
   }
 
   /** Notes in `written` what it does to each note, also if writing that note then fails. */
   async function writeShelf(
     book: BookRef,
-    shelfChange: { shelf?: Shelf | null; favorite?: boolean },
+    shelfChange: ShelfChange,
     written: ShelfWrite[],
   ): Promise<void> {
     if (shelfChange.shelf === undefined && shelfChange.favorite === undefined) return;
@@ -1003,6 +1039,19 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       const typed = unsaved[0]?.getViewData();
       return typed === undefined ? disk : mark + typed;
     };
+    let neutral: TFile | undefined;
+    // A previous write by this operation is no reason to stop when rechecking the other notes.
+    const check = (path: string, text: string) => {
+      // A sync may save a manual reset by replacing the file at its current path.
+      const updated = written.some(w => (w.file?.path ?? w.path) === path);
+      const shelf = checkOpeningShelf(text, updated);
+      if (!updated && neutral?.path === path && (vault.getFileByPath(path) !== neutral || shelf !== null)) throw shelfProtected;
+      return shelf;
+    };
+    const checkEditors = () => {
+      for (const { path, text } of openEditorsMatching(t => bookOf(t) === book.sha256)) check(path, text);
+    };
+    let remainingWrites: number | undefined;
     for (let attempt = 0; attempt < 10; attempt++) {
       if (attempt) await sleep(50);
       await searched();
@@ -1020,13 +1069,23 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       }
       if (!byPath.size) {
         if (!shelfChange.shelf && !shelfChange.favorite) return;
-        const body = setShelfProperties(newNote(book), shelfChange);
-        if (await createFile(
+        // Creation can persist and still reject. Only a confirmed, neutral note
+        // proceeds through the same guarded promotion as an existing note.
+        if (shelfChange.onOpen && (neutral || written.length)) throw shelfProtected;
+        const before = newNote(book);
+        const body = shelfChange.onOpen ? before : setShelfProperties(before, shelfChange);
+        const created = await createFile(
           book,
           () => (isStale() || openEditorsMatching(t => bookOf(t) === book.sha256).length ? null : body),
           entry => entry.sha256 === book.sha256,
           { sha256: book.sha256 },
-        )) return;
+          shelfChange.onOpen,
+        );
+        if (created) {
+          if (!shelfChange.onOpen) return;
+          if (!created.file) throw new Error("the new book note couldn't be confirmed");
+          neutral = created.file;
+        }
         continue;
       }
 
@@ -1037,26 +1096,44 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       }
       if (isStale()) continue;
 
+      // More than one editor can have unsaved changes for the same file.
+      if (shelfChange.onOpen) checkEditors();
       const toUpdate: { path: string; fromOpen: boolean }[] = [];
       for (const target of targets) {
         const current = target.fromOpen ? target.text : effectiveText(target.path, target.text);
         if (bookOf(current) !== book.sha256) { retry = true; break; }
+        if (shelfChange.onOpen && check(target.path, current) === "reading-now") continue;
         const next = setShelfProperties(current, shelfChange);
         if (next !== current) toUpdate.push({ path: target.path, fromOpen: target.fromOpen });
       }
       if (retry) continue;
       if (!toUpdate.length) return;
 
+      remainingWrites ??= toUpdate.length;
       let allOk = true;
       for (const target of toUpdate) {
+        const file = shelfChange.onOpen ? vault.getFileByPath(target.path) : null;
         const ok = await change(target.path, text => {
           if (bookOf(text) !== book.sha256) return null;
+          // A sync or an editor may have changed the shelf since preflight. Undo earlier notes too.
+          if (shelfChange.onOpen) {
+            if (isStale()) return null;
+            checkEditors();
+            check(target.path, text);
+          }
           const after = setShelfProperties(text, shelfChange);
-          if (after !== text) written.push({ path: target.path, before: text, after });
+          if (after !== text) written.push({ path: target.path, file, before: text, after });
           return after;
         });
         if (!ok) { allOk = false; break; }
         if (target.fromOpen) await look(target.path, true);
+        // Even the last save can race a sync after the process callback. Finish only
+        // once a fresh snapshot confirms there are no more eligible changes.
+        if (shelfChange.onOpen) {
+          if (remainingWrites-- > 0) attempt--;
+          allOk = false;
+          break;
+        }
       }
       if (allOk) return;
     }
@@ -1231,6 +1308,9 @@ export function createStore(app: App, register: (event: EventRef) => void): High
     remove: (book, shown) => inTurn(() => removeNow(book, shown)),
     update: (book, shown, changeSpec) => inTurn(() => updateNow(book, shown, changeSpec)),
     addMany: (book, highlights) => inTurn(() => addManyNow(book, highlights)),
+    markReadingNow: (book, eligible) => inTurn(async () => {
+      if (!eligible || await eligible) await setShelfNow(book, { shelf: "reading-now", onOpen: true });
+    }),
     setShelf: (book, shelfChange) => inTurn(() => setShelfNow(book, shelfChange)),
     fillShelf: (book, kept) => inTurn(() => fillShelfNow(book, kept)),
     async notes() {

@@ -191,6 +191,8 @@ it("shows what a sync brings, changes, renames and deletes, while the book is op
   app = await openApp({ books: [EPUB.file] });
   await app.openBook(PATH, UNIQUE);
   await shown(0);
+  await expect.poll(() => app.read(NOTE)).toContain("status: reading-now");
+  rmSync(join(app.vault, NOTE));
   app.write("Book notes/From the tablet.md", noteWith(make("aaaaaaaaaa")));
   await shown(1);
   app.write("Book notes/From the tablet.md", noteWith(make("aaaaaaaaaa"), make("bbbbbbbbbb", { quote: SECOND })));
@@ -270,6 +272,7 @@ it("follows a link to a highlight whose note only the search finds, right after 
   await app.until("Obsidian to know the book", `return !!app.vault.getFileByPath("${PATH}")`);
   await app.followLink(`obsidian://vault-ebook-reader?book=${SHA}&highlight=aaaaaaaaaa`);
   await shown(1);
+  await expect.poll(() => app.read("Elsewhere/My book.md")).toContain("status: reading-now");
   expect(await app.notices()).not.toContainEqual(expect.stringContaining("any more"));
 });
 
@@ -342,6 +345,8 @@ it("finds a note outside its folder that a sync has just made this book's", asyn
   await app.openBook(PATH, UNIQUE);
   await app.select(SECOND);
   const button = await app.button();
+  await expect.poll(() => app.read(NOTE)).toContain("status: reading-now");
+  rmSync(join(app.vault, NOTE));
   app.write("Elsewhere/Mine.md", noteWith(make("aaaaaaaaaa")));
   await shown(1);
   await app.click(button);

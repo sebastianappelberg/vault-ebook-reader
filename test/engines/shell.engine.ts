@@ -224,6 +224,7 @@ describe.each(ENGINES)("%s", engine => {
     const { book, page, change, read, offer } = await openReal(engine, kind, kind === "epub"
       ? makeEpub({ chapters: Array.from({ length: 2 }, () => `<p>${line.repeat(8)}</p>`) })
       : makePdf([{ content: text("The first line.", 72, 700) + text("The last line.", 72, 200) }]));
+    await expect.poll(() => page.evaluate(() => (window as any).real.shelf)).toBe("reading-now");
     const [small, large] = kind === "epub" ? [{ fontSize: 1 }, { fontSize: 2 }] : [{ zoom: 0.5 }, { zoom: 2 }];
     await change(small);
     await page.waitForTimeout(600);

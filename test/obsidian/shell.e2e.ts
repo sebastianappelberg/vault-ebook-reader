@@ -53,6 +53,7 @@ it("leaves PDFs to Obsidian unless asked", async () => {
   await app.until("Obsidian to know the book", `return !!app.vault.getFileByPath("Books/${PDF.file}")`);
   await app.run(`await app.workspace.getLeaf().openFile(app.vault.getFileByPath("Books/${PDF.file}"))`);
   expect(await app.run(`return app.workspace.activeLeaf.view.getViewType()`)).toBe("pdf");
+  expect(app.files().filter(path => path.endsWith(".md"))).toEqual([]);
   const path = `Books/${PDF.file}`;
   await app.run(`app.workspace.getLeavesOfType("file-explorer")[0].view.revealInFolder(app.vault.getFileByPath("${path}"))`);
   await app.until("the file in the list", `
@@ -64,6 +65,7 @@ it("leaves PDFs to Obsidian unless asked", async () => {
     item?.click();
     return !!item;`);
   await app.until("the book's text", `return testing.has(${JSON.stringify(UNIQUE)})`);
+  await expect.poll(() => app.read(`Book notes/${PDF.title}.md`)).toContain("status: reading-now");
 });
 
 it("says so when a file isn't a book", async () => {
@@ -73,6 +75,8 @@ it("says so when a file isn't a book", async () => {
   await app.until("the message", `return document.querySelector(".ver-message.is-error")`);
   expect(await app.message()).toMatch(/^This book couldn't be opened: /);
   expect((await app.notices()).join()).toContain("couldn't be opened");
+
+  expect(app.files().filter(name => name.endsWith(".md"))).toEqual([]);
 
   // There is no view to report taps, so entering full screen must leave the exit reachable.
   await app.press("Full screen");
@@ -84,6 +88,7 @@ it("says so when a file isn't a book", async () => {
   await app.until("Obsidian to know it", `return app.vault.getFileByPath("Books/broken.epub").stat.size > 100`);
   await app.run(`await app.plugins.plugins["vault-ebook-reader"].services.openBook("Books/broken.epub")`);
   await app.until("the book's text", `return testing.has(${JSON.stringify(UNIQUE)})`);
+  await expect.poll(() => app.read(`Book notes/${EPUB.title}.md`)).toContain("status: reading-now");
   expect(await app.message()).toBe("");
   app.errors.length = 0; // a view may log the reason
 });
@@ -93,6 +98,10 @@ it("opens a link to a highlight, in a book that is closed and has been moved", a
   app = await openApp({ books: [EPUB.file, PDF.file], files: { ".obsidian/app.json": `{"alwaysUpdateLinks":true}` } });
   await app.openBook("Books/" + EPUB.file, UNIQUE);
   const id = await app.highlight(UNIQUE);
+  await app.press("More");
+  await app.press("Have Read");
+  const path = `Book notes/${EPUB.title}.md`;
+  await expect.poll(() => app.read(path)).toContain("status: have-read");
   await app.run(`${VIEW}.forEach(leaf => leaf.detach());
     await app.fileManager.renameFile(app.vault.getFileByPath("Books/${EPUB.file}"), "Moved.epub")`);
   const hash = createHash("sha256").update(fixture(EPUB.file)).digest("hex");
@@ -101,6 +110,8 @@ it("opens a link to a highlight, in a book that is closed and has been moved", a
   await app.followLink(link);
   await app.until("the highlight on screen", onScreen);
   expect(await app.run(`return ${VIEW}[0].view.file.path`)).toBe("Moved.epub");
+  await app.until("the finished shelf", `return ${VIEW}[0].view.reader.shelf === "have-read"`);
+  expect(app.read(path)).toContain("status: have-read");
 
   // Now it is open: the same tab scrolls back.
   await app.locate("Short Chapter 20", 0);
@@ -156,7 +167,8 @@ it("keeps a comment that can't be saved on screen, and in a notice once the book
   await app.click(await middle(copy)); // still there to be tapped
   await app.click(await middle(copy + " + button"));
   await app.until("the notice to go", `return !document.querySelector(".notice .ver-unsaved-text")`);
-  expect(readdirSync(join(app.vault), { recursive: true }).filter(name => String(name).endsWith(".md"))).toEqual([]);
+  expect(app.files().filter(name => name.endsWith(".md") && !name.includes("Reading places/"))).toEqual([`Book notes/${EPUB.title}.md`]);
+  expect(app.read(`Book notes/${EPUB.title}.md`)).not.toContain("My only copy");
   app.errors.length = 0;
 });
 
@@ -257,7 +269,11 @@ it("gives a window its bars back when a tab in full screen moves to another one,
 it("opens the book again after a restart", async () => {
   app = await openApp({ books: [EPUB.file] });
   await app.openBook("Books/" + EPUB.file, UNIQUE);
+  const note = `Book notes/${EPUB.title}.md`;
+  await expect.poll(() => app.read(note)).toContain("status: reading-now");
+  const saved = app.read(note);
   await app.restart();
+  expect(app.read(note)).toBe(saved);
   await app.until("the book's text", `return testing.has(${JSON.stringify(UNIQUE)})`);
   expect(await app.run(`return ${VIEW}.map(leaf => leaf.view.file.path)`)).toEqual(["Books/" + EPUB.file]);
 });

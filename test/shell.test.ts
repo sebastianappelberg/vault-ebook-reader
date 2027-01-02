@@ -1983,6 +1983,8 @@ describe("full reader lifecycle", () => {
     });
     await s2.reader.open();
     expect(s2.library.paused).toBe(0);
+    expect(s.store.all).toEqual([]);
+    expect(s2.store.all).toEqual([]);
   });
 
   it("runs new search immediately when Enter is pressed during debounce (F7)", async () => {
@@ -2063,6 +2065,68 @@ describe("full reader lifecycle", () => {
     expect(abortSignal2.aborted).toBe(true);
   });
 
+  it("shows Have Read when a later copy disagrees with Reading Now", async () => {
+    const s = setupFull();
+    await s.store.setShelf({ path: "Books/test.epub", sha256: HASH, title: "test", author: "" }, { shelf: "reading-now" });
+    s.store.all.push({ ...s.store.all[0]!, path: "Copy.md", shelf: "have-read" });
+    await s.reader.open();
+    await settle();
+    s.pressBtn("More", s.topBar());
+    expect(document.querySelector('[role="menuitem"][aria-checked="true"]')?.textContent).toBe("Have Read");
+    expect(s.store.all.map(n => n.shelf)).toEqual(["reading-now", "have-read"]);
+  });
+
+  it.each([false, true])("moves To Read to Reading Now just once per open (PDF %s)", async pdf => {
+    const s = setupFull({ pdf });
+    const book = { path: pdf ? "Books/test.pdf" : "Books/test.epub", sha256: HASH, title: "test", author: "" };
+    await s.store.setShelf(book, { shelf: "to-read", favorite: true });
+    const mark = vi.spyOn(s.store, "markReadingNow");
+    await s.reader.open();
+    await settle();
+    expect(s.store.all[0]).toMatchObject({ shelf: "reading-now", favorite: true });
+    await s.store.setShelf(book, { shelf: "to-read" });
+    s.view().scrollTo(0.5);
+    await s.reader.open();
+    await settle();
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(s.store.all[0]).toMatchObject({ shelf: "to-read", favorite: true });
+  });
+
+  it.each(["to-read", null] as const)("keeps a later shared shelf choice of %s during discovery", async shelf => {
+    const s = setupFull();
+    let release!: () => void;
+    vi.spyOn(s.store, "notes").mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]); }));
+    await s.reader.open();
+    await s.store.setShelf(s.reader.book!, { shelf });
+    release();
+    await settle();
+    expect(s.store.all[0]?.shelf).toBe(shelf);
+  });
+
+  it("finishes shelving after the tab closes during discovery", async () => {
+    const s = setupFull();
+    let release!: () => void;
+    vi.spyOn(s.store, "notes").mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]); }));
+    await s.reader.open();
+    s.reader.destroy();
+    expect(s.store.all).toEqual([]);
+    release();
+    await settle();
+    expect(s.store.all[0]?.shelf).toBe("reading-now");
+  });
+
+  it("keeps the reader usable if saving Reading Now fails and does not retry on note changes", async () => {
+    const s = setupFull();
+    const mark = vi.spyOn(s.store, "markReadingNow").mockRejectedValueOnce(new Error("read-only"));
+    await s.reader.open();
+    s.store.changed(HASH);
+    await settle();
+    expect(s.notify).toHaveBeenCalledWith("The shelf couldn't be updated: read-only");
+    expect(s.reader.book?.sha256).toBe(HASH);
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(s.store.all).toEqual([]);
+  });
+
   it("refreshes shelf and favorite on store changes and hides Have Read banner once loaded (F9)", async () => {
     const s = setupFull();
     await s.reader.open();
@@ -2071,9 +2135,9 @@ describe("full reader lifecycle", () => {
     await settle();
 
     s.pressBtn("More", s.topBar());
-    const favItem = document.querySelector('[role="menuitem"][aria-checked="true"]')!;
-    expect(favItem.textContent).toBe("Favorite");
-    (favItem as HTMLButtonElement).click();
+    const checked = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"][aria-checked="true"]')];
+    expect(checked.map(item => item.textContent)).toEqual(["Reading Now", "Favorite"]);
+    checked[1]!.click();
     await settle();
     expect(s.store.all[0]?.favorite).toBe(false);
 

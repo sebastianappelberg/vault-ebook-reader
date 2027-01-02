@@ -121,13 +121,14 @@ const ids = async (book = BOOK) => (await store.load(book)).highlights.map(h => 
 
 /** Opens a note in an editor. It loads a changed file as Obsidian's does. `merged` counts how often it had to merge that into what was typed. */
 function open(path: string, typed = "") {
-  const text = v.disk.get(path)!;
+  const editorText = (currentPath: string) => v.disk.get(currentPath)!.replace(/^\ufeff/, "");
+  const text = editorText(path);
   const view = Object.assign(new MarkdownView(), {
     file: v.files.get(path), lastSavedData: text, data: text + typed, text: text + typed, merged: 0,
     getViewData: () => view.text,
     setViewData: (data: string) => { view.text = data; },
     load: () => {
-      const disk = v.disk.get(path)!;
+      const disk = editorText(view.file.path);
       if (view.lastSavedData === disk) return;
       if (view.text !== view.lastSavedData && view.text !== disk) view.merged++;
       else view.text = disk;
@@ -1435,6 +1436,259 @@ describe("update, addMany, setShelf, notes, onAnyChange, addDetached and attach"
     expect(await store.addMany(BOOK, [h1, h2, h3])).toEqual(["h3"]);
     expect(processSpy).toHaveBeenCalledTimes(1);
     expect((await ids()).sort()).toEqual(["h1", "h2", "h3"]);
+  });
+
+  describe("Reading Now on open", () => {
+    const before = `---\nbook-sha256: ${SHA}\nstatus: to-read # reminder\nfavorite: true\n---\nMy text\n`;
+
+    it("orders a manual choice after the opening scan even when discovery finishes late", async () => {
+      v.put("A.md", before);
+      let release!: () => void;
+      const eligible = new Promise<boolean>(resolve => { release = () => resolve(true); });
+      const opening = store.markReadingNow(BOOK, eligible);
+      const manual = store.setShelf(BOOK, { shelf: null });
+      await settle();
+      release();
+      await Promise.all([opening, manual]);
+      expect((await store.notes())[0]).toMatchObject({ shelf: null, favorite: true });
+    });
+
+    it("promotes all eligible notes once, keeping typing, comments, favorites and highlights", async () => {
+      v.put("A.md", before);
+      v.put("B.md", noteWith(BOOK, "one"));
+      const editor = open("A.md", "Still typing");
+      const writes = vi.spyOn(v.app.vault, "process");
+      await Promise.all([store.markReadingNow(BOOK), store.markReadingNow(BOOK)]);
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(editor.text).toBe(before.replace("to-read", "reading-now") + "Still typing");
+      expect(v.disk.get("A.md")).toBe(editor.text);
+      expect(await ids()).toEqual(["one"]);
+      expect((await start().notes()).map(n => n.shelf)).toEqual(["reading-now", "reading-now"]);
+    });
+
+    it.each(["have-read", "reading-now", "mine", '""'])("leaves all notes alone when one has status %s", async status => {
+      v.put("A.md", before);
+      v.put("B.md", before.replace("to-read", status));
+      const writes = vi.spyOn(v.app.vault, "process");
+      await store.markReadingNow(BOOK);
+      expect(writes).not.toHaveBeenCalled();
+    });
+
+    it("respects an unsaved Have Read and refuses to guess when a note is unreadable", async () => {
+      v.put("A.md", before);
+      const editor = open("A.md");
+      editor.text = before.replace("to-read", "have-read");
+      await store.markReadingNow(BOOK);
+      expect(editor.text).toContain("status: have-read");
+      expect(v.disk.get("A.md")).toBe(before);
+      v.put("bad.md", "?");
+      v.fail.read = "bad.md";
+      await expect(store.markReadingNow(OTHER)).rejects.toThrow("bad.md can't be read");
+      expect(v.disk.size).toBe(2);
+    });
+
+    it("recognizes the first write when the editor omits the disk byte-order mark", async () => {
+      v.put("A.md", "\ufeff" + before);
+      v.put("B.md", before);
+      const editor = open("A.md");
+      await store.markReadingNow(BOOK);
+      const promoted = before.replace("to-read", "reading-now");
+      expect(editor.getViewData()).toBe(promoted);
+      expect(v.disk.get("A.md")).toBe("\ufeff" + promoted);
+      expect(v.disk.get("B.md")).toBe(promoted);
+    });
+
+    it.each(["finished copy", "rename"])("rechecks all notes during a write after a %s", async event => {
+      v.put("A.md", before);
+      v.put("B.md", before);
+      const finished = before.replace("to-read", "have-read");
+      const process = v.app.vault.process;
+      v.app.vault.process = async (file: { path: string }, change: (text: string) => string) => {
+        if (file.path === "B.md") {
+          if (event === "rename") v.rename("B.md", "C.md");
+          else v.put("C.md", finished);
+          await settle();
+          return v.app.vault.adapter.process("B.md", change);
+        }
+        return process(file, change);
+      };
+      await store.markReadingNow(BOOK);
+      if (event === "rename") {
+        expect([...v.disk.values()]).toEqual(Array(2).fill(before.replace("to-read", "reading-now")));
+      } else {
+        expect([...v.disk.values()]).toEqual([before, before, finished]);
+      }
+    });
+
+    it.each(["to-read", null])("respects a manual reset to %s after the automatic write", async shelf => {
+      v.put("A.md", before);
+      const edited = (shelf ? before : before.replace("status: to-read # reminder\n", "")) + "Later text\n";
+      const process = v.app.vault.process;
+      let first = true;
+      v.app.vault.process = async (file: { path: string }, change: (text: string) => string) => {
+        const result = await process(file, change);
+        if (first) {
+          first = false;
+          expect(result).toContain("status: reading-now");
+          if (shelf === null) v.remove(file.path);
+          v.put(file.path, edited);
+        }
+        return result;
+      };
+      await store.markReadingNow(BOOK);
+      expect(v.disk.get("A.md")).toBe(edited);
+    });
+
+    it("reports a failed rollback after discovering Have Read and still restores the other notes", async () => {
+      v.put("A.md", before);
+      v.put("B.md", before);
+      const process = v.app.vault.process;
+      let rollingBack = false;
+      v.app.vault.process = async (file: { path: string }, change: (text: string) => string) => {
+        if (rollingBack && file.path === "B.md") throw new Error("EIO");
+        const result = await process(file, change);
+        if (file.path === "B.md") {
+          rollingBack = true;
+          v.put("C.md", before.replace("to-read", "have-read"));
+        }
+        return result;
+      };
+      await expect(store.markReadingNow(BOOK)).rejects.toThrow("EIO");
+      expect(v.disk.get("A.md")).toBe(before);
+      expect(v.disk.get("B.md")).toContain("status: reading-now");
+      expect(v.disk.get("C.md")).toContain("status: have-read");
+    });
+
+    it.each([false, true])("withdraws Reading Now if a finished copy arrives during creation (lost response %s)", async lost => {
+      const create = v.app.vault.create;
+      const finished = before.replace("to-read", "have-read");
+      v.app.vault.create = async (path: string, text: string) => {
+        const file = await create(path, text);
+        v.put("C.md", finished);
+        if (lost) throw new Error("EIO");
+        return file;
+      };
+      if (lost) await expect(store.markReadingNow(BOOK)).rejects.toThrow("EIO");
+      else await store.markReadingNow(BOOK);
+      expect(v.disk.get("C.md")).toBe(finished);
+      expect((await store.notes()).map(n => n.shelf)).not.toContain("reading-now");
+    });
+
+    it("keeps a synced Reading Now note when a competing create wins", async () => {
+      const create = v.app.vault.create;
+      const synced = before.replace("to-read", "reading-now");
+      v.app.vault.create = async (path: string, text: string) => {
+        v.put(path, synced);
+        v.put("C.md", before.replace("to-read", "have-read"));
+        return create(path, text);
+      };
+      await expect(store.markReadingNow(BOOK)).rejects.toThrow("already exists");
+      expect(v.disk.get("Book notes/A Book.md")).toBe(synced);
+    });
+
+    it("respects a manual choice made before a successful creation returns", async () => {
+      const create = v.app.vault.create;
+      v.app.vault.create = async (path: string, text: string) => {
+        const file = await create(path, text);
+        v.put(path, before);
+        return file;
+      };
+      await store.markReadingNow(BOOK);
+      expect(v.disk.get("Book notes/A Book.md")).toBe(before);
+    });
+
+    it.each(["reset", "edited", "competing"])("never claims a failed creation (%s)", async event => {
+      const create = v.app.vault.create;
+      const writes = vi.spyOn(v.app.vault, "process");
+      let saved = "";
+      v.app.vault.create = async (path: string, text: string) => {
+        if (event !== "competing") await create(path, text);
+        saved = event === "competing" ? text : text + "Owner text\n";
+        if (event === "reset") saved = saved.replace("\n---\n", "\nstatus: to-read\n---\n");
+        v.put(path, saved);
+        if (event !== "reset") v.put("C.md", before.replace("to-read", "have-read"));
+        if (event === "competing") return create(path, text);
+        throw new Error("EIO");
+      };
+      await expect(store.markReadingNow(BOOK)).rejects.toThrow();
+      expect(saved).not.toContain("status: reading-now");
+      expect(v.disk.get("Book notes/A Book.md")).toBe(saved);
+      expect(writes).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("checks rollback on a replacement file (ignored save %s)", async ignored => {
+      v.put("A.md", before);
+      v.put("B.md", before);
+      const process = v.app.vault.process;
+      let replaced = false;
+      v.app.vault.process = async (file: { path: string }, change: (text: string) => string) => {
+        if (replaced && ignored) return v.disk.get(file.path);
+        const result = await process(file, change);
+        if (!replaced) {
+          replaced = true;
+          v.remove("A.md");
+          v.put("A.md", result + "Later text\n");
+          v.put("C.md", before.replace("to-read", "have-read"));
+        }
+        return result;
+      };
+      if (ignored) await expect(store.markReadingNow(BOOK)).rejects.toThrow();
+      else {
+        await store.markReadingNow(BOOK);
+        expect(v.disk.get("A.md")).toBe(before + "Later text\n");
+      }
+      expect(v.disk.get("B.md")).toBe(before);
+      expect(v.disk.get("C.md")).toContain("status: have-read");
+    });
+
+    it.each(["finished copy", "finished copy before persistence", "rename", "edit", "rename and edit with finished copy"])(
+      "checks after the last callback and follows earlier writes during sync (%s)", async event => {
+        v.put("A.md", before);
+        v.put("B.md", before);
+        const finished = before.replace("to-read", "have-read");
+        const process = v.app.vault.process;
+        const path = event.includes("rename") ? "Moved.md" : "A.md";
+        const extra = event.includes("edit") ? "Added during sync\n" : "";
+        let injected = false;
+        v.app.vault.process = async (file: { path: string }, change: (text: string) => string) => {
+          if (file.path !== "B.md" || injected) return process(file, change);
+          injected = true;
+          if (path !== "A.md") v.rename("A.md", path);
+          if (extra) v.put(path, v.disk.get(path)! + extra);
+          if (event === "finished copy before persistence") {
+            return process(file, (disk: string) => {
+              const result = change(disk);
+              expect(result).toContain("status: reading-now");
+              v.put("C.md", finished);
+              return result;
+            });
+          }
+          const result = await process(file, change);
+          if (event.includes("finished")) v.put("C.md", finished);
+          return result;
+        };
+        await store.markReadingNow(BOOK);
+        expect(injected).toBe(true);
+        const expected = event.includes("finished") ? before : before.replace("to-read", "reading-now");
+        expect(v.disk.get(path)).toBe(expected + extra);
+        expect(v.disk.get("B.md")).toBe(expected);
+        if (event.includes("finished")) expect(v.disk.get("C.md")).toBe(finished);
+      },
+    );
+
+    it("rolls back earlier notes when Have Read arrives inside the last write", async () => {
+      v.put("A.md", before);
+      v.put("B.md", before);
+      const finished = before.replace("to-read", "have-read");
+      const process = v.app.vault.process;
+      v.app.vault.process = (file: { path: string }, change: (text: string) => string) => {
+        if (file.path === "B.md") v.disk.set(file.path, finished);
+        return process(file, change);
+      };
+      await store.markReadingNow(BOOK);
+      expect(v.disk.get("A.md")).toBe(before);
+      expect(v.disk.get("B.md")).toBe(finished);
+    });
   });
 
   it("setShelf creates note with title/author, preserves other frontmatter and unknown status", async () => {

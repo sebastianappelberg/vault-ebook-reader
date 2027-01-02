@@ -1204,6 +1204,8 @@ describe("library matching helpers", () => {
     const places = new Map([["a".repeat(64), { sha256: "a".repeat(64), title: "Café Stories", at: "1", pos: 0.4, time: "2026-05-01T00:00:00Z", device: "Phone" }]]);
 
     const items = buildBookItems(books, notes, places);
+    const finished = { ...notes[0]!, path: "Copy.md", shelf: "have-read" as const };
+    expect(buildBookItems(books, [...notes, finished], places)[0]?.shelf).toBe("have-read");
     expect(filterAndSortBooks(items, { shelf: "favorites", search: "", sort: "recent" }).map(i => i.book.path)).toEqual(["Books/Alpha.epub"]);
     // Accent-insensitive search
     expect(filterAndSortBooks(items, { shelf: "all", search: "cafe", sort: "title" }).map(i => i.book.path)).toEqual(["Books/Alpha.epub"]);

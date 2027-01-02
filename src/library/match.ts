@@ -1,5 +1,6 @@
 // Pure helpers for combining vault books, notes, places, filtering, sorting, grouping, and matching detached notes.
 import type { BookNote, Color, Highlight, LibraryBook, SavedPlace, Shelf } from "../contract";
+import { resolveShelf } from "../shared/shelf";
 import type { BookGroup, BookSort, QuoteSort, ShelfFilter } from "./state";
 
 export interface BookItem {
@@ -60,13 +61,6 @@ function countUniqueHighlights(notes: readonly BookNote[]): number {
     for (const highlight of note.highlights) ids.add(highlight.id);
   }
   return ids.size;
-}
-
-function resolveShelf(notes: readonly BookNote[]): Shelf | null {
-  for (const note of notes) {
-    if (note.shelf) return note.shelf;
-  }
-  return null;
 }
 
 export function buildBookItems(

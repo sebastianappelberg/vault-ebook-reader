@@ -89,7 +89,18 @@ export class FakeHighlightStore implements HighlightStore {
     this.changed(book.sha256);
     return ids;
   }
+  private readonly shelfChanges = new Map<string, number>();
+  async markReadingNow(book: BookRef, eligible?: Promise<boolean>) {
+    const before = this.shelfChanges.get(book.sha256);
+    if (eligible && (!await eligible || this.shelfChanges.get(book.sha256) !== before)) return;
+    const notes = this.of(book.sha256);
+    if (notes.some(n => n.shelf === "have-read" || n.shelf === "reading-now" || n.own?.includes("status"))) return;
+    if (!notes.length) notes.push(this.noteFor(book));
+    for (const note of notes) note.shelf = "reading-now";
+    this.changed(book.sha256);
+  }
   async setShelf(book: BookRef, change: { shelf?: Shelf | null; favorite?: boolean }) {
+    if (change.shelf !== undefined) this.shelfChanges.set(book.sha256, (this.shelfChanges.get(book.sha256) ?? 0) + 1);
     Object.assign(this.noteFor(book), Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined)));
     this.changed(book.sha256);
   }

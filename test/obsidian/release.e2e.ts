@@ -48,9 +48,9 @@ it.each([
         if (Math.abs(rects[0].left - box.left) < 3 && Math.abs(rects[0].top - box.top) < 3) return true;
       }`);
   }
-  // Nothing was written in the note for that, also not once the place is saved.
+  // Only the shelf changes, even once the place is saved.
   await expect.poll(() => app.files().filter(file => file.startsWith("Book notes/Reading places/"))).toHaveLength(1);
-  expect(app.read(path)).toBe(before);
+  await expect.poll(() => app.read(path)).toBe(before.replace("\n---\n", "\nstatus: reading-now\n---\n"));
 
   // A new one goes into the same note, between the old ones, which stay as they are.
   const added = await app.highlight(fresh);
@@ -101,5 +101,6 @@ it("begins in an empty vault, and opens every book that comes with the release",
     const books = app.plugins.plugins["vault-ebook-reader"].services.library.books();
     return books.length === ${books.length} && books.every(book => book.sha256 && !book.problem)`);
   await app.screenshot("release library");
-  expect(app.files().filter(path => path.startsWith("Book notes/") && !path.startsWith("Book notes/Reading places/"))).toEqual([]);
+  await expect.poll(() => app.files().filter(path => path.startsWith("Book notes/") && !path.startsWith("Book notes/Reading places/"))
+    .map(path => app.read(path)?.match(/^status: (.+)$/m)?.[1])).toEqual(books.map(() => "reading-now"));
 });

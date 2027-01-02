@@ -5,6 +5,7 @@ import type {
   Anchor, Appearance, BookRef, BookView, Capture, Color, CreateView, Format, Highlight, HighlightChange, HighlightStore,
   Library, Place, Placement, PlaceStore, SearchHit, Shelf, TocItem,
 } from "../contract";
+import { resolveShelf } from "../shared/shelf";
 import { formatOf, newHighlight, newId, sha256Hex } from "../shared";
 import { COLORS, iconButton, isolateTouch, logError, roomOf, setRoom, showGuardedMenu, slider, type IconButton, type MenuGuard } from "../ui";
 import { type AppearanceHandle, openAppearanceSheet } from "./appearance";
@@ -610,6 +611,9 @@ export class Reader {
       void this.refreshShelf();
     }));
 
+    // A full-vault scan mustn't hold up opening. Discovery can itself trigger a fresher read.
+    void this.refreshShelf(true);
+
     if (places) {
       this.keeper = keeperOf(places, this.book.sha256);
       this.undo.push(this.keeper.join(() => this.renderBanners(), message => this.options.notify(message)));
@@ -625,8 +629,6 @@ export class Reader {
 
     this.waitForReading();
     await this.reload();
-    // Do not block opening on a full-vault note scan (notes.e2e.ts tests a 4,000-note vault).
-    void this.refreshShelf();
   }
 
   private subscribeView(view: BookView) {
@@ -690,22 +692,29 @@ export class Reader {
   }
 
   /** Reads the shelf again. The last reading counts, and none that our own change has overtaken. */
-  private refreshShelf(): Promise<void> {
-    const reading = this.loadShelf(++this.shelfVersion).finally(() => { if (this.shelfReading === reading) this.shelfReading = null; });
+  private refreshShelf(onOpen = false): Promise<void> {
+    const reading = this.loadShelf(++this.shelfVersion, onOpen).finally(() => { if (this.shelfReading === reading) this.shelfReading = null; });
     return this.shelfReading = reading;
   }
 
-  private async loadShelf(version: number) {
+  private async loadShelf(version: number, onOpen: boolean) {
     const { book } = this;
     if (!book || this.destroyed) return;
     const isOver = () => this.destroyed || version !== this.shelfVersion;
     try {
-      const notes = await this.options.store.notes();
+      const scan = this.options.store.notes();
+      if (onOpen) {
+        // Queue before any later shelf choice. The write outlives this tab and its display reads.
+        const eligible = scan.then(notes => notes.every(n => n.sha256 !== book.sha256
+          || ((!n.shelf || n.shelf === "to-read") && !n.own?.includes("status"))), () => false);
+        void this.options.store.markReadingNow(book, eligible).catch(error => this.fail("The shelf couldn't be updated", error));
+      }
+      const notes = await scan;
       if (isOver()) return;
       this.failures.works(SHELF_UNKNOWN);
-      const note = notes.find(n => n.sha256 === book.sha256);
-      this.shelf = note?.shelf ?? null;
-      this.favorite = note?.favorite ?? false;
+      const matching = notes.filter(n => n.sha256 === book.sha256);
+      this.shelf = resolveShelf(matching);
+      this.favorite = matching.some(n => n.favorite);
     } catch (error) {
       if (isOver()) return;
       this.shelf = this.favorite = undefined;
