@@ -28,7 +28,7 @@
 }
 
 /* The bars take the page's colours, in place of Obsidian's. */
-.ver-reader[data-theme] :is(.ver-top-bar, .ver-bottom-chrome, .ver-exit-fullscreen) {
+.ver-reader[data-theme] :is(.ver-top-bar, .ver-bottom-chrome) {
   --background-primary: var(--ver-page);
   --background-secondary: color-mix(in srgb, var(--ver-page) 92%, var(--ver-ink));
   --background-modifier-border: color-mix(in srgb, var(--ver-page) 80%, var(--ver-ink));
@@ -96,26 +96,6 @@
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-}
-
-.clickable-icon.ver-exit-fullscreen {
-  position: absolute;
-  top: calc(var(--size-4-2) + var(--safe-area-inset-top, 0px));
-  right: calc(var(--size-4-2) + var(--safe-area-inset-right, 0px));
-  z-index: 11;
-  width: 44px;
-  height: 44px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 50%;
-  background: var(--background-primary);
-  color: var(--text-normal);
-  opacity: 0.85;
-  box-shadow: var(--shadow-s, 0 2px 6px rgb(0 0 0 / 15%));
-}
-
-.clickable-icon.ver-exit-fullscreen:hover,
-.clickable-icon.ver-exit-fullscreen:focus-visible {
-  opacity: 0.95;
 }
 
 body.is-mobile .ver-fullscreen-leaf .ver-top-bar {

@@ -310,7 +310,7 @@ it.each([
   expect(await bars()).toEqual(shown);
   await poke(await middle());
   await expect.poll(hidden).toBe(false);
-  for (const leave of ["button", on === "desktop" ? "Escape" : "floating"]) {
+  for (const leave of ["button", on === "desktop" ? "Escape" : "command"]) {
     await app.press("Full screen");
     await expect.poll(bars).toEqual([]);
     await app.until("the reader to fill the window", `
@@ -318,6 +318,7 @@ it.each([
       return !left && !top && right === innerWidth && bottom === innerHeight`);
     await settled();
     expect(Math.abs((await place()).pos - was.pos)).toBeLessThan(0.04);
+    expect(await app.run(`return !!testing.control("Exit full screen")`)).toBe(false);
     if (leave === "button") {
       await look("full screen");
       await poke(await middle());
@@ -325,6 +326,7 @@ it.each([
       expect(await bars()).toEqual([]);
     }
     if (leave === "Escape") await key("Escape", 27);
+    else if (leave === "command") expect(await app.command("toggle-full-screen")).toBe(true);
     else await app.press("Exit full screen");
     await expect.poll(bars).toEqual(shown);
   }

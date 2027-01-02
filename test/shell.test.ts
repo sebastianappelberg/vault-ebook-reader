@@ -2222,29 +2222,45 @@ describe("full reader lifecycle", () => {
     expect(document.querySelector(".ver-comment-input")).not.toBeNull();
   });
 
-  it("shows a reachable Exit full screen button even when onTap is a no-op (F3)", async () => {
-    const s = setupFull({
-      readerOptions: {
-        createView: () => container => {
-          const fake = new FakeBookView(BOOK, container);
-          Object.assign(fake, { onTap: () => () => {} });
-          return fake;
-        },
-      },
-    });
-    await s.reader.open();
+  it("keeps both bars available in full screen during loading and after failure", async () => {
+    const s = setupFull({ readerOptions: { read: async () => { throw new Error("unavailable"); } } });
+    const opening = s.reader.open();
+    s.reader.toggleFullScreen();
+    const check = () => {
+      expect(s.topBar().classList.contains("is-hidden")).toBe(false);
+      expect(s.bottomBar().classList.contains("is-hidden")).toBe(false);
+      expect(s.topBar().querySelector('[aria-label="Exit full screen"]')).toBeTruthy();
+    };
+    check();
+    await opening;
+    check();
+    s.pressBtn("Exit full screen", s.topBar());
     s.pressBtn("Full screen", s.topBar());
-    const exitBtn = s.root.querySelector<HTMLButtonElement>(".ver-exit-fullscreen")!;
-    expect(s.onFullScreen).toHaveBeenLastCalledWith(true);
+    check();
+    s.reader.toggleFullScreen();
+    expect(s.onFullScreen).toHaveBeenLastCalledWith(false);
+  });
+
+  it("recovers both bars from a blank background or on return from another app without onTap", async () => {
+    const s = setupFull();
+    await s.reader.open();
+    const button = s.pressBtn("Full screen", s.topBar());
+    expect(button.parentElement).toBe(s.topBar());
     expect(s.topBar().classList.contains("is-hidden")).toBe(true);
     expect(s.bottomBar().classList.contains("is-hidden")).toBe(true);
-
-    // Clicking the floating Exit full screen button restores bars and exits full screen.
-    exitBtn.click();
-    expect(s.onFullScreen).toHaveBeenLastCalledWith(false);
+    s.bookContainer().firstElementChild!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(s.topBar().classList.contains("is-hidden")).toBe(true);
+    s.bookContainer().replaceChildren();
+    s.bookContainer().click();
     expect(s.topBar().classList.contains("is-hidden")).toBe(false);
     expect(s.bottomBar().classList.contains("is-hidden")).toBe(false);
-    expect(exitBtn.getAttribute("aria-label")).toBe("Full screen");
+    s.view().tap(null);
+    expect(s.topBar().classList.contains("is-hidden")).toBe(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(s.topBar().classList.contains("is-hidden")).toBe(false);
+    expect(s.bottomBar().classList.contains("is-hidden")).toBe(false);
+    s.pressBtn("Exit full screen", s.topBar());
+    expect(s.onFullScreen).toHaveBeenLastCalledWith(false);
   });
 
   it("saves the returned-to place when returning to lastSavedPlace while another save is pending (F12)", async () => {

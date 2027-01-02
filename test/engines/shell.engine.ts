@@ -53,6 +53,12 @@ describe.each(ENGINES)("%s", engine => {
     await book.page.evaluate(() => window.shell.view.tap(null));
     await book.press("Full screen");
     expect(await book.page.evaluate(() => window.shell.fullScreenLog)).toEqual([true]);
+    const exit = book.page.getByRole("button", { name: "Exit full screen" });
+    await expect.poll(() => exit.isVisible()).toBe(false);
+    await book.page.evaluate(() => window.shell.view.tap(null));
+    await expect.poll(() => exit.isVisible()).toBe(true);
+    await book.press("Exit full screen");
+    await book.press("Full screen");
     const after = await metrics();
     expect(after).toEqual(before);
 

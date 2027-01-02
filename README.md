@@ -16,7 +16,7 @@ An Obsidian plugin for reading the EPUBs and PDFs in your vault, and for keeping
 - **From the file list,** an EPUB opens in the reader. A PDF opens in Obsidian's own viewer: choose **Open in reader** in the file's menu instead, or run that command.
 - **Highlight:** select text, then tap a colour in the bar at the bottom. That bar also has **Comment** (the speech bubble), **Copy** (two sheets) and **Translate** (two letters). On a PDF page, **More → Highlight area** marks a picture or a table with a box.
 - **Change a highlight:** tap it. You can then choose another colour, and there are two more buttons: **Adjust** (the sliders), to drag its ends, and **Delete** (the bin). After deleting, **Undo** is there for some seconds.
-- **Full screen:** tap the page. Tap it again, press Escape, or use **Exit full screen** to get the bars back.
+- **Full screen:** use **Full screen** in the top bar or the **Toggle full screen** command. Tap the page to show or hide both reader bars in either mode. To leave full screen, show the bars and tap **Exit full screen**, press Escape, or use the command again. On mobile, if the page stops responding, send Obsidian to the background and reopen it to show the bars.
 - **The bar at the top** has **Contents** (the list, also with the book's highlights), **Search** (the magnifying glass), **Appearance** (the T) and **More** (**⋮**). The arrow leads to the library.
 
 ### Import from ReadEra

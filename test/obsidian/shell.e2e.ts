@@ -74,6 +74,11 @@ it("says so when a file isn't a book", async () => {
   expect(await app.message()).toMatch(/^This book couldn't be opened: /);
   expect((await app.notices()).join()).toContain("couldn't be opened");
 
+  // There is no view to report taps, so entering full screen must leave the exit reachable.
+  await app.press("Full screen");
+  await app.press("Exit full screen");
+  await app.until("the tab to leave full screen", `return !document.querySelector(".ver-fullscreen-leaf")`);
+
   // The whole file has arrived by now: the same tab opens it.
   writeFileSync(join(app.vault, "Books/broken.epub"), fixture(EPUB.file));
   await app.until("Obsidian to know it", `return app.vault.getFileByPath("Books/broken.epub").stat.size > 100`);
@@ -377,9 +382,16 @@ it.each(["phone", "tablet"] as const)("works with touch in Obsidian's mobile int
     expect(await app.run<boolean>(`return !!testing.control(${JSON.stringify(label)})`)).toBe(true);
   }
 
-  // Full screen always has a reachable Exit full screen button even when onTap is a no-op.
+  // The exit returns with both bars on a plain tap inside the EPUB frame.
   await app.press("Full screen");
   await expect.poll(() => app.run<boolean>(`return document.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(true);
+  await app.until("both bars and the exit to hide", `
+    return document.querySelectorAll(".ver-top-bar.is-hidden, .ver-bottom-bar.is-hidden").length === 2 &&
+      !testing.control("Exit full screen")`);
+  await app.tap(await onText(UNIQUE));
+  await app.until("both bars to return", `
+    return document.querySelectorAll(".ver-top-bar:not(.is-hidden), .ver-bottom-bar:not(.is-hidden)").length === 2 &&
+      !!testing.control("Exit full screen")`);
   await app.press("Exit full screen");
   await expect.poll(() => app.run<boolean>(`return document.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(false);
   await expect.poll(() => app.run<boolean>(`return !!testing.control("Appearance")`)).toBe(true);

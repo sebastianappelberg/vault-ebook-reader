@@ -293,6 +293,10 @@ export class Reader {
     // Full-bleed book container and dimmer overlay (never takes touches).
     this.container = element(root, "div", "ver-book");
     this.undo.push(isolateTouch(this.container));
+    // Only the bare background. The view handles its own taps, selections and links.
+    this.container.addEventListener("click", event => {
+      if (event.target === this.container && this.fullScreen && this.barsHidden) this.onTap({ highlight: null });
+    });
     for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
       this.container.addEventListener(type, () => { this.isInterrupted = true; }, { capture: true, passive: true });
     }
@@ -339,7 +343,6 @@ export class Reader {
       label: "Full screen",
       onClick: () => this.toggleFullScreen(),
     });
-    this.undo.push(isolateTouch(this.screenButton.element));
 
     // Overlay bottom chrome (outside isolateTouch so taps/swipes on controls work normally).
     this.bottomChrome = element(root, "div", "ver-bottom-chrome");
@@ -803,19 +806,11 @@ export class Reader {
   }
 
   private setBarsHidden(hidden: boolean) {
+    // A loading or failed view may have no way to report a tap.
+    if (hidden && !this.book) return;
     this.barsHidden = hidden;
     this.topBar.classList.toggle("is-hidden", hidden);
     this.bottomBar.classList.toggle("is-hidden", hidden);
-    // Keep a single exit reachable even when the book can't report taps.
-    const floating = this.fullScreen && hidden;
-    const button = this.screenButton.element;
-    const parent = floating ? this.options.root : this.topBar;
-    button.classList.toggle("ver-exit-fullscreen", floating);
-    if (button.parentElement !== parent) {
-      const focused = button.ownerDocument.activeElement === button;
-      parent.append(button);
-      if (focused) button.focus({ preventScroll: true });
-    }
     // Room stays reserved even while bars are hidden so text doesn't jump.
     this.updateRoom();
   }
@@ -893,7 +888,11 @@ export class Reader {
       void this.flushPlace();
       void this.comment?.handle.save();
     };
-    const onVisibility = () => { if (doc.visibilityState === "hidden") onPageHide(); };
+    const onVisibility = () => {
+      if (doc.visibilityState === "hidden") onPageHide();
+      // Returning to the app also works if a stalled frame takes every touch.
+      else if (this.fullScreen && this.barsHidden) this.setBarsHidden(false);
+    };
     doc.addEventListener("keydown", onKeyDown);
     doc.addEventListener("visibilitychange", onVisibility);
     win?.addEventListener("pagehide", onPageHide);
