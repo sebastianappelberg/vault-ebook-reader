@@ -1707,18 +1707,23 @@ describe("full reader lifecycle", () => {
     s.view().scrollTo(1);
     await settle();
     expect(s.bannerText()).toBe("");
+    const closeMenu = () => {
+      document.dispatchEvent(new Event("pointerdown", { cancelable: true }));
+      document.dispatchEvent(new Event("pointerup", { cancelable: true }));
+      document.dispatchEvent(new MouseEvent("click", { cancelable: true, detail: 1 }));
+    };
     s.pressBtn("More", s.topBar());
     await settle();
     expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(3);
     expect(document.querySelector('[aria-checked="true"]')).toBeNull();
-    document.dispatchEvent(new Event("pointerdown"));
+    closeMenu();
     expect(s.notify.mock.calls).toEqual([["This book's shelf couldn't be loaded: busy"]]);
 
     notes.mockRestore();
     s.pressBtn("More", s.topBar()); // reads it again
     await settle();
     expect([...document.querySelectorAll('[aria-checked="true"]')].map(item => item.textContent)).toEqual(["To Read", "Favorite"]);
-    document.dispatchEvent(new Event("pointerdown"));
+    closeMenu();
     expect(s.bannerText()).toContain("Finished reading?");
 
     // What was known doesn't count after a later failure, and that is told again.

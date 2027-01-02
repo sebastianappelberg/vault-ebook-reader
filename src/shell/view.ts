@@ -1,7 +1,7 @@
 import { FileView, getLanguage, Menu, Notice, type TFile, type WorkspaceLeaf } from "obsidian";
 import type { BookRef, CreateView, Format, Services } from "../contract";
 import { formatOf } from "../shared";
-import { logError } from "../ui";
+import { logError, showGuardedMenu, type MenuGuard } from "../ui";
 import { type MenuAction, Reader } from "./reader";
 import type { Settings } from "./settings";
 
@@ -19,13 +19,17 @@ export interface ReaderContext {
 export class ReaderView extends FileView {
   override allowNoFile = false;
   reader: Reader | null = null;
+  private activeMenu: { hide(): void; disarm(): void } | null = null;
   private readonly context: ReaderContext;
 
   constructor(leaf: WorkspaceLeaf, context: ReaderContext) {
     super(leaf);
     this.context = context;
     this.navigation = true;
-    this.register(this.containerEl.onWindowMigrated(() => this.reader?.windowChanged()));
+    this.register(this.containerEl.onWindowMigrated(() => {
+      this.closeActiveMenu();
+      this.reader?.windowChanged();
+    }));
     this.registerEvent(this.app.workspace.on("active-leaf-change", active => {
       if (active !== this.leaf) {
         this.reader?.exitFullScreen();
@@ -63,7 +67,7 @@ export class ReaderView extends FileView {
       openNote: book => this.context.openNote(book),
       copyReport: () => this.context.copyReport(),
       language: () => getLanguage(),
-      openMenu: (event, items) => this.showMenu(event, items),
+      openMenu: (event, items, anchor) => this.showMenu(event, items, anchor),
       onFullScreen: active => this.setFullScreen(active),
       read: () => this.app.vault.readBinary(file),
       createView: () => this.context.createView(format),
@@ -78,15 +82,24 @@ export class ReaderView extends FileView {
   }
 
   override async onUnloadFile() {
+    this.closeActiveMenu();
     this.reader?.destroy();
     this.reader = null;
     this.setFullScreen(false);
   }
 
   override async onClose() {
+    this.closeActiveMenu();
     this.reader?.destroy();
     this.reader = null;
     this.setFullScreen(false);
+  }
+
+  private closeActiveMenu() {
+    const active = this.activeMenu;
+    this.activeMenu = null;
+    active?.disarm();
+    active?.hide();
   }
 
   override async onRename(file: TFile) {
@@ -123,16 +136,41 @@ export class ReaderView extends FileView {
     this.containerEl.classList.toggle("ver-fullscreen-leaf", active);
   }
 
-  private showMenu(event: MouseEvent, items: readonly MenuAction[]) {
+  private showMenu(event: MouseEvent, items: readonly MenuAction[], anchor?: HTMLElement) {
+    this.activeMenu?.disarm();
+    this.activeMenu = null;
     const menu = new Menu();
+    let guard: MenuGuard | undefined;
     for (const item of items) {
       menu.addItem(menuItem => {
         menuItem.setTitle(item.label);
         if (item.icon) menuItem.setIcon(item.icon);
         if (item.checked !== undefined) menuItem.setChecked(item.checked);
-        menuItem.onClick(() => item.onClick());
+        menuItem.onClick(() => {
+          guard?.disarm();
+          item.onClick();
+        });
       });
     }
-    menu.showAtMouseEvent(event);
+    const doc = this.contentEl.ownerDocument;
+    const active = {
+      hide: () => { menu.hide(); },
+      disarm: () => { guard?.disarm(); },
+    };
+    this.activeMenu = active;
+    guard = showGuardedMenu(doc, menu, () => {
+      if (anchor?.isConnected) {
+        const rect = anchor.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          menu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
+          return;
+        }
+      }
+      menu.showAtMouseEvent(event);
+    }, {
+      onHide: () => {
+        if (this.activeMenu === active) this.activeMenu = null;
+      },
+    });
   }
 }

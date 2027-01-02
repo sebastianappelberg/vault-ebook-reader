@@ -1,7 +1,7 @@
 // Obsidian's tab for the library, plus its ribbon icon and command.
 import { ItemView, Menu, Notice, TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
 import type { Services } from "../contract";
-import { logError } from "../ui";
+import { logError, showGuardedMenu, type MenuGuard } from "../ui";
 import { bookGeneration } from "./state";
 import { LIBRARY_VIEW_TYPE } from "./store";
 import { LibraryUI, type LibraryHost, type LibraryMenuItem } from "./ui";
@@ -16,46 +16,10 @@ const shorten = (title: string) => {
   return characters.length > 60 ? characters.slice(0, 59).join("").trimEnd() + "…" : title;
 };
 
-// Obsidian dismisses menus on press, but the release can click what was underneath.
-// Keep the guard through that click only. A new press or keyboard activation is independent.
-function guardOutsidePress(menu: Menu, win: Window & typeof globalThis, element: Element) {
-  const guard = new win.AbortController();
-  const options = { capture: true, passive: false, signal: guard.signal };
-  const stop = (event: Event) => {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  };
-  const outside = (event: PointerEvent) => {
-    if (event.composedPath().includes(element)) return;
-    guard.abort(); // onHide can wait for a phone sheet to finish sliding out
-    stop(event);
-    menu.hide();
-    const release = new win.AbortController();
-    const capture = { ...options, signal: release.signal };
-    const clear = () => release.abort();
-    win.addEventListener("pointerdown", clear, capture);
-    win.addEventListener("pointercancel", clear, capture);
-    win.addEventListener("blur", clear, { signal: release.signal });
-    win.addEventListener("touchstart", stop, capture);
-    win.addEventListener("contextmenu", stop, capture);
-    win.addEventListener("pointerup", e => {
-      stop(e);
-      win.setTimeout(clear, 500); // a drag or cancelled tap can end without a click
-    }, capture);
-    win.addEventListener("click", e => {
-      if (!e.detail) return;
-      stop(e);
-      clear();
-    }, capture);
-  };
-  win.addEventListener("pointerdown", outside, options);
-  menu.onHide(() => guard.abort());
-  return guard;
-}
-
 export class LibraryView extends ItemView {
   override navigation = true;
   private ui: LibraryUI | null = null;
+  private activeMenu: { hide(): void; disarm(): void } | null = null;
   private readonly services: Services;
 
   constructor(leaf: WorkspaceLeaf, services: Services) {
@@ -87,8 +51,16 @@ export class LibraryView extends ItemView {
   }
 
   override async onClose() {
+    this.closeActiveMenu();
     this.ui?.destroy();
     this.ui = null;
+  }
+
+  private closeActiveMenu() {
+    const active = this.activeMenu;
+    this.activeMenu = null;
+    active?.disarm();
+    active?.hide();
   }
 
   private async openNote(notePath: string): Promise<void> {
@@ -132,8 +104,10 @@ export class LibraryView extends ItemView {
   }
 
   private showMenu(anchor: { x: number; y: number } | HTMLElement, items: LibraryMenuItem[], title?: string) {
+    this.activeMenu?.disarm();
+    this.activeMenu = null;
     const menu = new Menu();
-    let guard: AbortController | undefined;
+    let guard: MenuGuard | undefined;
     const label = (text: string) => menu.addItem(item => item.setTitle(text).setIsLabel(true));
     if (title) label(shorten(title));
     for (const [i, entry] of items.entries()) {
@@ -146,22 +120,29 @@ export class LibraryView extends ItemView {
         if (entry.icon) item.setIcon(entry.icon);
         if (entry.checked !== undefined) item.setChecked(entry.checked);
         item.onClick(() => {
-          guard?.abort();
+          guard?.disarm();
           entry.onClick();
         });
       });
     }
     const doc = this.contentEl.ownerDocument;
-    // OS-native menus consume outside presses themselves. Only guard a newly mounted DOM menu.
-    const existing = new Set(doc.querySelectorAll(".menu"));
-    if ("getBoundingClientRect" in anchor) {
-      const rect = anchor.getBoundingClientRect();
-      menu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
-    } else {
-      menu.showAtPosition(anchor, doc);
-    }
-    const element = [...doc.querySelectorAll(".menu")].find(el => !existing.has(el));
-    if (element && doc.defaultView) guard = guardOutsidePress(menu, doc.defaultView, element);
+    const active = {
+      hide: () => { menu.hide(); },
+      disarm: () => { guard?.disarm(); },
+    };
+    this.activeMenu = active;
+    guard = showGuardedMenu(doc, menu, () => {
+      if ("getBoundingClientRect" in anchor) {
+        const rect = anchor.getBoundingClientRect();
+        menu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
+      } else {
+        menu.showAtPosition(anchor, doc);
+      }
+    }, {
+      onHide: () => {
+        if (this.activeMenu === active) this.activeMenu = null;
+      },
+    });
   }
 }
 

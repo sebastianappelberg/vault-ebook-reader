@@ -6,7 +6,7 @@ import type {
   Library, Place, Placement, PlaceStore, SearchHit, Shelf, TocItem,
 } from "../contract";
 import { formatOf, newHighlight, newId, sha256Hex } from "../shared";
-import { COLORS, iconButton, isolateTouch, logError, roomOf, setRoom, slider, type IconButton } from "../ui";
+import { COLORS, iconButton, isolateTouch, logError, roomOf, setRoom, showGuardedMenu, slider, type IconButton, type MenuGuard } from "../ui";
 import { type AppearanceHandle, openAppearanceSheet } from "./appearance";
 import { ChangedElsewhere, type CommentHandle, MaybeSaved, openCommentSheet } from "./comment";
 import { openPanelSheet, type PanelHandle, type PanelTab } from "./panel";
@@ -45,7 +45,7 @@ export interface ReaderOptions {
   openLibrary?(): Promise<void>;
   openNote?(book: BookRef): Promise<void>;
   copyReport?(): Promise<void>;
-  openMenu?(event: MouseEvent, items: readonly MenuAction[]): void;
+  openMenu?(event: MouseEvent, items: readonly MenuAction[], anchor?: HTMLElement): void;
   onFullScreen?(active: boolean): void;
   language?(): string;
   openExternal?(url: string): void;
@@ -1863,8 +1863,9 @@ export class Reader {
   private async openMenu(event: MouseEvent) {
     if (this.menuWaits) return;
     const doc = this.options.root.ownerDocument;
-    const anchor = event.currentTarget instanceof doc.defaultView!.HTMLElement
-      ? event.currentTarget.getBoundingClientRect()
+    const button = event.currentTarget instanceof doc.defaultView!.HTMLElement ? event.currentTarget : null;
+    const anchor = button
+      ? button.getBoundingClientRect()
       : { right: event.clientX, bottom: event.clientY };
     if (this.book && (this.shelf === undefined || this.favorite === undefined)) {
       // Not for long, though: in a large vault this can take a while, and the menu has more than the shelf.
@@ -1927,7 +1928,7 @@ export class Reader {
     }
 
     if (this.options.openMenu) {
-      this.options.openMenu(event, items);
+      this.options.openMenu(event, items, button ?? undefined);
       return;
     }
     this.showFallbackMenu(anchor, items);
@@ -1936,44 +1937,64 @@ export class Reader {
   private showFallbackMenu(anchor: { right: number; bottom: number }, items: readonly MenuAction[]) {
     this.closeFallbackMenu();
     const doc = this.options.root.ownerDocument;
-    const menu = doc.createElement("div");
-    menu.className = "menu ver-menu";
-    menu.setAttribute("role", "menu");
-    for (const item of items) {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = "menu-item";
-      btn.setAttribute("role", "menuitem");
-      btn.textContent = item.label;
-      if (item.checked) {
-        btn.classList.add("is-checked");
-        btn.setAttribute("aria-checked", "true");
-      }
-      btn.addEventListener("click", () => {
-        this.closeFallbackMenu();
-        item.onClick();
-      });
-      menu.append(btn);
-    }
-    menu.style.top = `${Math.max(8, anchor.bottom + 4)}px`;
-    menu.style.right = `${Math.max(8, (doc.defaultView?.innerWidth ?? 800) - anchor.right)}px`;
-    doc.body.append(menu);
-    this.fallbackMenu = menu;
-
-    const onPointerDown = (e: Event) => {
-      if (!menu.contains(e.target as Node)) this.closeFallbackMenu();
-    };
+    let onHide: (() => void) | null = null;
+    let guard: MenuGuard | undefined;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        this.closeFallbackMenu();
+        close();
       }
     };
-    doc.addEventListener("pointerdown", onPointerDown, true);
-    doc.addEventListener("keydown", onKey, true);
+    const close = () => {
+      const menu = this.fallbackMenu;
+      this.fallbackMenu = null;
+      const cleanup = this.cleanupFallbackMenu;
+      this.cleanupFallbackMenu = null;
+      cleanup?.();
+      menu?.remove();
+      const cb = onHide;
+      onHide = null;
+      cb?.();
+    };
+    const adapter = {
+      hide: close,
+      onHide: (callback: () => void) => { onHide = callback; },
+    };
+    guard = showGuardedMenu(doc, adapter, () => {
+      const menu = doc.createElement("div");
+      menu.className = "menu ver-menu";
+      menu.setAttribute("role", "menu");
+      for (const item of items) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "menu-item";
+        btn.setAttribute("role", "menuitem");
+        btn.textContent = item.label;
+        if (item.checked) {
+          btn.classList.add("is-checked");
+          btn.setAttribute("aria-checked", "true");
+        }
+        btn.addEventListener("click", () => {
+          guard?.disarm();
+          close();
+          item.onClick();
+        });
+        menu.append(btn);
+      }
+      menu.style.top = `${Math.max(8, anchor.bottom + 4)}px`;
+      menu.style.right = `${Math.max(8, (doc.defaultView?.innerWidth ?? 800) - anchor.right)}px`;
+      doc.body.append(menu);
+      this.fallbackMenu = menu;
+      doc.addEventListener("keydown", onKey, true);
+    });
+    if (!this.fallbackMenu) {
+      doc.removeEventListener("keydown", onKey, true);
+      guard.disarm();
+      return;
+    }
     this.cleanupFallbackMenu = () => {
-      doc.removeEventListener("pointerdown", onPointerDown, true);
+      guard?.disarm();
       doc.removeEventListener("keydown", onKey, true);
     };
   }
