@@ -782,7 +782,7 @@ describe("whatever a backup says", () => {
         const known = Array.from({ length: 2 }, () => ({ data: some(DOC_KEYS.filter(key => !/time|favorite|status|pages/.test(key)), 0.3), item: some(["uris", "title", "path", "x"], 0.4) }));
         const docs = Array.from({ length: 1 + Math.floor(next() * 4) }, () => {
           const { data, item } = pick(known);
-          const more = [["doc_position", pick(["0.2", "0.7", "null"])], ["doc_last_read_time", pick(["null", "1600000000", "1700000000"])], ["favorite", pick(["true", "false"])], ["status", pick(['"to-read"', '"finished"', "null"])]] as [string, string][];
+          const more = [["doc_position", pick(["0.2", "0.7", "null"])], ["doc_last_read_time", pick(["null", "1600000000", "1700000000"])], ["favorite", pick(["true", "false"])], ["status", pick(['"to-read"', '"reading-now"', '"finished"', "null"])]] as [string, string][];
           const hash = next() < 0.3 ? pick([ownHash, JSON.stringify("f".repeat(64))]) : null; // the same for books with other titles
           return object([
             ["data", object([...data.filter(([key]) => !hash || key !== "doc_sha256"), ...hash ? [["doc_sha256", hash] as [string, string]] : [], ...more])],
@@ -807,7 +807,7 @@ describe("whatever a backup says", () => {
           const different = new Map(cited.map(value => [plain(value), value]));
           const data = entries.map(entry => entry["data"] as Record<string, number | string | boolean | null>);
           const places = data.filter(({ doc_position }) => doc_position !== null).map(({ doc_last_read_time, doc_position }) => [Number(doc_last_read_time), Number(doc_position)] as const).sort(([a, b], [c, d]) => c - a || d - b);
-          const status = ["finished", "to-read"].find(status => data.some(one => one["status"] === status));
+          const status = ["finished", "reading-now", "to-read"].find(status => data.some(one => one["status"] === status));
           const favorite = data.some(one => one["favorite"] === true);
           if (!different.size && !places.length && !status && !favorite) { expect(book, text).toBeUndefined(); continue; }
           expect(book, text).toMatchObject({ progress: places[0]?.[1] ?? null, shelf: status === "finished" ? "have-read" : status ?? null, favorite });
@@ -1265,6 +1265,15 @@ describe("runImport", () => {
     }, citations }] })).books[0]!;
     const run = async (services: ReturnType<typeof fakeServices>, book: BackupBook, target: LibraryBook | null = null) =>
       runImport([{ book, target }], { services, readBook: async () => BOOK_BYTES });
+
+    it("imports an explicit Reading Now shelf and keeps it when connecting the note", async () => {
+      const services = fakeServices();
+      expect(await backup({ doc_to_read_time: null })).toMatchObject({ progress: 0.4, shelf: null });
+      await run(services, await backup({ doc_status: "reading_now" }));
+      expect(services.highlights.all).toMatchObject([{ sha256: null, shelf: "reading-now", favorite: true }]);
+      await run(services, await backup({ doc_status: "finished" }), vaultBook);
+      expect(services.highlights.all).toMatchObject([{ sha256: BOOK_SHA, shelf: "reading-now", favorite: true }]);
+    });
 
     it("keeps them once, and lets only newer progress replace older", async () => {
       const services = fakeServices();

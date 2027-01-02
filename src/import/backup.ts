@@ -572,14 +572,14 @@ function mergeBooks(list: readonly BackupBook[]): BackupBook {
   // The place that was read last, and of two from the same time the further one.
   const place = [...list].sort((a, b) => Number(b.progress !== null) - Number(a.progress !== null)
     || latest(a.lastReadTime, b.lastReadTime) || (b.progress ?? 0) - (a.progress ?? 0))[0]!;
-  const finished = list.some(book => book.finished);
+  const shelf = (["have-read", "reading-now", "to-read"] as const).find(value => list.some(book => book.shelf === value)) ?? null;
   return {
     ...list[0]!,
     titles: all(book => book.titles), authors: all(book => book.authors), sha256: all(book => book.sha256),
     exactNames: all(book => book.exactNames), possibleNames: all(book => book.possibleNames),
     progress: place.progress, lastReadTime: place.lastReadTime,
-    finished, finishedTime: list.map(book => book.finishedTime).sort(latest)[0]!,
-    shelf: finished ? "have-read" : list.find(book => book.shelf)?.shelf ?? null,
+    finished: shelf === "have-read", finishedTime: list.map(book => book.finishedTime).sort(latest)[0]!,
+    shelf,
     favorite: list.some(book => book.favorite),
   };
 }
@@ -663,6 +663,10 @@ function extractShelf(objects: readonly Record<string, unknown>[], finishedTime:
     || firstBool(objects, ["have_read", "doc_have_read", "is_finished", "finished"])
     || ["have-read", "have_read", "finished", "read"].includes(statusStr);
   if (finished) return { finished: true, shelf: "have-read" };
+  const readingNow = firstTimestamp(objects, ["doc_reading_now_time", "reading_now_time"]) !== null
+    || firstBool(objects, ["reading_now", "doc_reading_now"])
+    || ["reading-now", "reading_now", "reading now", "reading"].includes(statusStr);
+  if (readingNow) return { finished: false, shelf: "reading-now" };
   const toRead = firstTimestamp(objects, ["doc_to_read_time", "to_read_time"]) !== null
     || firstBool(objects, ["to_read", "doc_to_read"])
     || ["to-read", "to_read", "want_to_read"].includes(statusStr);

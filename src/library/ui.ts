@@ -43,6 +43,7 @@ export interface LibraryHost {
 const SHELF_CHOICES: readonly { value: ShelfFilter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "to-read", label: "To Read" },
+  { value: "reading-now", label: "Reading Now" },
   { value: "have-read", label: "Have Read" },
   { value: "favorites", label: "Favorites" },
 ];
@@ -70,7 +71,7 @@ const LONG_PRESS_MS = 500;
 const MOVE_CANCEL_PX = 10;
 
 function shelfLabel(shelf: Shelf): string {
-  return shelf === "to-read" ? "To Read" : "Have Read";
+  return SHELF_CHOICES.find(choice => choice.value === shelf)!.label;
 }
 
 function progressPercent(place: SavedPlace | null): number | null {
@@ -727,6 +728,11 @@ export class LibraryUI {
   }
 
   private bindBookGestures(target: HTMLElement, item: BookItem) {
+    // A new press is deliberate even just after a long press on this book.
+    target.addEventListener("pointerdown", () => {
+      this.suppressClickPath = null;
+      this.suppressContextUntil = 0;
+    });
     target.addEventListener("contextmenu", event => {
       event.preventDefault();
       if (performance.now() < this.suppressContextUntil) return;
@@ -903,6 +909,12 @@ export class LibraryUI {
         icon: "book-marked",
         checked: item.shelf === "to-read",
         onClick: () => void this.setBookShelf(item, { shelf: "to-read" }, menuStamp, menuGen),
+      },
+      {
+        label: "Reading Now",
+        icon: "book-open",
+        checked: item.shelf === "reading-now",
+        onClick: () => void this.setBookShelf(item, { shelf: "reading-now" }, menuStamp, menuGen),
       },
       {
         label: "Have Read",

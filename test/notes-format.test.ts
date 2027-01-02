@@ -1436,6 +1436,16 @@ describe("setShelfProperties and attachNote", () => {
     expect(setShelfProperties(inlineComment, { shelf: null, favorite: false }))
       .toBe(`---\nbook-sha256: ${SHA}\n# owner reminder\n# star\n---\n`);
 
+    const original = inlineComment.replace("status:", "custom: [one, two]\nstatus:") + "\nMy text\n";
+    const reading = setShelfProperties(original, { shelf: "reading-now" });
+    expect(reading).toBe(original.replace("to-read", "reading-now"));
+    expect(parseBookNote("Book.md", reading)).toMatchObject({ shelf: "reading-now", favorite: true });
+    expect(fillIn(reading, { shelf: "have-read" })).toBe(reading);
+    expect(setShelfProperties(reading, { shelf: null })).toBe(original.replace("status: to-read ", ""));
+    const custom = original.replace("to-read", "reading");
+    expect(parseBookNote("Book.md", custom).shelf).toBeNull();
+    expect(fillIn(custom, { shelf: "reading-now" })).toBe(custom);
+
     const scalarWithIndentedComment = `---\nbook-sha256: ${SHA}\nstatus: to-read\n  # keep owner text\ncustom: ok\n---\n`;
     expect(setShelfProperties(scalarWithIndentedComment, { shelf: "have-read" }))
       .toBe(`---\nbook-sha256: ${SHA}\nstatus: have-read\n  # keep owner text\ncustom: ok\n---\n`);

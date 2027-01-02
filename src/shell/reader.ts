@@ -1857,6 +1857,12 @@ export class Reader {
           onClick: () => void this.setShelf({ shelf: shelf === "to-read" ? null : "to-read" }),
         },
         {
+          label: "Reading Now",
+          icon: "book-open",
+          ...(shelf !== undefined && { checked: shelf === "reading-now" }),
+          onClick: () => void this.setShelf({ shelf: shelf === "reading-now" ? null : "reading-now" }),
+        },
+        {
           label: "Have Read",
           icon: "check-circle",
           ...(shelf !== undefined && { checked: shelf === "have-read" }),

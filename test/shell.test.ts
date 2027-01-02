@@ -520,9 +520,14 @@ describe("full reader lifecycle", () => {
     expect(s.store.all[0]?.shelf).toBe("have-read");
 
     s.pressBtn("More", s.topBar());
+    s.pressBtn("Reading Now", document.querySelector(".menu")!);
+    await settle();
+    expect(s.store.all[0]?.shelf).toBe("reading-now");
+
+    s.pressBtn("More", s.topBar());
     s.pressBtn("Favorite", document.querySelector(".menu")!);
     await settle();
-    expect(s.store.all[0]?.favorite).toBe(true);
+    expect(s.store.all[0]).toMatchObject({ shelf: "reading-now", favorite: true });
 
     s.pressBtn("More", s.topBar());
     s.pressBtn("Open book note", document.querySelector(".menu")!);

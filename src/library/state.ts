@@ -1,9 +1,9 @@
 // Persisted view preferences for the library tab, stored in localStorage on this device.
-import type { Library } from "../contract";
+import type { Library, Shelf } from "../contract";
 
 export type LibraryTab = "books" | "quotes";
 export type BookViewMode = "grid" | "list";
-export type ShelfFilter = "all" | "to-read" | "have-read" | "favorites";
+export type ShelfFilter = "all" | Shelf | "favorites";
 export type BookSort = "recent" | "title" | "author" | "added";
 export type BookGroup = "none" | "author" | "format";
 export type QuoteSort = "newest" | "book";
@@ -21,7 +21,7 @@ export const PREFS_KEY = "vault-ebook-reader:library-prefs";
 
 const TABS: readonly LibraryTab[] = ["books", "quotes"];
 const VIEW_MODES: readonly BookViewMode[] = ["grid", "list"];
-const SHELVES: readonly ShelfFilter[] = ["all", "to-read", "have-read", "favorites"];
+const SHELVES: readonly ShelfFilter[] = ["all", "to-read", "reading-now", "have-read", "favorites"];
 const SORTS: readonly BookSort[] = ["recent", "title", "author", "added"];
 const GROUPS: readonly BookGroup[] = ["none", "author", "format"];
 const QUOTE_SORTS: readonly QuoteSort[] = ["newest", "book"];

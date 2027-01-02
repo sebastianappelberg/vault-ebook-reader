@@ -126,8 +126,7 @@ export function filterAndSortBooks(
 ): BookItem[] {
   const query = normalizeSearch(options.search);
   const filtered = items.filter(item => {
-    if (options.shelf === "to-read" && item.shelf !== "to-read") return false;
-    if (options.shelf === "have-read" && item.shelf !== "have-read") return false;
+    if (options.shelf !== "all" && options.shelf !== "favorites" && item.shelf !== options.shelf) return false;
     if (options.shelf === "favorites" && !item.favorite) return false;
     if (!query) return true;
     const haystack = normalizeSearch(`${item.book.title} ${item.book.author} ${item.book.path}`);

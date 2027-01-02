@@ -95,7 +95,7 @@ export type OpenBookFile = (data: ArrayBuffer) => Promise<BookFile>;
 
 export interface BookRef { path: string; sha256: string; title: string; author: string }   // `author` is "" if unknown
 
-export type Shelf = "to-read" | "have-read";
+export type Shelf = "to-read" | "reading-now" | "have-read";
 /** How far ReadEra was, 0 to 1, and when (ISO 8601, UTC; null if the backup doesn't say). */
 export interface ImportedProgress { pos: number; time: string | null }
 /** One book note. `sha256` is null while an imported book has no file in the vault. */
@@ -218,7 +218,7 @@ export interface Services {
 
 **Removing** now takes the callout out as well if it was edited by hand, provided the entry reads the same as `shown`: the owner saw exactly that text and chose to delete it. Anything else in the note stays. The other conditions for refusing stay.
 
-**Shelves** are the properties `status: to-read` or `status: have-read`, and `favorite: true`. Only those lines are added, changed or taken out; the rest of the properties stays byte for byte. A book without a note gets one. An unknown `status` of the owner's is left alone until they choose a shelf. If a book has several notes, a rare leftover of syncing or copying, a change goes to all of them; if one can't be written, that is reported and those already changed are put back where that is safe. Files in a vault can't be changed together atomically, so if the app is closed between two of those notes they may differ, also when shelf and favorite change together. Nothing is lost, the library shows a valid shelf, and choosing the shelf or favorite again brings all notes back in line.
+**Shelves** use one property, `status: to-read`, `status: reading-now` or `status: have-read`. The library and reader offer all three choices. Opening a book leaves its shelf unchanged. `favorite: true` is independent. Only those lines are added, changed or taken out; the rest of the properties stays byte for byte. A book without a note gets one. An unknown `status` of the owner's is left alone until they choose a shelf. If a book has several notes, a rare leftover of syncing or copying, a change goes to all of them; if one can't be written, that is reported and those already changed are put back where that is safe. Files in a vault can't be changed together atomically, so if the app is closed between two of those notes they may differ, also when shelf and favorite change together. Nothing is lost, the library shows a valid shelf, and choosing the shelf or favorite again brings all notes back in line.
 
 **Title and author** are written as `title` and `author` when a note is created, and never changed afterwards.
 
@@ -262,8 +262,8 @@ Accepted limits: a failed Adjust has to be drawn again. A newer place that is sy
 ## The library
 
 - A tab of its own, opened by a ribbon icon, a command and the reader's back button. Obsidian restores it.
-- A grid of covers with title, author and progress, or a list. Recently read first; also by title, author, date added. Shelves as tabs: All, To Read, Have Read, Favorites. Search over title, author and file name. Grouping by author or format. The choice is remembered on this device.
-- A long press or right click, or a button on the book, opens a menu: shelves, favorite, open the note, show in the file list.
+- A grid of covers with title, author and progress, or a list. Recently read first; also by title, author, date added. Shelves as tabs: All, To Read, Reading Now, Have Read, Favorites. Search over title, author and file name. Grouping by author or format. The choice is remembered on this device.
+- A long press or right click, or a button on the book, opens Obsidian’s menu with shelves, favorite, open the note and show in the file list. The first outside press, including its release, only dismisses a library menu.
 - On every device, the menu of a book has its title at the top, shortened if it is long, as on a phone the menu covers the book. Sorting and grouping are in one menu. All filters are visible without a swipe: on narrow screens the colours have no names.
 - A book without a cover gets one drawn from its title and author.
 - **Reading files in the background** is done one at a time, only while the library or the reader is open, never while the reader is loading or being scrolled. On phones and tablets, files over 60 MB are read only when they are opened. Results are kept in IndexedDB, by path, size and time.
@@ -275,7 +275,7 @@ From the library's menu and a command. The backup is chosen with the system's fi
 
 1. **Read** the zip's `library.json`. Known from the owner's public tool: `docs[]` with `data.doc_file_name_title`, `data.doc_have_read_time`, `data.doc_last_read_time`, and `citations[]` with `note_body`, `note_extra`, `note_page`, `note_index` (0 to 1). Everything else is unconfirmed: use what is there defensively, and never fail on what is missing or strange. Any value can be of any type, and is checked before it's used as text. Only JSON without any list of books is refused.
    - **File names** are all texts in the book's entry, outside its highlights, whose last part ends in `.epub` or `.pdf`, whatever the field and however deep.
-   - **Entries with the same id (step 4) are one book.** It gets the highlights of all, the reading place that was read last (the further one if the times are the same), and a shelf or favorite if any has one; Have Read goes before To Read. A highlight that is there more than once, exactly the same with its comment, is one highlight and counts once.
+   - **Entries with the same id (step 4) are one book.** It gets the highlights of all, the reading place that was read last (the further one if the times are the same), and a shelf or favorite if any has one; Have Read takes precedence over Reading Now, then To Read. Reading Now requires an explicit shelf indication. Progress alone leaves the shelf unset. A highlight that is there more than once, exactly the same with its comment, is one highlight and counts once.
 2. **Match** each book to a file of the vault, in this order:
    - **An earlier import.** It's known by a note that has a highlight of the same id, and its file by its hash, never by its path. It comes first because the owner may have chosen that file, and in another one its highlights would be there twice. It's certain only if the backup has a hash of the book's file, which is then in the id. Without one it's only suggested: "Used last time, please check". It's uncertain too if the highlights are in notes of several books, and if its file can't be found, no other one is certain.
    - **The hash**, if the backup has one. The one file that has it is certain.

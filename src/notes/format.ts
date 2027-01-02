@@ -863,7 +863,7 @@ export function parseBookNote(path: string, text: string): BookNote {
           author = value;
         } else if (key === "status" && shelf === null) {
           const prop = inspectSimpleYamlProperty(note.lines, i, fm.end, rest, indent.length);
-          if (prop.simple && (prop.value === "to-read" || prop.value === "have-read")) shelf = prop.value;
+          if (prop.simple && isShelf(prop.value)) shelf = prop.value;
           else if (!prop.simple || hasValue(rest)) own.push("status");
         } else if (key === "favorite") {
           const prop = inspectSimpleYamlProperty(note.lines, i, fm.end, rest, indent.length);
@@ -1442,9 +1442,13 @@ export function yieldShelf(text: string, others: readonly BookNote[]): string {
   });
 }
 
+function isShelf(value: string | null | undefined): value is Shelf {
+  return value === "to-read" || value === "reading-now" || value === "have-read";
+}
+
 /**
  * Updates only `status` and `favorite` inside the note's frontmatter, leaving every other line byte for byte.
- * Leaves an unknown owner `status` alone unless `shelf` is explicitly `"to-read"` or `"have-read"`.
+ * Leaves an unknown owner `status` alone unless the owner chooses a shelf.
  */
 export function setShelfProperties(text: string, change: { shelf?: Shelf | null; favorite?: boolean }): string {
   if (change.shelf === undefined && change.favorite === undefined) return text;
@@ -1474,10 +1478,10 @@ export function setShelfProperties(text: string, change: { shelf?: Shelf | null;
       sawStatus = true;
       const prop = inspectSimpleYamlProperty(note.lines, i, fm.end, parsed.rest, indent.length);
       if (!prop.simple) throw new Error("the note's status property uses custom YAML formatting; edit it in the note");
-      if (change.shelf === "to-read" || change.shelf === "have-read") {
+      if (isShelf(change.shelf)) {
         body.push(`${indent}status: ${change.shelf}${prop.comment}${lineEnding}`);
       } else {
-        if (prop.value !== "to-read" && prop.value !== "have-read") body.push(rawLine);
+        if (!isShelf(prop.value)) body.push(rawLine);
         else if (prop.comment) body.push(`${indent}${prop.comment.trimStart()}${lineEnding}`);
       }
       continue;
@@ -1500,7 +1504,7 @@ export function setShelfProperties(text: string, change: { shelf?: Shelf | null;
     body.push(rawLine);
   }
 
-  if (!sawStatus && (change.shelf === "to-read" || change.shelf === "have-read")) {
+  if (!sawStatus && isShelf(change.shelf)) {
     body.push(`${indent}status: ${change.shelf}${end}`);
   }
   if (!sawFavorite && change.favorite === true) {

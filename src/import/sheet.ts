@@ -389,6 +389,7 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
       metaParts.push(formatHighlights(book.citations.length));
       if (book.progress !== null) metaParts.push(`${Math.round(book.progress * 100)} %`);
       if (book.finished) metaParts.push("Finished");
+      else if (book.shelf === "reading-now") metaParts.push("Reading Now");
       else if (book.shelf === "to-read") metaParts.push("To Read");
       if (book.favorite) metaParts.push("Favorite");
       el(card, "div", "ver-import-book-meta", metaParts.join(" · "));
@@ -580,6 +581,7 @@ export function openImportSheet(options: ImportSheetOptions): Sheet {
       const extras: string[] = [];
       if (item.progressSaved) extras.push("Progress saved");
       if (item.shelfSet === "have-read") extras.push("Marked Have Read");
+      else if (item.shelfSet === "reading-now") extras.push("Marked Reading Now");
       else if (item.shelfSet === "to-read") extras.push("Marked To Read");
       if (item.favoriteSet) extras.push("Marked Favorite");
       if (extras.length > 0) el(row, "div", "ver-import-book-reason", extras.join(" · "));

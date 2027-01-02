@@ -123,7 +123,7 @@ export type OpenBookFile = (data: ArrayBuffer) => Promise<BookFile>;
 /** `author` is "" if unknown. */
 export interface BookRef { path: string; sha256: string; title: string; author: string }
 
-export type Shelf = "to-read" | "have-read";
+export type Shelf = "to-read" | "reading-now" | "have-read";
 /** How far ReadEra was, 0 to 1, and when (ISO 8601, UTC; null if the backup doesn't say). */
 export interface ImportedProgress { pos: number; time: string | null }
 /** One book note. `sha256` is null while an imported book has no file in the vault. */

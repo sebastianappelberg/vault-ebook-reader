@@ -130,7 +130,11 @@ describe("LibraryUI", () => {
 
     // Clear search and filter by Favorites
     m.container.querySelector<HTMLButtonElement>('button[aria-label="Clear book search"]')!.click();
-    m.container.querySelector<HTMLButtonElement>(".ver-shelf-tabs button:nth-child(4)")!.click(); // Favorites
+    const tabs = [...m.container.querySelectorAll<HTMLButtonElement>(".ver-shelf-tabs button")];
+    expect(tabs.map(tab => tab.textContent)).toEqual(["All", "To Read", "Reading Now", "Have Read", "Favorites"]);
+    tabs.find(tab => tab.textContent === "Reading Now")!.click();
+    expect(m.container.querySelectorAll(".ver-book-card")).toHaveLength(0);
+    tabs.find(tab => tab.textContent === "Favorites")!.click();
     expect(m.container.querySelectorAll(".ver-book-card")).toHaveLength(1);
     expect(m.container.textContent).toContain("The Lighthouse That Wasn't");
 

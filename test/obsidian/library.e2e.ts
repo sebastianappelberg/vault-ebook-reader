@@ -67,16 +67,24 @@ it("opens the library tab, indexes books in the background, restores across rest
   await app.until("quotes pane", `return document.querySelector(".ver-quotes-list, .ver-library-empty")`);
   await app.press("Books");
 
-  // Book menu opens Obsidian's native .menu
-  await app.press(`Actions for ${EPUB.title}`);
+  // Open the native menu from the keyboard.
+  await app.run(`document.querySelector('[aria-label="Actions for ${EPUB.title}"]').focus()`);
+  for (const type of ["keyDown", "keyUp"]) await app.cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : "" });
   await app.until("native menu", `return document.querySelector(".menu")`);
   const menuItems = await app.run<string[]>(`return [...document.querySelectorAll(".menu-item")].map(e => e.textContent.trim())`);
   expect(menuItems).toContain("To Read");
+  expect(menuItems).toContain("Reading Now");
   expect(menuItems).toContain("Have Read");
   expect(menuItems).toContain("Favorite");
   expect(menuItems).toContain("Show in file list");
   await app.press("Show in file list");
   await app.until("menu closes", `return !document.querySelector(".menu")`);
+
+  await app.press(`Actions for ${EPUB.title}`);
+  await app.press("Reading Now");
+  await app.until("Reading Now saved", `return (await ${SERVICES}.highlights.notes())[0]?.shelf === "reading-now"`);
+  await app.press("Reading Now");
+  await app.until("only the chosen book", `return document.querySelectorAll(".ver-book-row").length === 1 && testing.control(${JSON.stringify(EPUB.title)})`);
 
   // Library menu -> Import from ReadEra starts without uncaught errors
   await app.press("Library menu");
@@ -85,11 +93,15 @@ it("opens the library tab, indexes books in the background, restores across rest
 
   // Restart Obsidian: library tab is restored automatically
   await app.restart();
-  await app.until("restored library tab", `return app.workspace.getLeavesOfType("vault-ebook-library").length === 1 && document.querySelectorAll(".ver-book-row, .ver-book-card").length === 2`);
+  await app.until("restored library tab", `return app.workspace.getLeavesOfType("vault-ebook-library").length === 1 && document.querySelectorAll(".ver-book-row, .ver-book-card").length === 1 && document.querySelector(".ver-shelf-tabs [aria-pressed=true]").textContent === "Reading Now"`);
 
+  const note = await app.run<string>(`return (await ${SERVICES}.highlights.notes())[0].path`);
+  const saved = app.read(note);
+  expect(saved).toContain("status: reading-now");
   // Clicking a book opens it in the reader tab
   await app.press(EPUB.title);
   await app.until("book opened from library", `return testing.has(${JSON.stringify(UNIQUE)})`);
+  expect(app.read(note)).toBe(saved);
 });
 
 it("fits cleanly on mobile emulation", async () => {
@@ -101,4 +113,72 @@ it("fits cleanly on mobile emulation", async () => {
     const lib = document.querySelector(".ver-library");
     return lib.scrollWidth > lib.clientWidth + 1;`);
   expect(overflow).toBe(false);
+});
+
+it.each(["mouse", "touch"])("dismisses a library menu with one outside %s press and accepts the next", async input => {
+  app = await openApp({ books: [EPUB.file, PDF.file] });
+  if (input === "touch") await app.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await app.command("open-library");
+  await app.until("both covers", `return testing.control(${JSON.stringify(EPUB.title)}) && testing.control(${JSON.stringify(PDF.title)})`);
+  // Keep the grid visible while counting all attempts to open a book.
+  await app.run(`window.opened = []; ${SERVICES}.openBook = async path => window.opened.push(path)`);
+  const actions = `Actions for ${EPUB.title}`;
+  const press = async (label: string) => {
+    const place = await app.until<{ x: number; y: number }>(label, label === "space" ? `
+      const r = document.querySelector(".ver-library").getBoundingClientRect();
+      const x = r.right - 45, y = r.bottom - 80;
+      return document.elementFromPoint(x,y).closest(".ver-library") && { x, y };` : `return testing.control(${JSON.stringify(label)})`);
+    if (input === "mouse") await app.click(place);
+    else await app.tap(place);
+  };
+  const closed = () => app.until("dismissed", 'return !document.querySelector(".menu")');
+  const open = async () => {
+    await press(actions);
+    await app.until("book menu", 'return document.querySelector(".menu .menu-item")');
+  };
+  for (const target of ["space", actions, "Favorites", PDF.title, EPUB.title]) {
+    await open();
+    await press(target);
+    await closed();
+    expect(await app.run('return document.querySelector(".ver-shelf-tabs [aria-pressed=true]").textContent')).toBe("All");
+    expect(await app.run("return window.opened")).toEqual([]);
+    if (target === actions || target === "space") {
+      await open();
+      await expect.poll(async () => {
+        for (const type of ["keyDown", "keyUp"]) await app.cdp("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        return app.run('return document.querySelectorAll(".menu").length');
+      }).toBe(0);
+    } else if (target === "Favorites") {
+      await press(target);
+      await app.until("favorites", 'return document.querySelector(".ver-shelf-tabs [aria-pressed=true]").textContent === "Favorites"');
+      await press("All");
+    } else {
+      await press(target);
+      expect(await app.run("return window.opened.splice(0)")).toEqual(["Books/" + (target === EPUB.title ? EPUB.file : PDF.file)]);
+    }
+  }
+});
+
+it("releases the next press while a phone menu slides out after dismissal or activation", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.emulateMobile("phone");
+  await app.command("open-library");
+  const open = async () => {
+    await app.press("Library menu");
+    await app.until("phone menu", 'return document.querySelector(".menu .menu-item")');
+  };
+  await open();
+  // Dispatch synchronously so the slide-out cannot complete between presses.
+  expect(await app.run(`
+    const target = document.querySelector(".ver-shelf-tabs button");
+    const press = type => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch" }));
+    return [press("pointerdown"), press("pointerup"), press("pointerdown")];
+  `)).toEqual([false, false, true]);
+  await app.until("dismissed", 'return !document.querySelector(".menu")');
+  await open();
+  expect(await app.run(`
+    document.querySelector(".menu .menu-item:not(.is-label)").click();
+    const sheet = document.querySelector(".ver-sheet");
+    return sheet?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch" }));
+  `)).toBe(true);
 });
