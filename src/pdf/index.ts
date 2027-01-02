@@ -17,7 +17,7 @@ import {
   type BookIndex, type FlatTocEntry, type PlacedEntry, type ResolvedDest,
 } from "./place";
 import {
-  AROUND, describe, fromAreaAnchor, fromAreaPoint, fromPoint, normalizeForSearch, normalizeQuery, pageText,
+  AROUND, describe, fromAreaAnchor, fromAreaPoint, fromPoint, normalizeForSearch, normalizeQuery, pageText, pdfPageAt,
   toAreaPoint, toPoint, type AreaSpan, type Place,
 } from "./text";
 import { createTextLayer, type TextLayer } from "./textLayer";
@@ -304,7 +304,7 @@ class PdfView implements BookView {
   private tall = 0;
   private ready = false;
   /** The place kept when anything changes size, in normalized 0..1 uncropped upright page coordinates (or cropped when `cropped` is true). */
-  private kept: { page: number; x: number; y: number; cropped?: boolean } = { page: 1, x: 0.5, y: 0, cropped: true };
+  private kept: { page: number; x: number; y: number; cropped?: boolean; pageStart?: boolean } = { page: 1, x: 0.5, y: 0, cropped: true };
   /** Screen Y offset (inside scroller) where `kept` stays pinned. */
   private keptAnchor = 0;
   /** Screen X offset (inside scroller) where `kept` stays pinned, or null for the viewport center. */
@@ -774,7 +774,11 @@ class PdfView implements BookView {
       }
     }
     const anchorX = this.keptAnchorX ?? clientWidth / 2;
-    this.scroller.scrollTop = Math.round(this.tops[page - 1]! + MARGIN + cy * this.heightOf(page) - this.keptAnchor);
+    const pageTop = this.tops[page - 1]! + MARGIN;
+    const top = pageTop + cy * this.heightOf(page) - this.keptAnchor;
+    // Keep the first character's horizontal anchor without bringing the
+    // preceding footer into view when the character is near the top.
+    this.scroller.scrollTop = Math.round(this.kept.pageStart ? Math.max(top, pageTop - this.room.top) : top);
     this.scroller.scrollLeft = Math.round(this.leftOf() + cx * this.widthOf() - anchorX);
     // At the start and the end of the book this can't quite reach the place, which is kept all the same.
     this.seen = { top: this.scroller.scrollTop, left: this.scroller.scrollLeft };
@@ -1548,7 +1552,10 @@ class PdfView implements BookView {
     if (this.destroyed || !this.pdf) return null;
     const { port } = this;
     const topY = port.scrollTop + this.room.top;
-    const firstPage = this.pageAt(topY);
+    // Several short pages can share the maximum scroll offset. Until the
+    // reader scrolls, honour the requested page even at that limit.
+    const pageStart = this.kept.pageStart && port.scrollTop === this.seen.top;
+    const firstPage = pageStart ? this.kept.page : this.pageAt(topY);
     const usableBottom = port.scrollTop + port.clientHeight - this.room.bottom;
     const bottomY = Math.max(topY + 1, usableBottom > topY ? usableBottom : port.scrollTop + port.clientHeight);
     const hasHorizontal = port.clientWidth > 0;
@@ -1600,7 +1607,7 @@ class PdfView implements BookView {
 
     const atBottom = this.isAtBottom(bottomY);
     if (!atBottom) this.explicitEnd = false;
-    const atEnd = (port.scrollTop > 0 || this.explicitEnd) && atBottom;
+    const atEnd = !pageStart && (port.scrollTop > 0 || this.explicitEnd) && atBottom;
 
     if (atEnd && (firstPage < this.count || (this.explicitEnd && port.scrollTop <= 0))) {
       return areaPlace(this.count, 1, 1, !this.slots.has(this.count));
@@ -1622,6 +1629,9 @@ class PdfView implements BookView {
             provisional: false,
           };
         }
+        // At the top of a scan or blank page, keep its area point even
+        // when the next page already has text in view.
+        if (page === firstPage && topY <= this.tops[page - 1]! + MARGIN + 1) break;
         continue; // no matching text on this page; try next visible page
       }
       const frac = clamp01((topY - this.tops[page - 1]! - MARGIN) / Math.max(1, this.heightOf(page)));
@@ -1704,11 +1714,9 @@ class PdfView implements BookView {
         this.keptAnchor = this.targetY();
         this.keptAnchorX = null;
       } else {
-        const scaled = pos * this.count;
-        const page = Math.min(this.count, Math.floor(scaled) + 1);
-        const frac = scaled - (page - 1);
-        this.kept = { page, x: 0.5, y: frac, cropped: true };
-        this.keptAnchor = this.targetY();
+        const { page, fraction } = pdfPageAt(pos, this.count);
+        this.kept = { page, x: 0.5, y: fraction, cropped: true, pageStart: fraction === 0 && page > 1 };
+        this.keptAnchor = fraction === 0 ? (page === 1 ? this.room.top + MARGIN : this.room.top) : this.targetY();
         this.keptAnchorX = null;
       }
       if (needsArrange) this.arrange();
@@ -1728,11 +1736,11 @@ class PdfView implements BookView {
         : { page: area.page, x1: area.x1, y1: area.y1, x2: area.x2, y2: area.y2 };
       const x = "x" in area ? area.x : (area.x1 + area.x2) / 2;
       const y = "y" in area ? area.y : area.y1;
-      this.kept = { page: area.page, x, y };
       const dims = this.dimsOf(area.page);
       const crop = this.cropOf(area.page);
-      const atFirstTop = "x" in area && area.page === 1
-        && (area.y === 0 || (dims !== null && crop !== null && area.y * dims.height <= crop.top + 0.5));
+      const atTop = "x" in area && (area.y === 0 || (dims !== null && crop !== null && area.y * dims.height <= crop.top + 0.5));
+      const atFirstTop = atTop && area.page === 1;
+      this.kept = { page: area.page, x, y, pageStart: atTop && !atFirstTop };
       const atLastBottom = "x" in area && area.page === this.count
         && (area.y >= 1 - 1e-4 || (dims !== null && crop !== null && area.y * dims.height >= crop.bottom - 0.5));
       this.explicitEnd = atLastBottom && !atFirstTop;
@@ -1803,7 +1811,7 @@ class PdfView implements BookView {
       }
     }
     this.target = null;
-    this.kept = { page: target.page, x, y };
+    this.kept = { page: target.page, x, y, pageStart: target.char === 0 && target.page > 1 };
     this.keptAnchor = this.targetY();
     this.keptAnchorX = null;
     if (needsArrange) this.arrange();

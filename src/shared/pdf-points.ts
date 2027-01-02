@@ -10,6 +10,16 @@ export interface AreaPoint { page: number; x: number; y: number }
 /** A normalized 0..1 box on a PDF page (x1 < x2, y1 < y2). */
 export interface AreaSpan { page: number; x1: number; y1: number; x2: number; y2: number }
 
+/** Resolve a 0..1 slider position identically for preview and navigation. */
+export function pdfPageAt(pos: number, total: number) {
+  // Multiplication can round an exact boundary down (e.g. 0.29 * 100).
+  const scaled = pos * total;
+  const boundary = Math.round(scaled);
+  if (boundary < total && pos === boundary / total) return { page: boundary + 1, fraction: 0 };
+  const page = Math.min(total, Math.floor(scaled) + 1);
+  return { page, fraction: scaled - (page - 1) };
+}
+
 export const toPoint = ({ page, char }: Place): Point => `page=${page}&char=${char}`;
 
 export function fromPoint(point: Point): Place | null {

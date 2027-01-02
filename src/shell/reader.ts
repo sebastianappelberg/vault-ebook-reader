@@ -7,12 +7,14 @@ import type {
 } from "../contract";
 import { resolveShelf } from "../shared/shelf";
 import { formatOf, newHighlight, newId, sha256Hex } from "../shared";
+import { pdfPageAt } from "../shared/pdf-points";
 import { COLORS, iconButton, isolateTouch, logError, roomOf, setRoom, showGuardedMenu, slider, type IconButton, type MenuGuard } from "../ui";
 import { type AppearanceHandle, openAppearanceSheet } from "./appearance";
 import { ChangedElsewhere, type CommentHandle, MaybeSaved, openCommentSheet } from "./comment";
 import { openPanelSheet, type PanelHandle, type PanelTab } from "./panel";
 import { Failures, reason } from "./failures";
 import { isEndInView, layoutOf, rightOfText } from "./page";
+import { pdfPosition } from "./pdf-position";
 import { keeperOf, type PlaceKeeper, type Spot } from "./progress";
 import {
   DEFAULT_PDF_SETTINGS, type GlobalSettings, type PdfBookSettings, safeLocalStorage, Settings, toAppearance,
@@ -156,11 +158,9 @@ export class Reader {
   private readonly searchNextBtn: IconButton;
   private readonly bottomBar: HTMLElement;
   private readonly screenButton: IconButton;
-  private readonly track: HTMLElement;
-  private readonly fill: HTMLElement;
   private readonly ticks: HTMLElement;
   private marks: { label: string; pos: number }[] = [];
-  private preview: { from: Place | null; pos: number } | null = null;
+  private preview: { from: Place | null; pos: number; page?: number } | null = null;
   private readonly progressSlider: ReturnType<typeof slider>;
   private readonly jumpBackBtn: HTMLButtonElement;
   private readonly chapterEl: HTMLElement;
@@ -490,23 +490,34 @@ export class Reader {
         void this.jumpToPos(value / 1000, from);
       },
     });
-    const { element: sliderBox, input } = this.progressSlider;
-    this.track = element(sliderBox, "div", "ver-position-track");
-    this.track.setAttribute("aria-hidden", "true");
-    this.fill = element(this.track, "div", "ver-position-fill");
-    this.ticks = element(this.track, "div", "ver-position-ticks");
+    const { track, fill, input } = this.progressSlider;
+    track.classList.add("ver-position-track");
+    fill.classList.add("ver-position-fill");
+    this.ticks = element(track, "div", "ver-position-ticks");
     const cancel = () => {
       this.preview = null;
       if (this.currentPlace) this.renderBottomBar(this.currentPlace);
     };
-    input.addEventListener("pointercancel", cancel);
-    // Returning to the original value can end a drag without a change event.
-    input.addEventListener("pointerup", () => {
-      const pending = this.preview;
-      input.ownerDocument.defaultView?.requestAnimationFrame(() => {
-        if (pending && this.preview === pending) cancel();
+    this.undo.push(isolateTouch(this.progressSlider.control));
+    if (this.format === "pdf") {
+      pdfPosition(this.progressSlider, () => this.view?.place() ?? this.currentPlace, (pos, from, page) => {
+        this.preview = { pos, from, page };
+        this.progressSlider.set(pos * 1000);
+        this.showPreview();
+      }, (target, from) => {
+        this.preview = null;
+        void this.jumpToPos(target, from);
+      }, cancel);
+    } else {
+      input.addEventListener("pointercancel", cancel);
+      // Returning to the original value can end a drag without a change event.
+      input.addEventListener("pointerup", () => {
+        const pending = this.preview;
+        input.ownerDocument.defaultView?.requestAnimationFrame(() => {
+          if (pending && this.preview === pending) cancel();
+        });
       });
-    });
+    }
     const infoRow = element(this.bottomBar, "div", "ver-bottom-info");
     this.jumpBackBtn = element(infoRow, "button", "ver-jump-back is-hidden");
     this.jumpBackBtn.type = "button";
@@ -1136,7 +1147,7 @@ export class Reader {
   }
 
   private drawTicks() {
-    const width = this.track.clientWidth;
+    const width = this.progressSlider.track.clientWidth;
     this.ticks.replaceChildren();
     if (!width) return;
     let last = -Infinity;
@@ -1151,22 +1162,22 @@ export class Reader {
   }
 
   private showPreview() {
-    const { pos, from } = this.preview!;
+    const { pos, from, page: number } = this.preview!;
     const total = from?.page?.total ?? this.currentPlace?.page?.total;
-    const page = total ? { number: Math.min(total, Math.floor(pos * total) + 1), total } : null;
+    const page = total ? { number: number ?? pdfPageAt(pos, total).page, total } : null;
     const chapter = this.marks.findLast(mark => mark.pos <= pos)?.label ?? null;
     this.showPosition(pos, chapter, page);
   }
 
   private renderBottomBar(place: Place) {
     if (this.preview) return;
-    this.progressSlider.set(Math.round(Math.min(Math.max(place.pos, 0), 1) * 1000));
+    this.progressSlider.set(place.pos * 1000);
     this.showPosition(place.pos, place.chapter, place.page);
     this.jumpBackBtn.classList.toggle("is-hidden", this.jumpStack.length === 0);
   }
 
   private showPosition(pos: number, chapter: string | null, page: Place["page"]) {
-    this.fill.style.width = `${pos * 100}%`;
+    this.progressSlider.fill.style.width = `${pos * 100}%`;
     this.percentEl.textContent = percentText(pos);
     this.chapterEl.textContent = chapter ?? "";
     this.pageEl.textContent = page ? `${page.number} / ${page.total}` : "";
@@ -1226,11 +1237,11 @@ export class Reader {
     }
   }
 
-  private async jumpToPos(pos: number, from: Place | null) {
+  private async jumpToPos(target: number, from: Place | null) {
     if (!this.view || !this.book) return;
     this.pushJumpBack(from);
     try {
-      await this.view.goTo(pos);
+      await this.view.goTo(target);
     } catch (error) {
       if (!this.destroyed) this.fail("The place couldn't be opened", error);
     }

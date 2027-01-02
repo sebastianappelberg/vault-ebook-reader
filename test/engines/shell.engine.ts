@@ -1,7 +1,7 @@
 // The full reader around a made-up book, with real layout in Chromium and WebKit.
 import { describe, expect, it } from "vitest";
 import { damage, makeEpub } from "../epub-books.ts";
-import { makePdf, text } from "../pdf-files.ts";
+import { makePdf, scan, text } from "../pdf-files.ts";
 import { type Engine, ENGINES, openPage } from "./harness.ts";
 
 /** A made book in the full reader with its real view. */
@@ -16,7 +16,7 @@ async function openReal(engine: Engine, kind: "epub" | "pdf", data: Uint8Array, 
     book, page: book.page,
     change: (patch: object) => book.page.evaluate(patch => {
       const { settings, sha256 } = (window as any).real;
-      if ("zoom" in patch) settings.changeBook(sha256, patch);
+      if ("zoom" in patch || "crop" in patch) settings.changeBook(sha256, patch);
       else settings.change(patch);
     }, patch),
     /** As after 20 seconds, without scrolling. */
@@ -483,6 +483,216 @@ describe.each(ENGINES)("%s position bar", engine => {
     await page.mouse.move(track.x + track.width, track.y + 2);
     expect(await page.locator(".ver-page").textContent()).toBe("4 / 4");
     await page.mouse.up();
+  });
+
+  it("keeps an off-centre thumb grip stationary on a short PDF", async () => {
+    const { page } = await openReal(engine, "pdf", makePdf(
+      Array.from({ length: 20 }, (_, i) => ({ content: text("Page " + (i + 1), 60, 700) }))));
+    await page.evaluate(() => (window as any).real.view.goTo(0.5));
+    const label = () => page.locator(".ver-page").textContent();
+    await expect.poll(label).toBe("11 / 20");
+    const thumb = (await page.locator(".ver-slider-thumb").boundingBox())!;
+    const x = thumb.x + 5, y = thumb.y + 10;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    expect(await label()).toBe("11 / 20");
+    await page.mouse.up();
+    expect(await page.locator(".ver-jump-back").isVisible()).toBe(false);
+    expect(await page.evaluate(() => (window as any).real.view.place().page.number)).toBe(11);
+    await page.mouse.down();
+    await page.mouse.move(x + 2, y);
+    expect(await label()).toBe("11 / 20");
+    await page.mouse.move(x, y);
+    await page.mouse.up();
+    expect(await page.locator(".ver-jump-back").isVisible()).toBe(false);
+  });
+
+  it("previews the same PDF page it seeks at an exact fractional boundary", async () => {
+    const { page } = await openReal(engine, "pdf", makePdf(
+      Array.from({ length: 100 }, (_, i) => ({ content: text("Page " + (i + 1), 60, 700) }))));
+    const track = page.locator(".ver-position-track");
+    await track.evaluate(el => { (el as HTMLElement).style.width = "400px"; });
+    const { x, y } = (await track.boundingBox())!;
+    await page.mouse.move(x + 116, y + 2); // 0.29 * 100 rounds just below 29
+    await page.mouse.down();
+    expect(await page.locator(".ver-page").textContent()).toBe("30 / 100");
+    await page.mouse.up();
+    await expect.poll(() => page.evaluate(() => (window as any).real.view.place().page.number)).toBe(30);
+  });
+
+  it("steps through a long PDF on a narrow track, cancels and returns", async () => {
+    const { page, book } = await openReal(engine, "pdf", makePdf(
+      Array.from({ length: 2003 }, (_, i) => ({ content: text("Page " + (i + 1), 60, 700) + text("Footer", 60, 42) }))));
+    await page.setViewportSize({ width: 320, height: 660 });
+    const label = () => page.locator(".ver-page").textContent();
+    await expect.poll(label).toBe("1 / 2003");
+    await page.evaluate(() => {
+      const view = (window as any).real.view;
+      const go = view.goTo.bind(view);
+      (window as any).jumps = [];
+      view.goTo = (target: unknown) => { (window as any).jumps.push(target); return go(target); };
+    });
+    const jumps = () => page.evaluate(() => (window as any).jumps);
+    const track = (await page.locator(".ver-position-track").boundingBox())!;
+    const x = track.x + 5, y = track.y + 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 8, y);
+    expect(await label()).toBe("2 / 2003");
+    await page.mouse.move(x + 16, y);
+    expect(await label()).toBe("3 / 2003");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    expect(await label()).toBe("1 / 2003");
+    expect(await jumps()).toEqual([]);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 16, y);
+    await page.mouse.move(x + 8, y);
+    expect(await label()).toBe("2 / 2003");
+    expect(await jumps()).toEqual([]);
+    await page.mouse.up();
+    expect(await jumps()).toHaveLength(1);
+    await expect.poll(() => page.evaluate(() => (window as any).real.view.place()?.page.number)).toBe(2);
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => page.evaluate(() => (window as any).real.view.place()?.page.number)).toBe(3);
+    await expect.poll(label).toBe("3 / 2003");
+    await book.press("Jump back");
+    await expect.poll(label).toBe("2 / 2003");
+    await book.press("Jump back");
+    await expect.poll(label).toBe("1 / 2003");
+    await page.mouse.click(track.x + track.width / 2, y);
+    expect((await jumps()).at(-1)).toBeCloseTo(0.5, 2);
+    await expect.poll(async () => parseInt((await label())!)).toBeGreaterThan(990);
+    const thumb = (await page.locator(".ver-slider-thumb").boundingBox())!;
+    await page.mouse.move(thumb.x + 10, y);
+    await page.mouse.down();
+    await page.mouse.move(thumb.x + 2, y);
+    const previous = await label();
+    await page.mouse.move(thumb.x - 6, y);
+    expect(parseInt((await label())!)).toBe(parseInt(previous!) - 1);
+    await page.mouse.up();
+    await page.keyboard.press("Home");
+    await expect.poll(label).toBe("1 / 2003");
+    await page.mouse.move(track.x, y);
+    await page.mouse.down();
+    await page.waitForTimeout(500); // pause before sweeping
+    await page.mouse.move(track.x + track.width + 2, y);
+    expect(await label()).toBe("2003 / 2003");
+    await page.mouse.up();
+    expect((await jumps()).at(-1)).toBe(1);
+    expect(book.errors).toEqual([]);
+  });
+
+  it("steps back across blank and scanned pages with the next page in view", async () => {
+    const { page } = await openReal(engine, "pdf", makePdf(
+      Array.from({ length: 2003 }, (_, i) => ({
+        size: [400, 320] as [number, number],
+        content: i === 1 ? "" : i === 3 ? scan(400, 320) : text("Page " + (i + 1), 40, 290),
+      }))));
+    await page.setViewportSize({ width: 320, height: 660 });
+    const slider = page.locator('input[aria-label="Position"]');
+    await slider.focus();
+    const current = () => page.evaluate(() => (window as any).real.view.place()?.page.number);
+    await expect.poll(current).toBe(1);
+    for (const number of [2, 3, 4, 5, 4, 3, 2, 1]) {
+      await page.keyboard.press(number > (await current()) ? "ArrowRight" : "ArrowLeft");
+      await page.locator(`[data-page="${number}"] canvas`).waitFor();
+      await expect.poll(current).toBe(number);
+      if (number === 2 || number === 4) {
+        await expect.poll(() => page.evaluate(n => window.testing.textRects("Page " + (n + 1))
+          .some(rect => rect.top > 0 && rect.bottom < innerHeight), number)).toBe(true);
+        await expect.poll(() => page.evaluate(() => (window as any).real.view.place().at)).toContain(`page=${number}&area=`);
+      }
+    }
+
+    // 251 / 2003 multiplied back is just below 251.
+    await page.evaluate(() => (window as any).real.view.goTo(250 / 2003));
+    await expect.poll(current).toBe(251);
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(current).toBe(252);
+  });
+
+  it("steps back from the end when several landscape pages share the scroll limit", async () => {
+    const { page, change, book } = await openReal(engine, "pdf", makePdf(
+      Array.from({ length: 2003 }, (_, i) => ({
+        size: [800, 450] as [number, number], content: text("Sheet " + (i + 1), 40, 390),
+      }))));
+    await page.setViewportSize({ width: 300, height: 900 });
+    await change({ zoom: 0.5 });
+    const slider = page.locator('input[aria-label="Position"]');
+    await slider.focus();
+    await page.keyboard.press("End");
+    const current = () => page.evaluate(() => (window as any).real.view.place()?.page.number);
+    await expect.poll(current).toBe(2003);
+    await page.locator('[data-page="2002"] canvas').waitFor();
+    for (const n of [2002, 2001, 2000]) {
+      await page.keyboard.press("ArrowLeft");
+      await expect.poll(current).toBe(n);
+      await expect.poll(() => page.locator(".ver-page").textContent()).toBe(n + " / 2003");
+    }
+    for (const n of [2001, 2002, 2003]) {
+      await book.press("Jump back");
+      await expect.poll(current).toBe(n);
+    }
+  });
+
+  it("returns to the first character on the left of a zoomed page", async () => {
+    const { page, change, book } = await openReal(engine, "pdf", makePdf(
+      Array.from({ length: 80 }, (_, i) => ({
+        content: text("Left " + (i + 1), 32, 700) + text("Right", 530, 700),
+      }))));
+    await page.setViewportSize({ width: 300, height: 660 });
+    await change({ zoom: 2 });
+    const slider = page.locator('input[aria-label="Position"]');
+    const scroller = page.locator(".ver-pdf");
+    await expect.poll(() => scroller.evaluate(s => s.scrollWidth > s.clientWidth)).toBe(true);
+    await page.evaluate(() => (window as any).real.view.goTo(1 / 80));
+    await scroller.evaluate(s => { s.scrollLeft = 0; });
+    const at = () => page.evaluate(() => (window as any).real.view.place()?.at);
+    await expect.poll(at).toBe("page=2&char=0");
+    for (const method of ["arrow", "drag"]) {
+      await slider.focus();
+      if (method === "arrow") await page.keyboard.press("ArrowRight");
+      else {
+        const thumb = (await page.locator(".ver-slider-thumb").boundingBox())!;
+        await page.mouse.move(thumb.x + 10, thumb.y + 10);
+        await page.mouse.down();
+        await page.mouse.move(thumb.x + 18, thumb.y + 10);
+        await page.mouse.up();
+      }
+      await expect.poll(at).toMatch(/^page=3&/);
+      await book.press("Jump back");
+      await expect.poll(at).toBe("page=2&char=0");
+      expect(await scroller.evaluate(s => s.scrollLeft)).toBe(0);
+      await expect.poll(() => page.locator(".ver-page").textContent()).toBe("2 / 80");
+    }
+  });
+
+  it("keeps cropped tops on a fine drag, an arrow step and Jump back", async () => {
+    const { page, change, book } = await openReal(engine, "pdf", makePdf(
+      Array.from({ length: 80 }, (_, i) => ({
+        content: text("Header " + i, 80, 600) + text("Footer", 440, 130),
+      }))));
+    await page.setViewportSize({ width: 320, height: 660 });
+    await change({ crop: true });
+    const top = (n: number) => page.evaluate(n => (window as any).real.view.cropOf(n)?.top ?? 0, n);
+    await expect.poll(() => top(2)).toBeGreaterThan(0);
+    const before = await top(2);
+    const track = (await page.locator(".ver-position-track").boundingBox())!;
+    await page.mouse.move(track.x, track.y + 2);
+    await page.mouse.down();
+    await page.mouse.move(track.x + 8, track.y + 2);
+    await page.mouse.up();
+    const current = () => page.evaluate(() => (window as any).real.view.place()?.page.number);
+    await expect.poll(current).toBe(2);
+    expect(await top(2)).toBe(before);
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(current).toBe(3);
+    await expect.poll(() => top(3)).toBeGreaterThan(0);
+    await book.press("Jump back");
+    await expect.poll(current).toBe(2);
+    expect(await top(2)).toBe(before);
   });
 
   it("keeps a book without contents navigable", async () => {

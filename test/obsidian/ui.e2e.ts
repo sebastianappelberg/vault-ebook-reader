@@ -76,3 +76,28 @@ it.each(["phone", "tablet"] as const)("is in reach on a %s, and swipes in it ope
   await app.swipe({ x: left + 60, y: top + 30 }, { x: left + 60, y: top + 230 });
   await app.noSheet();
 });
+
+it("centres both slider styles at each limit and halfway under host range styling", async () => {
+  app = await openApp();
+  await open();
+  await app.sheet();
+  await app.run(`
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = 'body input[type=range] { padding: 5px; border: 2px solid; margin: 4px; } body input[type=range]::-webkit-slider-thumb { width: 14px; margin-top: -6px; }';
+  `);
+  for (const label of ["Size", "Place"]) {
+    const { left, width, y } = await app.run<{ left: number; width: number; y: number }>(`
+      const r = document.querySelector('input[aria-label="${label}"]').getBoundingClientRect();
+      return { left: r.left + 22, width: r.width - 44, y: r.top + r.height / 2 };`);
+    for (const part of [0, 0.5, 1]) {
+      const x = left + part * width;
+      await app.click({ x, y });
+      await expect.poll(() => app.run<number>(`
+        const input = document.querySelector('input[aria-label="${label}"]');
+        const rect = name => input.parentElement.querySelector(".ver-slider-" + name).getBoundingClientRect();
+        const thumb = rect("thumb"), track = rect("track"), fill = rect("fill");
+        return Math.max(Math.abs(thumb.left + thumb.width / 2 - ${x}), Math.abs(fill.right - ${x}),
+          Math.abs(thumb.top + thumb.height / 2 - ${y}), Math.abs(track.top + track.height / 2 - ${y}));`)).toBeLessThan(0.2);
+    }
+  }
+});

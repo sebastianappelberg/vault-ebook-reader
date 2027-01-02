@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { EPUB, fixture, PDF, UNIQUE } from "../fixtures/books.ts";
+import { makePdf, text } from "../pdf-files.ts";
 import { openApp, type App } from "./app.ts";
 
 const VIEW = `app.workspace.getLeavesOfType("vault-ebook-reader")`;
@@ -449,8 +450,10 @@ it("previews the position across the usable track before jumping and returning",
     await app.mouse("mouseMoved", { x, y }, true);
     await expect.poll(() => app.run<number>(`
       const fill = document.querySelector(".ver-position-fill");
-      const thumb = getComputedStyle(fill, "::after");
-      return fill.getBoundingClientRect().right - parseFloat(thumb.right) - parseFloat(thumb.width) / 2;
+      const thumb = fill.querySelector(".ver-slider-thumb").getBoundingClientRect();
+      const track = fill.parentElement.getBoundingClientRect();
+      if (Math.abs(thumb.top + thumb.height / 2 - track.top - track.height / 2) > 0.1) return -1;
+      return thumb.left + thumb.width / 2;
     `)).toBeCloseTo(x, -1);
     expect(await app.run('return document.querySelector(".ver-percent").textContent')).toBe(Math.round(fraction * 100) + " %");
     expect(await app.run('return document.querySelector(".ver-bottom-info .ver-chapter").textContent')).toBeTruthy();
@@ -460,6 +463,39 @@ it("previews the position across the usable track before jumping and returning",
   await app.until("the destination", 'return parseInt(document.querySelector(".ver-percent").textContent) > 60 && !testing.has(' + JSON.stringify(UNIQUE) + ')');
   await app.press("Jump back");
   await app.until("the first chapter", 'return testing.has(' + JSON.stringify(UNIQUE) + ') && !document.querySelector(".ver-jump-back").offsetWidth');
+});
+
+it("drags one page at a time by touch in a long PDF on a narrow screen", async () => {
+  const file = "Books/Long.pdf";
+  const pdf = makePdf(Array.from({ length: 1501 }, (_, i) => ({ content: text("Sheet " + (i + 1), 60, 700) + text("Footer", 60, 42) })));
+  app = await openApp({ files: { [file]: pdf } });
+  await app.emulateMobile("phone");
+  await app.openBook(file, "Sheet 1");
+  const { x, y } = await app.until<{ x: number; y: number }>("position thumb", `
+    const thumb = document.querySelector(".ver-position-fill .ver-slider-thumb")?.getBoundingClientRect();
+    if (thumb?.width && document.querySelector(".ver-page").textContent === "1 / 1501")
+      return { x: thumb.left + thumb.width / 2, y: thumb.top + thumb.height / 2 };`);
+  const page = () => app.run<string>('return document.querySelector(".ver-page").textContent');
+  const touch = (type: string, dx?: number) => app.cdp("Input.dispatchTouchEvent", {
+    type, touchPoints: dx === undefined ? [] : [{ x: x + dx, y, id: 0 }],
+  });
+  await touch("touchStart", 0);
+  await touch("touchMove", 12);
+  await expect.poll(page).toBe("2 / 1501");
+  await touch("touchCancel");
+  await expect.poll(page).toBe("1 / 1501");
+  await touch("touchStart", 0);
+  await touch("touchMove", 12);
+  await expect.poll(page).toBe("2 / 1501");
+  await touch("touchMove", 24);
+  await expect.poll(page).toBe("3 / 1501");
+  await touch("touchEnd");
+  await app.until("the third page", 'return testing.has("Sheet 3") && document.querySelector(".ver-jump-back").offsetWidth');
+  expect(await page()).toBe("3 / 1501");
+  // Wait out Chromium's post-drag touch cooldown so the tap on Jump back produces a click.
+  await new Promise(resolve => setTimeout(resolve, 400));
+  await app.press("Jump back");
+  await expect.poll(page).toBe("1 / 1501");
 });
 
 it("keeps PDF and EPUB action bars unstacked, unclipped, and with hidden Adjust on areas around Comment", async () => {

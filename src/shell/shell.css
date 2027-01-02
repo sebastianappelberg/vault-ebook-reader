@@ -798,50 +798,18 @@ body:has(.ver-fullscreen-leaf).is-mobile .mobile-navbar {
   font-size: var(--font-ui-smaller);
 }
 
-/* The native range handles input. Its 44px thumb travels between these same two insets. */
-.ver-bottom-bar .ver-slider {
-  position: relative;
-  direction: ltr;
-}
-
-.ver-bottom-bar .ver-slider input[type="range"].ver-slider-input {
-  opacity: 0;
-  padding: 0;
-  border: none;
+/* The PDF control captures drags while its range still takes keyboard input. */
+.ver-bottom-bar .ver-slider input[type="range"].ver-slider-input,
+.ver-bottom-bar:not(.is-hidden) .ver-pdf-position {
   touch-action: none;
 }
 
-.ver-position-track {
-  position: absolute;
+.ver-bottom-bar:not(.is-hidden) .ver-pdf-position {
+  pointer-events: auto;
+}
+
+.ver-bottom-bar .ver-pdf-position .ver-slider-input {
   pointer-events: none;
-  inset: 20px 22px;
-  background: var(--background-modifier-border-hover);
-  border-radius: 2px;
-}
-
-.ver-position-fill {
-  position: relative;
-  width: 0;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--interactive-accent);
-}
-
-.ver-position-fill::after {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  right: -10px;
-  top: -8px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: inherit;
-}
-
-.ver-slider-input:focus-visible + .ver-position-track .ver-position-fill::after {
-  outline: 2px solid var(--background-modifier-border-focus);
-  outline-offset: 2px;
 }
 
 .ver-position-ticks span {

@@ -100,14 +100,19 @@ export function slider(parent: HTMLElement, { label, min, max, step, value, form
   const words = bare ? null : add(element, "div", "ver-slider-words");
   if (words) add(words, "span", "").textContent = label;
   const shown = words && add(words, "span", "ver-slider-value");
-  const input = add(element, "input", "ver-slider-input");
+  const control = add(element, "div", "ver-slider-control");
+  const input = add(control, "input", "ver-slider-input");
+  const track = add(control, "div", "ver-slider-track");
+  track.setAttribute("aria-hidden", "true");
+  const fill = add(track, "div", "ver-slider-fill");
+  const thumb = add(fill, "div", "ver-slider-thumb");
   Object.assign(input, { type: "range", min: String(min), max: String(max), step: String(step) });
   input.setAttribute("aria-label", label);
   const show = () => {
     const text = format(input.valueAsNumber);
     if (shown) shown.textContent = text;
     input.setAttribute("aria-valuetext", text);
-    input.style.setProperty("--ver-filled", String((input.valueAsNumber - min) / (max - min || 1)));
+    fill.style.width = `${100 * (input.valueAsNumber - min) / (max - min || 1)}%`;
   };
   const set = (value: number) => {
     input.value = String(value);
@@ -116,5 +121,5 @@ export function slider(parent: HTMLElement, { label, min, max, step, value, form
   input.addEventListener("input", () => { show(); onInput?.(input.valueAsNumber); });
   input.addEventListener("change", () => onChange?.(input.valueAsNumber));
   set(value);
-  return { element, input, /** Shows another value, without telling anyone. */ set };
+  return { element, control, track, fill, thumb, input, /** Shows another value, without telling anyone. */ set };
 }

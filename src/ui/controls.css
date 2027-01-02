@@ -80,37 +80,71 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The line is drawn as a background, so that the whole height takes a finger. */
-.ver-slider input[type="range"].ver-slider-input {
-  --ver-line: calc(10px + (100% - 20px) * var(--ver-filled, 0)); /* the middle of the thumb */
-  display: block;
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 44px;
-  margin: 0;
-  border-radius: var(--radius-s);
-  background:
-    linear-gradient(to right, var(--interactive-accent) var(--ver-line), var(--background-modifier-border-hover) var(--ver-line))
-    center / calc(100% - 24px) 4px no-repeat;
+/* The native range supplies a 44px hit target and keyboard access. Draw the
+   line and circle together, independent of the host theme's range styles. */
+.ver-slider-control {
+  --ver-hit: 44px;
+  position: relative;
+  height: var(--ver-hit);
+  direction: ltr;
 }
 
-.ver-slider input[type="range"].ver-slider-input::-webkit-slider-runnable-track {
-  -webkit-appearance: none;
-  height: 44px;
-  background: none;
+.ver-slider input[type="range"].ver-slider-input {
+  display: block;
+  appearance: none;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  opacity: 0;
+}
+
+.ver-slider input[type="range"].ver-slider-input::-webkit-slider-runnable-track,
+.ver-slider input[type="range"].ver-slider-input::-webkit-slider-thumb {
+  appearance: none;
+  box-sizing: border-box;
+  height: var(--ver-hit);
+  margin: 0;
+  border: 0;
+  padding: 0;
 }
 
 .ver-slider input[type="range"].ver-slider-input::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 44px;
-  height: 44px;
-  margin: 0;
-  border: 0;
-  background: radial-gradient(circle, var(--interactive-accent) 10px, transparent 11px);
-  box-shadow: none;
+  width: var(--ver-hit);
 }
 
-.ver-slider input[type="range"].ver-slider-input:focus-visible {
-  box-shadow: 0 0 0 3px var(--background-modifier-border-focus);
+.ver-slider-track {
+  position: absolute;
+  pointer-events: none;
+  inset: 0 calc(var(--ver-hit) / 2);
+  margin: auto;
+  height: 4px;
+  background: var(--background-modifier-border-hover);
+  border-radius: 2px;
+}
+
+.ver-slider-fill {
+  position: relative;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--interactive-accent);
+}
+
+.ver-slider-thumb {
+  position: absolute;
+  z-index: 1;
+  left: 100%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: inherit;
+}
+
+.ver-slider-input:focus-visible + .ver-slider-track .ver-slider-thumb {
+  outline: 2px solid var(--background-modifier-border-focus);
+  outline-offset: 2px;
 }
