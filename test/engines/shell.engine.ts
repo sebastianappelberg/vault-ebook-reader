@@ -49,12 +49,74 @@ describe.each(ENGINES)("%s", engine => {
     expect(before.roomBottom).toBeGreaterThanOrEqual(44);
 
     await book.page.evaluate(() => window.shell.view.tap(null));
-    await expect.poll(() => book.page.evaluate(() => window.shell.fullScreenLog.at(-1))).toBe(true);
+    expect(await book.page.evaluate(() => window.shell.fullScreenLog)).toEqual([]);
+    await book.page.evaluate(() => window.shell.view.tap(null));
+    await book.press("Full screen");
+    expect(await book.page.evaluate(() => window.shell.fullScreenLog)).toEqual([true]);
     const after = await metrics();
     expect(after).toEqual(before);
 
     await book.page.keyboard.press("Escape");
     await expect.poll(() => book.page.evaluate(() => window.shell.fullScreenLog.at(-1))).toBe(false);
+    expect(book.errors).toEqual([]);
+  });
+
+  it.each(["epub", "pdf"] as const)("moves the outline between adjacent green highlights in %s", async kind => {
+    const line = "One passage another passage plain words";
+    const { book, page, change } = await openReal(engine, kind, kind === "epub"
+      ? makeEpub({ chapters: [`<p>${line}</p>`] })
+      : makePdf([{ content: text(line, 180, 650) }, { content: text("Next page", 72, 650) }]));
+    const click = async (quote: string) => {
+      const { start } = await book.locate(quote);
+      await page.mouse.click(start.x + 5, start.y);
+    };
+    const outline = () => page.evaluate(() => {
+      const doc = document.querySelector("iframe")?.contentDocument ?? document;
+      const edge = doc.querySelector<HTMLElement>(".ver-highlight-outline > div");
+      const id = edge?.parentElement?.dataset.activeHighlight;
+      const fill = doc.querySelector<HTMLElement>(`[data-highlight="${id}"]`);
+      if (!edge || !fill) return null;
+      const a = edge.getBoundingClientRect(), b = fill.getBoundingClientRect();
+      return { id, width: a.width, aligned: a.width > 0 && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height,
+        shadow: getComputedStyle(edge).boxShadow, color: fill.style.backgroundColor };
+    });
+
+    await book.select("One passage");
+    await click("plain words");
+    expect(await page.locator(".ver-top-bar.is-hidden").count()).toBe(0);
+    for (const [i, quote] of ["One passage", "another passage"].entries()) {
+      await book.select(quote);
+      await expect.poll(() => page.evaluate(() => (window as any).real.capture?.quote)).toBe(quote);
+      await book.press("Green");
+      await expect.poll(async () => Object.keys(await book.highlights()).length).toBe(i + 1);
+    }
+    await click("One passage");
+    await expect.poll(outline).toMatchObject({ aligned: true, shadow: expect.stringContaining("255, 255, 255") });
+    const first = (await outline())!;
+    await click("another passage");
+    await expect.poll(outline).toMatchObject({ id: expect.not.stringMatching(first.id!), aligned: true, color: first.color });
+    const second = (await outline())!;
+    await page.evaluate(() => {
+      const reader = (window as any).real;
+      reader.view.mark(reader.highlights[1].at);
+    });
+    await change(kind === "pdf" ? { zoom: 1.4 } : { fontSize: 1.4 });
+    await expect.poll(async () => (await outline())?.width ?? 0).toBeGreaterThan(second.width * 1.2);
+    if (kind === "pdf") {
+      const scroll = page.locator(".ver-pdf");
+      const before = await scroll.evaluate(el => el.scrollTop);
+      await scroll.evaluate(el => el.scrollBy(0, 40));
+      await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBeGreaterThan(before);
+    }
+    expect(await outline()).toMatchObject({ id: second.id, aligned: true });
+    await click("plain words");
+    expect(await outline()).toBeNull();
+    expect(await page.evaluate(() => (document.querySelector("iframe")?.contentDocument ?? document)
+      .querySelectorAll(".ver-mark, .ver-pdf-mark").length)).toBeGreaterThan(0);
+    expect(await page.locator(".ver-top-bar.is-hidden").count()).toBe(0);
+    await click("One passage");
+    await book.press("Delete");
+    await expect.poll(outline).toBeNull();
     expect(book.errors).toEqual([]);
   });
 

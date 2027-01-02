@@ -191,6 +191,9 @@ export class FakeBookView implements BookView {
 
   async setAppearance(appearance: Appearance) { this.appearance = copy(appearance); }
 
+  activeHighlight: string | null = null;
+  setActiveHighlight(id: string | null) { this.activeHighlight = id; }
+
   async setHighlights(highlights: readonly Highlight[]): Promise<Placement[]> {
     const placements = this.content.place(highlights);
     this.highlights = copy(highlights);

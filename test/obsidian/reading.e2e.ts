@@ -175,6 +175,13 @@ async function tapHighlight(quote: string) {
   await poke({ x: start.x + 12, y: start.y });
   await app.until("the bar of the highlight", `return testing.control("Delete")`);
 }
+/** Every outline edge follows the matching fill, including a draft under the handles. */
+const outlined = (id: string) => app.run<number>(`
+  const doc = document.querySelector(".ver-book iframe")?.contentDocument ?? document;
+  const fills = [...doc.querySelectorAll('[data-highlight="${id}"]')];
+  const edges = [...doc.querySelectorAll(".ver-highlight-outline > div")];
+  const rect = e => JSON.stringify(e.getBoundingClientRect());
+  return fills.length === edges.length && fills.every((fill, i) => rect(fill) === rect(edges[i])) ? fills.length : 0;`);
 /** Chooses from the menu, once it stands still: on a phone it slides in, and a tap would meet another item. */
 async function chooseFromMenu(item: string) {
   await app.press("More");
@@ -283,7 +290,7 @@ it.each([
   await settled();
   await look("slider");
 
-  // Full screen by a tap: nothing of Obsidian is left. And out again: everything is back.
+  // Plain taps leave Obsidian alone. Only explicit full screen hides its bars.
   const bars = () => app.run<string[]>(`
     return [".titlebar", ".workspace-ribbon", ".workspace-tab-header-container", ".view-header", ".mobile-navbar", ".status-bar"].filter(bar =>
       [...document.querySelectorAll(bar)].some(e => {
@@ -297,26 +304,33 @@ it.each([
     const { left, right, top, bottom } = await bookRect();
     return { x: (left + right) / 2, y: (top + bottom) / 2 };
   };
-  for (const leave of ["tap", on === "desktop" ? "Escape" : "button"]) {
-    await poke(await middle());
+  const hidden = () => app.run<boolean>(`return document.querySelector(".ver-top-bar").classList.contains("is-hidden")`);
+  await poke(await middle());
+  await expect.poll(hidden).toBe(true);
+  expect(await bars()).toEqual(shown);
+  await poke(await middle());
+  await expect.poll(hidden).toBe(false);
+  for (const leave of ["button", on === "desktop" ? "Escape" : "floating"]) {
+    await app.press("Full screen");
     await expect.poll(bars).toEqual([]);
     await app.until("the reader to fill the window", `
       const { left, top, right, bottom } = document.querySelector(".ver-reader").getBoundingClientRect();
       return !left && !top && right === innerWidth && bottom === innerHeight`);
     await settled();
     expect(Math.abs((await place()).pos - was.pos)).toBeLessThan(0.04);
-    if (leave === "tap") {
+    if (leave === "button") {
       await look("full screen");
-      expect(await app.run(`return !!testing.control("Exit full screen")`)).toBe(false); // it lay over the text, and is gone
+      await poke(await middle());
+      await expect.poll(hidden).toBe(false);
+      expect(await bars()).toEqual([]);
     }
-    if (leave === "tap") await poke(await middle());
-    else if (leave === "Escape") await key("Escape", 27);
+    if (leave === "Escape") await key("Escape", 27);
     else await app.press("Exit full screen");
     await expect.poll(bars).toEqual(shown);
   }
   await look("out of full screen");
   await app.press("Library"); // the bars work again
-  await app.until("the library", `return !document.body.classList.contains("ver-fullscreen") && app.workspace.activeLeaf.view.getViewType() !== "vault-ebook-reader"`);
+  await app.until("the library", `return !document.body.matches(":has(.ver-fullscreen-leaf)") && app.workspace.activeLeaf.view.getViewType() !== "vault-ebook-reader"`);
 });
 
 it.each([
@@ -349,6 +363,7 @@ it.each([
 
   // A comment, another colour, and a copy.
   await tapHighlight(lines[1]);
+  await expect.poll(() => outlined(entry(title, lines[1])!.id)).toBeGreaterThan(1);
   await look("tapped");
   await app.press("Comment");
   await app.sheet();
@@ -395,6 +410,7 @@ it.each([
       preview: testing.highlights()[${json(adjustingId)}], target: testing.textRects(${json(shorter)}) };`),
     { message: json({ held, end, last }) }).toMatchObject({ dropped: shorter });
   await fits(adjustingId, shorter);
+  await expect.poll(() => outlined(adjustingId)).toBeGreaterThan(0);
   await app.press("Done");
   await expect.poll(() => entry(title, "heron")?.quote).toBe(shorter);
   await fits(entry(title, "heron")!.id, shorter);
@@ -909,6 +925,7 @@ it.each([{ on: "phone", theme: "light" }, { on: "tablet", theme: "dark" }, { on:
   await move(at(0.2, 0.2), at(0.7, 0.4));
   const id = await app.until<string>("the box", `return Object.keys(testing.highlights())[0]`);
   await poke(at(0.4, 0.3));
+  await expect.poll(() => outlined(id)).toBe(1);
   await app.press("Comment");
   await app.sheet();
   await app.type("The date is wrong");
@@ -922,6 +939,7 @@ it.each([{ on: "phone", theme: "light" }, { on: "tablet", theme: "dark" }, { on:
 
   // From the last page, the panel leads back to it.
   await poke(at(0.9, 0.1)); // closes the highlight's bar, which is over the slider
+  await app.until("the outline to go", `return !document.querySelector(".ver-highlight-outline")`);
   await slide("Position", 1);
   await expect.poll(() => text(".ver-page")).toBe("3 / 3");
   await settled();

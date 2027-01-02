@@ -99,6 +99,8 @@ export interface BookView {
   setAppearance(appearance: Appearance): Promise<void>;
   /** Replaces all highlights shown. Resolves once each is placed or known not to be; needn't wait for drawing. */
   setHighlights(highlights: readonly Highlight[]): Promise<Placement[]>;
+  /** Outlines this highlight through redraws and adjustment, or clears the outline. Independent of mark. */
+  setActiveHighlight(id: string | null): void;
   /** The current selection, or null when empty or only whitespace. */
   capture(): Capture | null;
   clearSelection(): void;
@@ -112,7 +114,7 @@ export interface BookView {
   onPlace(listener: (place: Place) => void): () => void;
   /** A number is 0 to 1 through the book. The target ends up in the upper third, clear of the bars. */
   goTo(target: Anchor | Point | number): Promise<void>;
-  /** A tap or click that selected nothing and followed no link. */
+  /** A tap or click that neither made nor dismissed a text selection and followed no link. */
   onTap(listener: (tap: Tap) => void): () => void;
   /** The reader followed a link within the book. `from` is where they were, to go back. */
   onJump(listener: (from: Place) => void): () => void;

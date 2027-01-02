@@ -56,6 +56,8 @@ export interface BookView {
   chapterMarks(): Promise<{ label: string; pos: number }[]>; // resolved destinations on the numeric goTo scale
   setAppearance(appearance: Appearance): Promise<void>;       // replaces setScale; keeps the reading place
   setHighlights(highlights: readonly Highlight[]): Promise<Placement[]>;
+  /** Outlines this highlight through redraws and adjustment, or clears the outline. Independent of mark. */
+  setActiveHighlight(id: string | null): void;
   capture(): Capture | null;
   clearSelection(): void;
   onSelection(listener: (capture: Capture | null) => void): () => void;
@@ -64,7 +66,7 @@ export interface BookView {
   onPlace(listener: (place: Place) => void): () => void;      // after scrolling settles, also if that is where it began
   /** A number is 0 to 1 through the book. The target ends up in the upper third, clear of the bars. */
   goTo(target: Anchor | Point | number): Promise<void>;
-  /** A tap or click that selected nothing and followed no link. */
+  /** A tap or click that neither made nor dismissed a text selection and followed no link. */
   onTap(listener: (tap: Tap) => void): () => void;
   /** The reader followed a link within the book. `from` is where they were, to go back. */
   onJump(listener: (from: Place) => void): () => void;
@@ -235,12 +237,12 @@ export interface Services {
 ## The reader
 
 - **The book fills the whole tab** and never changes its size when controls come or go. The bars lie over it and leave the safe areas of phones free. The views leave room above the first and below the last text.
-- **A tap on the text** shows or hides the bars, and goes to full screen: on phones and tablets Obsidian's own header and navigation hide too, on the computer the reader fills the window (also through a button and Escape). Leaving the book always brings everything back.
-- **Top bar:** contents, search, appearance, and a menu with the rest. The title in between.
+- **A tap on plain text** shows or hides the reader bars in the current window mode. A tap that finishes a selection or dismisses highlight actions does only that.
+- **Top bar** has Library, the title, contents, search, appearance, a menu and Full screen. Books open in normal Obsidian tabs. The view header uses Obsidian’s file menu and tab navigation. The reader’s More menu holds book-specific actions and Copy test report. The Full screen button or the Toggle full screen command (assignable to a hotkey) fills the window and hides Obsidian’s controls. Exit full screen stays available with the bars hidden. The button, command, Escape or leaving the reader restores Obsidian’s controls.
 - **Bottom bar:** a slider through the book with the percentage, the page for PDFs, and the chapter. The fill ends at the thumb centre. Chapter ticks use that same span and the destinations resolved by the view (EPUB file sizes and fragment offsets, PDF pages and destination heights). Group overlapping ticks, omit unknown destinations and leave the track unmarked without contents. Dragging previews the destination without moving the book. Release jumps once and keeps the starting place for Jump back. After any jump, a button leads back to where the reader was. All matches of a search are one jump, which leads back to where the search began. So is a new search, unless the reader has scrolled since the last match.
 - **Colours of the bars:** in sepia and console the bars have the colours of the page. Sheets, the panel and menus keep Obsidian's.
 - **Selecting text** shows a bar at the bottom: five colours, comment, copy, translate. A tap on a colour highlights at once. The colour used last is marked. Copy keeps line breaks. Translate opens `https://translate.google.com/?sl=auto&tl=<Obsidian's language>&op=translate&text=…` in the browser, only when tapped; for long text it says that it was shortened.
-- **A tap on a highlight** shows the same bar for it: colours to change it, comment, adjust, copy, translate, delete. Deleting asks nothing but offers Undo for some seconds. If highlights overlap, the shortest is meant.
+- **A tap on a highlight** shows the same bar for it: colours to change it, comment, adjust, copy, translate, delete. Deleting asks nothing but offers Undo for some seconds. If highlights overlap, the shortest is meant. A high-contrast outline follows the active passage or PDF area while its actions or adjustment handles are open. Switching highlights moves the outline immediately, even between identical colours. Dismissal or deletion clears it. The saved colour and search mark remain independent.
 - **Comments** are written in a sheet that stays above the phone's keyboard, starts focused, and never loses text: closing it saves, and if saving fails the text stays on screen. Accepted limit: text typed since the last save is lost if the app is killed without first going to the background, or if the notice that holds an unsaved text is dismissed.
 - **Adjust** shows the view's handles and Done / Cancel. Each new passage is saved on Done.
 - **Panel** (a side panel on wide screens, a full sheet on phones) with three tabs: Contents with the current chapter marked, Highlights in the order of the book with colour, comment, chapter and quote source, and those that couldn't be placed at the end with the reason; and Search with results as they come, a count, and next / previous. If the panel would lie over the text, it closes at a match, and a bar at the bottom has the count, next and previous.

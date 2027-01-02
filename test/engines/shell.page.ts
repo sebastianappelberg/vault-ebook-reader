@@ -37,7 +37,7 @@ const reader = new Reader({
   library,
   onFullScreen: active => {
     fullScreenLog.push(active);
-    document.body.classList.toggle("ver-fullscreen", active);
+    leaf.classList.toggle("ver-fullscreen-leaf", active);
   },
   read: async () => new ArrayBuffer(8),
   createView: () => container => (view = new FakeBookView(isPdf ? { ...BOOK, pages: 10 } : BOOK, container)),

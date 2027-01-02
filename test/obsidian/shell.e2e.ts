@@ -226,13 +226,15 @@ it("shows a comment that was changed in the note, and replaces it only when aske
 it("gives a window its bars back when a tab in full screen moves to another one, and listens there (F53)", async () => {
   app = await openApp({ books: [EPUB.file] });
   await app.openBook("Books/" + EPUB.file, UNIQUE);
-  const hidden = `document.body.classList.contains("ver-fullscreen")`;
-  await app.run(`${VIEW}[0].view.reader.setFullScreen(true)`);
+  const hidden = `document.body.matches(":has(.ver-fullscreen-leaf)")`;
+  await app.press("Full screen");
   expect(await app.run(`return ${hidden}`)).toBe(true);
   await app.run(`app.workspace.moveLeafToPopout(${VIEW}[0])`);
   await app.until("the tab in the other window", `return ${VIEW}[0].view.containerEl.ownerDocument !== document`);
   const popout = `${VIEW}[0].view.containerEl.ownerDocument`;
   await app.until("the book there", `return ${VIEW}[0].view.contentEl.querySelector("iframe")?.contentDocument?.body?.innerText.trim()`);
+  expect(await app.run(`return ${hidden}`)).toBe(false);
+  expect(await app.run(`return ${popout}.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(true);
   await app.run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
   expect(await app.run(`return ${VIEW}[0].view.reader.fullScreen`)).toBe(true);
   await app.run(`${popout}.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
@@ -282,7 +284,27 @@ it("changes the size through Appearance, and the highlight stays on its text", a
   await expect.poll(misplaced).toBeLessThan(2);
 });
 
-it("keeps full-bleed layout, enters/exits full screen, opens Panel/Menu, and goes to the library", async () => {
+it("keeps reader actions out of the native header menu", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  await app.press("More options");
+  const menu = await app.until<string>("the file menu", `return document.querySelector(".menu")?.innerText`);
+  expect(menu).not.toContain("Open in reader");
+  expect(menu).not.toContain("Full screen");
+  expect(menu).toContain("Rename");
+});
+
+it("keeps full screen out of the reader overflow menu", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  await app.press("More");
+  const menu = await app.until<string>("the reader menu", `return document.querySelector(".menu")?.innerText`);
+  expect(menu).toContain("Open book note");
+  expect(menu).not.toContain("Full screen");
+  expect(menu).not.toContain("Rename");
+});
+
+it("keeps full-bleed layout, enters/exits full screen, opens Panel and goes to the library", async () => {
   app = await openApp({ books: [EPUB.file], files: { "Note.md": "Another tab" } });
   await app.openBook("Books/" + EPUB.file, UNIQUE);
 
@@ -291,24 +313,24 @@ it("keeps full-bleed layout, enters/exits full screen, opens Panel/Menu, and goe
     const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
     return { width: r.width, height: r.height };`);
 
-  await app.press("More");
   await app.press("Full screen");
-  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(true);
+  await expect.poll(() => app.run<boolean>(`return document.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(true);
   expect(await rect(".ver-book")).toEqual(await rect(".view-content.ver-reader"));
 
   // Leaving the tab restores Obsidian chrome.
   await app.run(`await app.workspace.getLeaf("tab").openFile(app.vault.getFileByPath("Note.md"))`);
-  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(false);
+  await expect.poll(() => app.run<boolean>(`return document.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(false);
+
+  expect(await app.command("toggle-full-screen")).toBe(false);
 
   // Return to reader and exit full screen via Escape.
   await app.run(`await app.workspace.revealLeaf(${VIEW}[0]); app.workspace.setActiveLeaf(${VIEW}[0], { focus: true });`);
-  await app.press("More");
-  await app.press("Full screen");
-  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(true);
+  expect(await app.command("toggle-full-screen")).toBe(true);
+  await expect.poll(() => app.run<boolean>(`return document.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(true);
   for (const type of ["keyDown", "keyUp"]) {
     await app.cdp("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   }
-  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(false);
+  await expect.poll(() => app.run<boolean>(`return document.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(false);
 
   // Panel opens Contents side sheet.
   await app.press("Contents");
@@ -356,18 +378,10 @@ it.each(["phone", "tablet"] as const)("works with touch in Obsidian's mobile int
   }
 
   // Full screen always has a reachable Exit full screen button even when onTap is a no-op.
-  await app.press("More");
-  await app.until("the menu to settle", `
-    const m = document.querySelector(".menu");
-    if (!m || m.getAnimations({ subtree: true }).length) return false;
-    const top = Math.round(m.getBoundingClientRect().top);
-    const prev = m.dataset.verTop;
-    m.dataset.verTop = String(top);
-    return prev === String(top) && top < innerHeight - 100;`);
   await app.press("Full screen");
-  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(true);
+  await expect.poll(() => app.run<boolean>(`return document.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(true);
   await app.press("Exit full screen");
-  await expect.poll(() => app.run<boolean>(`return document.body.classList.contains("ver-fullscreen")`)).toBe(false);
+  await expect.poll(() => app.run<boolean>(`return document.body.matches(":has(.ver-fullscreen-leaf)")`)).toBe(false);
   await expect.poll(() => app.run<boolean>(`return !!testing.control("Appearance")`)).toBe(true);
 
   await app.locate(UNIQUE);

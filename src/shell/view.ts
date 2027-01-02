@@ -20,8 +20,6 @@ export class ReaderView extends FileView {
   override allowNoFile = false;
   reader: Reader | null = null;
   private readonly context: ReaderContext;
-  /** The window that is without Obsidian's own bars for us. The tab can be moved to another one meanwhile. */
-  private fullScreen: Document | null = null;
 
   constructor(leaf: WorkspaceLeaf, context: ReaderContext) {
     super(leaf);
@@ -40,6 +38,13 @@ export class ReaderView extends FileView {
   override getIcon() { return "book-open"; }
   override getDisplayText() { return this.file?.basename ?? "Book"; }
   override canAcceptExtension(extension: string) { return formatOf(extension) !== null; }
+
+  override onPaneMenu(menu: Menu, source: string) {
+    super.onPaneMenu(menu, source);
+    if (source === "more-options" && this.file) {
+      this.app.workspace.trigger("file-menu", menu, this.file, source, this.leaf);
+    }
+  }
 
   override async onLoadFile(file: TFile) {
     this.reader?.destroy();
@@ -116,9 +121,6 @@ export class ReaderView extends FileView {
 
   private setFullScreen(active: boolean) {
     this.containerEl.classList.toggle("ver-fullscreen-leaf", active);
-    this.fullScreen?.body.classList.remove("ver-fullscreen");
-    this.fullScreen = active ? this.containerEl.ownerDocument : null;
-    this.fullScreen?.body.classList.add("ver-fullscreen");
   }
 
   private showMenu(event: MouseEvent, items: readonly MenuAction[]) {

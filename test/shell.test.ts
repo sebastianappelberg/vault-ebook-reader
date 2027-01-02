@@ -461,7 +461,7 @@ describe("full reader lifecycle", () => {
     };
   }
 
-  it("reserves room via setRoom even while bars are hidden, and toggles full screen on tap & Escape", async () => {
+  it("reserves room via setRoom even while bars are hidden, and keeps taps independent of full screen", async () => {
     const s = setupFull();
     await s.reader.open();
     const initialRoom = roomOf(s.bookContainer());
@@ -471,23 +471,20 @@ describe("full reader lifecycle", () => {
     s.view().tap(null);
     expect(s.topBar().classList.contains("is-hidden")).toBe(true);
     expect(s.bottomBar().classList.contains("is-hidden")).toBe(true);
-    expect(s.onFullScreen).toHaveBeenLastCalledWith(true);
+    expect(s.onFullScreen).not.toHaveBeenCalled();
     expect(roomOf(s.bookContainer())).toEqual(initialRoom);
-
-    // Simulate layout presence so Escape exits full screen.
-    Object.defineProperty(s.root, "offsetWidth", { value: 800, configurable: true });
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    expect(s.topBar().classList.contains("is-hidden")).toBe(false);
-    expect(s.onFullScreen).toHaveBeenLastCalledWith(false);
-
     s.view().tap(null);
+    s.pressBtn("Full screen", s.topBar());
     expect(s.onFullScreen).toHaveBeenLastCalledWith(true);
-    s.reader.exitFullScreen();
-    expect(s.onFullScreen).toHaveBeenLastCalledWith(false);
+    s.view().tap(null);
     expect(s.topBar().classList.contains("is-hidden")).toBe(false);
+    expect(s.onFullScreen).toHaveBeenCalledTimes(1);
+    expect(s.topBar().querySelector('[aria-label="Exit full screen"]')).toBeTruthy();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(s.onFullScreen).toHaveBeenLastCalledWith(false);
     expect(s.bottomBar().classList.contains("is-hidden")).toBe(false);
 
-    s.view().tap(null);
+    s.reader.toggleFullScreen();
     expect(s.onFullScreen).toHaveBeenLastCalledWith(true);
     s.reader.destroy();
     expect(s.onFullScreen).toHaveBeenLastCalledWith(false);
@@ -1840,22 +1837,18 @@ describe("full reader lifecycle", () => {
       },
     });
     await s.reader.open();
+    s.pressBtn("Full screen", s.topBar());
     const exitBtn = s.root.querySelector<HTMLButtonElement>(".ver-exit-fullscreen")!;
-    expect(exitBtn.classList.contains("is-hidden")).toBe(true);
-
-    s.pressBtn("More", s.topBar());
-    s.pressBtn("Full screen", document.querySelector(".menu")!);
     expect(s.onFullScreen).toHaveBeenLastCalledWith(true);
     expect(s.topBar().classList.contains("is-hidden")).toBe(true);
     expect(s.bottomBar().classList.contains("is-hidden")).toBe(true);
-    expect(exitBtn.classList.contains("is-hidden")).toBe(false);
 
     // Clicking the floating Exit full screen button restores bars and exits full screen.
     exitBtn.click();
     expect(s.onFullScreen).toHaveBeenLastCalledWith(false);
     expect(s.topBar().classList.contains("is-hidden")).toBe(false);
     expect(s.bottomBar().classList.contains("is-hidden")).toBe(false);
-    expect(exitBtn.classList.contains("is-hidden")).toBe(true);
+    expect(exitBtn.getAttribute("aria-label")).toBe("Full screen");
   });
 
   it("saves the returned-to place when returning to lastSavedPlace while another save is pending (F12)", async () => {
@@ -3196,7 +3189,7 @@ describe("full reader lifecycle", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(save).toHaveBeenCalledOnce();
 
-    s.view().tap();
+    s.reader.toggleFullScreen();
     expect(s.onFullScreen).toHaveBeenLastCalledWith(true);
     Object.defineProperty(s.root, "offsetWidth", { value: 100 });
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

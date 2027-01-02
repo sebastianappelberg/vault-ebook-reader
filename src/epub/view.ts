@@ -114,7 +114,7 @@ export class EpubView implements BookView {
   private opened = false;
   private lastPlace: Place | null = null;
   private scrolling = false;
-  private downAt: { x: number; y: number } | null = null;
+  private downAt: { x: number; y: number; hadSelection: boolean } | null = null;
 
   private shown: { highlight: Highlight; span: Span }[] = [];
   private newest = 0;
@@ -229,12 +229,11 @@ export class EpubView implements BookView {
       });
     }
     // Pressing drops the old selection. Moving the page before the new one is made would shift where it starts.
-    on(doc, "mousedown", (event: MouseEvent) => {
+    on(doc, "mousedown", () => {
       this.touching = true;
-      this.downAt = { x: event.clientX, y: event.clientY };
     });
     on(doc, "pointerdown", (event: PointerEvent) => {
-      this.downAt = { x: event.clientX, y: event.clientY };
+      this.downAt = { x: event.clientX, y: event.clientY, hadSelection: !!this.selection() };
     });
     for (const type of ["mouseup", "mousemove", "dragend"]) {
       on(doc, type, (event: MouseEvent) => {
@@ -1884,7 +1883,7 @@ export class EpubView implements BookView {
     const target = event.target as Element | null;
     if (target?.closest?.(".ver-handles")) return;
     if (this.downAt && Math.hypot(event.clientX - this.downAt.x, event.clientY - this.downAt.y) > 8) return;
-    if (this.selection()) return;
+    if (this.downAt?.hadSelection || this.selection()) return;
     const link = target?.closest?.("[data-href]");
     if (link) {
       const chapter = this.chapters.find(({ element }) => element.contains(link));
@@ -2097,6 +2096,13 @@ export class EpubView implements BookView {
 
   // Highlights
 
+  private activeHighlight: string | null = null;
+
+  setActiveHighlight(id: string | null) {
+    this.activeHighlight = id;
+    for (const chapter of this.chapters) chapter.loaded?.layer.outline(id);
+  }
+
   async setHighlights(highlights: readonly Highlight[]): Promise<Placement[]> {
     const turn = ++this.newest;
     const placed = await this.library?.place(highlights) ?? [];
@@ -2144,6 +2150,7 @@ export class EpubView implements BookView {
     });
     layer.clear();
     for (const { id, color, boxes } of drawings) layer.draw(id, color, boxes);
+    layer.outline(this.activeHighlight);
     this.drawMark(chapter, clipOf);
     loaded.drawn = this.sizeOf(chapter);
   }

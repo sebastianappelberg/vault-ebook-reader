@@ -6,6 +6,8 @@ export interface HighlightLayer {
   readonly element: HTMLElement;
   /** Draws a highlight in place of what this id had before. The rectangles are as lineRects gives them now. */
   draw(id: string, color: Color, boxes: readonly Box[]): void;
+  /** Outlines the rectangles currently drawn for id, independently of the translucent fill. */
+  outline(id: string | null): void;
   remove(id: string): void;
   clear(): void;
   destroy(): void;
@@ -36,7 +38,13 @@ export function createHighlightLayer(parent: HTMLElement, { blend = "normal" }: 
   parent.append(element);
   const drawn = new Map<string, HTMLElement[]>();
 
+  // A sibling keeps both edges opaque, even on a PDF with multiply blending.
+  const outline = element.cloneNode(false) as HTMLElement;
+  outline.className = "ver-highlight-outline";
+  Object.assign(outline.style, { opacity: "1", mixBlendMode: "normal", zIndex: "3" });
+
   const remove = (id: string) => {
+    if (outline.dataset.activeHighlight === id) outline.remove();
     for (const box of drawn.get(id) ?? []) box.remove();
     drawn.delete(id);
   };
@@ -62,9 +70,26 @@ export function createHighlightLayer(parent: HTMLElement, { blend = "normal" }: 
       element.append(...added);
       drawn.set(id, added);
     },
+    outline(id) {
+      const boxes = id === null ? undefined : drawn.get(id);
+      if (id === null || !boxes?.length) {
+        outline.remove();
+        return;
+      }
+      outline.dataset.activeHighlight = id;
+      outline.replaceChildren(...boxes.map(box => {
+        const edge = box.cloneNode(false) as HTMLElement;
+        delete edge.dataset.highlight;
+        edge.style.backgroundColor = "transparent";
+        edge.style.boxShadow = "0 0 0 2px #111, 0 0 0 3px #fff";
+        return edge;
+      }));
+      element.after(outline);
+    },
     remove,
     clear() { for (const id of [...drawn.keys()]) remove(id); },
     destroy() {
+      outline.remove();
       drawn.clear();
       element.remove();
     },

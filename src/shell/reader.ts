@@ -154,7 +154,7 @@ export class Reader {
   private readonly searchPrevBtn: IconButton;
   private readonly searchNextBtn: IconButton;
   private readonly bottomBar: HTMLElement;
-  private readonly exitFullScreenBtn: HTMLButtonElement;
+  private readonly screenButton: IconButton;
   private readonly track: HTMLElement;
   private readonly fill: HTMLElement;
   private readonly ticks: HTMLElement;
@@ -295,15 +295,8 @@ export class Reader {
     // Overlay top bar.
     this.topBar = element(root, "div", "ver-top-bar");
     this.undo.push(isolateTouch(this.topBar));
-    this.exitFullScreenBtn = iconButton(root, {
-      icon: "minimize",
-      label: "Exit full screen",
-      onClick: () => this.exitFullScreen(),
-    }).element;
-    this.exitFullScreenBtn.classList.add("ver-exit-fullscreen", "is-hidden");
-    this.undo.push(isolateTouch(this.exitFullScreenBtn));
     iconButton(this.topBar, {
-      icon: "arrow-left",
+      icon: "library",
       label: "Library",
       onClick: () => void this.openLibrary(),
     });
@@ -331,6 +324,13 @@ export class Reader {
       label: "More",
       onClick: event => void this.openMenu(event),
     });
+
+    this.screenButton = iconButton(this.topBar, {
+      icon: "maximize",
+      label: "Full screen",
+      onClick: () => this.toggleFullScreen(),
+    });
+    this.undo.push(isolateTouch(this.screenButton.element));
 
     // Overlay bottom chrome (outside isolateTouch so taps/swipes on controls work normally).
     this.bottomChrome = element(root, "div", "ver-bottom-chrome");
@@ -761,17 +761,20 @@ export class Reader {
     if (this.book) this.book = { ...this.book, path };
   }
 
-  /** Leaves full screen, restores Obsidian chrome and shows the reader bars. */
+  toggleFullScreen() {
+    this.setFullScreen(!this.fullScreen);
+  }
+
   exitFullScreen() {
-    if (!this.fullScreen) return;
     this.setFullScreen(false);
-    this.setBarsHidden(false);
   }
 
   private setFullScreen(active: boolean) {
     if (this.fullScreen === active) return;
     this.fullScreen = active;
-    this.exitFullScreenBtn.classList.toggle("is-hidden", !active);
+    if (active) this.screenButton.set("minimize", "Exit full screen");
+    else this.screenButton.set("maximize", "Full screen");
+    this.setBarsHidden(active);
     this.options.onFullScreen?.(active);
   }
 
@@ -779,6 +782,16 @@ export class Reader {
     this.barsHidden = hidden;
     this.topBar.classList.toggle("is-hidden", hidden);
     this.bottomBar.classList.toggle("is-hidden", hidden);
+    // Keep a single exit reachable even when the book can't report taps.
+    const floating = this.fullScreen && hidden;
+    const button = this.screenButton.element;
+    const parent = floating ? this.options.root : this.topBar;
+    button.classList.toggle("ver-exit-fullscreen", floating);
+    if (button.parentElement !== parent) {
+      const focused = button.ownerDocument.activeElement === button;
+      parent.append(button);
+      if (focused) button.focus({ preventScroll: true });
+    }
     // Room stays reserved even while bars are hidden so text doesn't jump.
     this.updateRoom();
   }
@@ -1019,6 +1032,7 @@ export class Reader {
   }
 
   private showHighlightBar() {
+    this.view?.setActiveHighlight(this.selectedHighlight?.id ?? null);
     const highlight = this.adjustHandle ? null : this.selectedHighlight;
     this.highlightBar.classList.toggle("is-hidden", !highlight);
     if (highlight) {
@@ -1114,9 +1128,7 @@ export class Reader {
       this.closeHighlightBar();
       return;
     }
-    const hide = !this.barsHidden;
-    this.setBarsHidden(hide);
-    this.setFullScreen(hide);
+    this.setBarsHidden(!this.barsHidden);
   }
 
   private pushJumpBack(from: Place | null) {
@@ -1891,15 +1903,6 @@ export class Reader {
         onClick: () => void this.startAreaPick(),
       });
     }
-    items.push({
-      label: this.fullScreen ? "Exit full screen" : "Full screen",
-      icon: this.fullScreen ? "minimize" : "maximize",
-      onClick: () => {
-        const next = !this.fullScreen;
-        this.setBarsHidden(next);
-        this.setFullScreen(next);
-      },
-    });
     if (this.options.copyReport) {
       items.push({
         label: "Copy test report",

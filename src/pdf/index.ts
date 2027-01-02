@@ -1266,6 +1266,13 @@ class PdfView implements BookView {
     return parts.join("\n");
   }
 
+  private activeHighlight: string | null = null;
+
+  setActiveHighlight(id: string | null) {
+    this.activeHighlight = id;
+    for (const slot of this.slots.values()) slot.highlights.outline(id);
+  }
+
   async setHighlights(highlights: readonly Highlight[]): Promise<Placement[]> {
     const turn = ++this.turn;
     if (this.pages.includes(null)) this.book = null; // tries those pages again
@@ -1325,6 +1332,7 @@ class PdfView implements BookView {
         highlights.draw(id, color as Color, boxes);
       }
     }
+    highlights.outline(this.activeHighlight);
   }
 
   private drawMark(slot: Slot) {

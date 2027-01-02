@@ -51,8 +51,8 @@ export default class VaultEbookReader extends Plugin {
       new Notice("Another plugin opens .epub files already. Use “Open in reader” instead.", 10000);
     }
 
-    this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
-      if (!isBook(file)) return;
+    this.registerEvent(this.app.workspace.on("file-menu", (menu, file, _source, leaf) => {
+      if (!isBook(file) || (leaf?.view instanceof ReaderView && leaf.view.file === file)) return;
       menu.addItem(item => item.setTitle("Open in reader").setIcon("book-open").setSection("open")
         .onClick(() => void this.open(file, this.app.workspace.getLeaf(false))));
     }));
@@ -63,6 +63,16 @@ export default class VaultEbookReader extends Plugin {
         const file = this.app.workspace.getActiveFile();
         if (!isBook(file) || this.app.workspace.getActiveViewOfType(ReaderView)) return false;
         if (!checking) void this.open(file, this.app.workspace.getLeaf(false));
+        return true;
+      },
+    });
+    this.addCommand({
+      id: "toggle-full-screen",
+      name: "Toggle full screen",
+      checkCallback: checking => {
+        const reader = this.app.workspace.getActiveViewOfType(ReaderView)?.reader;
+        if (!reader) return false;
+        if (!checking) reader.toggleFullScreen();
         return true;
       },
     });
@@ -77,10 +87,6 @@ export default class VaultEbookReader extends Plugin {
         new Notice(`The link couldn't be followed: ${error instanceof Error ? error.message : String(error)}`, 10000);
       }));
     });
-  }
-
-  override onunload() {
-    document.body.classList.remove("ver-fullscreen");
   }
 
   private async openBookNote(book: BookRef) {

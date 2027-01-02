@@ -109,7 +109,7 @@
   border-radius: 50%;
   background: var(--background-primary);
   color: var(--text-normal);
-  opacity: 0.45;
+  opacity: 0.85;
   box-shadow: var(--shadow-s, 0 2px 6px rgb(0 0 0 / 15%));
 }
 
@@ -118,16 +118,9 @@
   opacity: 0.95;
 }
 
-.clickable-icon.ver-exit-fullscreen.is-hidden {
-  display: none;
+body.is-mobile .ver-fullscreen-leaf .ver-top-bar {
+  top: var(--safe-area-inset-top, 0px);
 }
-
-/* It lies over the text, so it only shows for a while that there is a way out. A tap anywhere is one, and so is Escape. */
-.clickable-icon.ver-exit-fullscreen:not(:hover, :focus-visible) {
-  animation: ver-exit-fades 500ms 4s forwards;
-}
-
-@keyframes ver-exit-fades { to { opacity: 0; visibility: hidden; } }
 
 .ver-title {
   flex: 1;
@@ -411,7 +404,7 @@ body:not(.is-mobile) :is(.ver-action-bar, .ver-mode-bar, .ver-bottom-bar) {
 }
 
 /* Full screen: the reader fills the window, without Obsidian's own bars. */
-body.ver-fullscreen .ver-fullscreen-leaf {
+body:has(.ver-fullscreen-leaf) .ver-fullscreen-leaf {
   -webkit-app-region: no-drag; /* the tabs' bar below would take the clicks at the top */
   position: fixed;
   inset: 0;
@@ -420,36 +413,36 @@ body.ver-fullscreen .ver-fullscreen-leaf {
 }
 
 /* Obsidian keeps a tab's content, also what is fixed, inside the tab, with a rule that is important itself. */
-body.ver-fullscreen .workspace-leaf:has(> .ver-fullscreen-leaf) {
+body:has(.ver-fullscreen-leaf) .workspace-leaf:has(> .ver-fullscreen-leaf) {
   isolation: auto;
   contain: none !important;
 }
 
 /* It fades out what is under a phone's floating bars, to its own colour. That shines around a dark or dimmed page. */
-body.ver-fullscreen .workspace-split.mod-root,
+body:has(.ver-fullscreen-leaf) .workspace-split.mod-root,
 .is-phone .workspace-split.mod-root:has(.workspace-leaf.mod-active .ver-reader) {
   -webkit-mask-image: none;
   mask-image: none;
 }
 
-body.ver-fullscreen .ver-fullscreen-leaf > .view-content.ver-reader {
+body:has(.ver-fullscreen-leaf) .ver-fullscreen-leaf > .view-content.ver-reader {
   margin: 0;
 }
 
 /* The text stays clear of a phone's clock and camera. */
-body.ver-fullscreen.is-mobile .ver-fullscreen-leaf .ver-book {
+body.is-mobile .ver-fullscreen-leaf .ver-book {
   top: var(--safe-area-inset-top, 0px);
 }
 
-body.ver-fullscreen .titlebar {
+body:has(.ver-fullscreen-leaf) .titlebar {
   display: none;
 }
 
-body.ver-fullscreen .ver-fullscreen-leaf > .view-header {
+body:has(.ver-fullscreen-leaf) .ver-fullscreen-leaf > .view-header {
   display: none;
 }
 
-body.ver-fullscreen.is-mobile .mobile-navbar {
+body:has(.ver-fullscreen-leaf).is-mobile .mobile-navbar {
   display: none;
 }
 
