@@ -1,10 +1,10 @@
 // A real Obsidian with a vault of its own, driven over the Chrome DevTools Protocol.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { expect, onTestFinished } from "vitest";
+import { afterAll, expect, onTestFinished } from "vitest";
 import { FIXTURES } from "../fixtures/books.ts";
 import type { Found, Place, SheetSeen } from "../support/page.ts";
 import { PAGE_SCRIPT } from "../support/script.ts";
@@ -58,6 +58,13 @@ async function attach(port: number, onEvent: (method: string, params: any) => vo
   });
 }
 
+export type Device = "desktop" | "phone" | "tablet";
+
+export interface ReuseOptions {
+  /** Obsidian layout and viewport to run in. Defaults to `"desktop"`. */
+  device?: Device;
+}
+
 export interface AppOptions {
   /** Names of files in test/fixtures, copied to Books/ in the vault. */
   books?: string[];
@@ -65,8 +72,24 @@ export interface AppOptions {
   files?: Record<string, string | Uint8Array>;
 }
 
+let warm: App | null = null;
+
+/** Disposes any warm Obsidian instance kept across tests. Safe to call repeatedly. */
+export async function disposeWarmApp(): Promise<void> {
+  const current = warm;
+  warm = null;
+  if (current) await current.dispose();
+}
+
+try {
+  afterAll(disposeWarmApp);
+} catch {
+  // Imported outside a Vitest test suite (e.g. globalSetup in prepare.ts).
+}
+
 /** Starts an Obsidian for this test. It is closed after it, with a screenshot in test-results/ if it failed. */
 export async function openApp(options: AppOptions = {}): Promise<App> {
+  await disposeWarmApp();
   const app = new App(options);
   // Not in onTestFailed: that comes after this, when the window is gone.
   onTestFinished(async ({ task }) => {
@@ -77,6 +100,74 @@ export async function openApp(options: AppOptions = {}): Promise<App> {
   return app;
 }
 
+/**
+ * Reuses a single warm Obsidian process across tests on the same `device` (`"desktop"`, `"phone"`, or `"tablet"`),
+ * resetting UI, plugin state, storage, IndexedDB, theme, and vault files between tests via {@link App.reset}.
+ *
+ * Usage:
+ * ```ts
+ * const app = await reuseApp({ books: [EPUB.file] }, { device: "phone" });
+ * ```
+ *
+ * Memory & isolation guarantees:
+ * - At most one warm Obsidian process is kept alive at a time in a worker; switching `device` disposes the old
+ *   process before launching the new one.
+ * - On test failure, a screenshot is saved in `test-results/` and the warm instance is disposed.
+ * - Calling `restart()` or `kill()` marks the instance non-reusable so it is disposed after that test.
+ * - Any remaining warm instance is automatically disposed in `afterAll`.
+ */
+export async function reuseApp(options: AppOptions = {}, { device = "desktop" }: ReuseOptions = {}): Promise<App> {
+  let app: App | undefined;
+  // Not in onTestFailed: that comes after this, when the window is gone.
+  onTestFinished(async ({ task }) => {
+    if (!app) return;
+    if (task.result?.state === "fail") {
+      await app.screenshot("failed " + task.name);
+      if (warm === app) await disposeWarmApp();
+      else await app.dispose();
+      return;
+    }
+    if (!app.isReusable()) {
+      if (warm === app) await disposeWarmApp();
+      else await app.dispose();
+    }
+  });
+
+  if (warm && warm.isReusable() && warm.device === device) {
+    app = warm;
+    try {
+      await app.reset(options);
+    } catch (error) {
+      await disposeWarmApp();
+      app = undefined;
+      throw error;
+    }
+    return app;
+  }
+
+  // Keep at most one Obsidian process alive at a time (strict 2 GiB RAM limit).
+  await disposeWarmApp();
+  const hasCustomAppJson = !!options.files && Object.prototype.hasOwnProperty.call(options.files, ".obsidian/app.json");
+  let bootOptions = options;
+  if (hasCustomAppJson) {
+    const { [".obsidian/app.json"]: _custom, ...restFiles } = options.files!;
+    bootOptions = { ...options, files: restFiles };
+  }
+  const next = new App(bootOptions);
+  app = next;
+  warm = next;
+  try {
+    await next.start();
+    if (device !== "desktop") await next.emulateMobile(device);
+    if (hasCustomAppJson) await next.applyAppJson(options.files![".obsidian/app.json"]);
+  } catch (error) {
+    await disposeWarmApp();
+    app = undefined;
+    throw error;
+  }
+  return next;
+}
+
 export class App {
   // The real path: macOS and Windows have aliases for their temporary folder.
   readonly vault = mkdtempSync(join(realpathSync.native(tmpdir()), "reader-vault-"));
@@ -85,10 +176,24 @@ export class App {
   /** Addresses outside the app that the page tried to load. None of them is reachable. */
   readonly requests: string[] = [];
   private mobile = false;
+  private _device: Device = "desktop";
+  private tainted = false;
+  private defaultAppJson: string | null | undefined = undefined;
+  private defaultVaultConfigJson: string | undefined = undefined;
   private profile?: string;
   private process?: ChildProcess;
   private exited?: Promise<unknown>;
   private send?: Awaited<ReturnType<typeof attach>>;
+
+  /** The device profile this instance is currently running with. */
+  get device(): Device {
+    return this._device;
+  }
+
+  /** Whether this instance is healthy and un-tainted for reuse by the next test. */
+  isReusable(): boolean {
+    return !this.tainted && !!this.process && !!this.send;
+  }
 
   constructor({ books = [], files = {} }: AppOptions = {}) {
     const plugin = join(this.vault, ".obsidian/plugins", PLUGIN);
@@ -160,6 +265,11 @@ export class App {
       `return window.app?.workspace?.layoutReady && !!app.plugins.plugins["${PLUGIN}"]`, 60000);
     await this.run(SETTLE); // so that no test begins with it, least of all one that kills Obsidian
     await this.evaluate(PAGE_SCRIPT);
+    await this.run(`window.__verOrigOpen ??= window.open;`);
+    if (this.defaultAppJson === undefined) {
+      this.defaultAppJson = this.read(".obsidian/app.json");
+      this.defaultVaultConfigJson = await this.run<string>(`return JSON.stringify(app.vault.config ?? {})`);
+    }
   }
 
   /** Any call of the DevTools Protocol. */
@@ -169,6 +279,7 @@ export class App {
 
   /** Stops every process at once, as a crash or power cut would. */
   async kill() {
+    this.tainted = true;
     const child = this.process;
     if (!child) return;
     this.process = undefined;
@@ -181,11 +292,282 @@ export class App {
 
   /** Quits as the owner would, and starts again with the same vault and window layout. */
   async restart() {
+    this.tainted = true;
     await this.run(`${SETTLE} setTimeout(() => require("electron").remote.app.quit(), 0)`);
     const quit = await Promise.race([this.exited!.then(() => true), sleep(20000, false)]);
     if (!quit) throw new Error("Obsidian did not quit");
     this.process = undefined;
     await this.start();
+  }
+
+  /**
+   * Applies a custom `.obsidian/app.json` overlay on top of the clean startup snapshot, or restores the clean
+   * startup snapshot when `custom` is `undefined`. Updates `app.vault.config` in place so cached references match.
+   */
+  async applyAppJson(custom?: string | Uint8Array): Promise<void> {
+    const hasCustom = custom !== undefined;
+    const rawDesired = hasCustom ? custom : this.defaultAppJson;
+    const desired = rawDesired instanceof Uint8Array
+      ? Buffer.from(rawDesired).toString("utf8")
+      : (rawDesired ?? null);
+    const current = this.read(".obsidian/app.json");
+    if (current !== desired) {
+      if (desired === null) rmSync(join(this.vault, ".obsidian/app.json"), { force: true });
+      else this.write(".obsidian/app.json", desired);
+    }
+    const baseConfig = this.defaultVaultConfigJson ? JSON.parse(this.defaultVaultConfigJson) as Record<string, unknown> : {};
+    let nextConfig = baseConfig;
+    if (hasCustom && desired) {
+      try {
+        nextConfig = { ...baseConfig, ...(JSON.parse(desired) as Record<string, unknown>) };
+      } catch { /* keep base config if test intentionally writes invalid JSON */ }
+    }
+    await this.run(`
+      const next = ${JSON.stringify(nextConfig)};
+      if (app.vault.config && typeof app.vault.config === "object") {
+        for (const key of Object.keys(app.vault.config)) delete app.vault.config[key];
+        Object.assign(app.vault.config, next);
+      } else {
+        app.vault.config = next;
+      }
+    `);
+  }
+
+  /**
+   * Resets UI, plugin state, localStorage, IndexedDB, theme, and vault files in place so the next test on the
+   * same `device` starts from a clean slate without restarting Electron.
+   */
+  async reset({ books = [], files = {} }: AppOptions = {}): Promise<void> {
+    this.errors.length = 0;
+    this.requests.length = 0;
+
+    if (this._device === "desktop") {
+      await this.cdp("Emulation.clearDeviceMetricsOverride");
+    } else {
+      const [width, height] = this._device === "phone" ? [390, 844] : [800, 1280];
+      await this.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+      await this.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+    }
+    await this.mouse("mouseMoved", { x: 0, y: 0 }, false);
+
+    await this.run(`
+      // Pause background indexing and flush/close open readers before deleting vault files.
+      const plugin = app.plugins.plugins["${PLUGIN}"];
+      plugin?.services?.library?.pause?.();
+      for (const leaf of app.workspace.getLeavesOfType("vault-ebook-reader")) {
+        try { await leaf.view?.reader?.flushPlace?.(); } catch {}
+        try { await leaf.setViewState({ type: "empty" }); } catch {}
+      }
+      // Drain any already-in-flight places.save() from a tab closed right before reset() began.
+      await app.vault.adapter.queue(async () => {});
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await app.vault.adapter.queue(async () => {});
+
+      if (window.__verOrigOpen) window.open = window.__verOrigOpen;
+      window.getSelection?.()?.removeAllRanges();
+      for (const el of document.querySelectorAll(".ver-fullscreen-leaf")) {
+        el.classList.remove("ver-fullscreen-leaf");
+      }
+
+      // Close popout windows before touching root leaves.
+      const popoutLeaves = [];
+      app.workspace.iterateAllLeaves(leaf => {
+        const win = leaf.view?.containerEl?.win;
+        if (win && win !== window) popoutLeaves.push({ leaf, win });
+      });
+      for (const { leaf, win } of popoutLeaves) {
+        leaf.detach();
+        try { if (!win.closed) win.close(); } catch {}
+      }
+
+      // Detach root leaves only so sidebar leaves (e.g. file-explorer) stay intact.
+      const rootLeaves = [];
+      app.workspace.iterateRootLeaves(leaf => rootLeaves.push(leaf));
+      for (const leaf of rootLeaves) leaf.detach();
+      const remaining = [];
+      app.workspace.iterateRootLeaves(leaf => remaining.push(leaf));
+      if (remaining.length === 0) app.workspace.getLeaf();
+      else for (const extra of remaining.slice(1)) extra.detach();
+
+      app.workspace.leftSplit?.collapse();
+      app.workspace.rightSplit?.collapse();
+
+      for (const el of document.querySelectorAll(".ver-sheet-layer, .ver-sheet, .menu, .notice, .modal-container")) {
+        el.remove();
+      }
+      for (const el of document.querySelectorAll(".ver-fullscreen-leaf")) {
+        el.classList.remove("ver-fullscreen-leaf");
+      }
+
+      // Reset theme while Obsidian still holds any previous theme config so css-change fires.
+      app.changeTheme("moonstone");
+
+      // Disable plugin before clearing its storage and IndexedDB cache.
+      if (app.plugins.enabledPlugins.has("${PLUGIN}")) {
+        await app.plugins.disablePlugin("${PLUGIN}");
+      }
+      await app.vault.adapter.queue(async () => {});
+
+      const keysToRemove = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key === "ver-reader-settings" || key?.startsWith("ver-pdf-") || key?.startsWith("vault-ebook-reader:")) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) localStorage.removeItem(key);
+
+      if (typeof indexedDB !== "undefined") {
+        const dbNames = new Set(["vault-ebook-reader-library:" + app.vault.getName()]);
+        if (typeof indexedDB.databases === "function") {
+          try {
+            const listed = await indexedDB.databases();
+            for (const info of listed) {
+              if (info?.name?.startsWith("vault-ebook-reader-library:")) dbNames.add(info.name);
+            }
+          } catch {}
+        }
+        await Promise.all([...dbNames].map(name => new Promise(resolve => {
+          const timer = setTimeout(resolve, 2000);
+          const done = () => { clearTimeout(timer); resolve(); };
+          try {
+            const req = indexedDB.deleteDatabase(name);
+            req.onsuccess = done;
+            req.onerror = done;
+            req.onblocked = done;
+          } catch { done(); }
+        })));
+      }
+
+      for (const child of [...app.vault.getRoot().children]) {
+        try { await app.vault.delete(child, true); } catch {}
+      }
+      await app.vault.adapter.queue(async () => {});
+    `);
+
+    for (const entry of readdirSync(this.vault)) {
+      if (entry.startsWith(".")) continue;
+      rmSync(join(this.vault, entry), { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+    await this.until("the vault to be empty",
+      `return app.vault.getFiles().length === 0 && app.vault.getRoot().children.length === 0`);
+
+    const hasCustomAppJson = Object.prototype.hasOwnProperty.call(files, ".obsidian/app.json");
+    await this.applyAppJson(hasCustomAppJson ? files[".obsidian/app.json"] : undefined);
+
+    // Create visible files through Obsidian's vault API so Linux inotify never drops a fast delete+recreate.
+    const visibleWrites: { path: string; text?: string; base64?: string }[] = [];
+    for (const book of books) {
+      const data = readFileSync(join(FIXTURES, book));
+      const path = `Books/${book}`;
+      if (data.byteLength <= 2 * 1024 * 1024) {
+        visibleWrites.push({ path, base64: data.toString("base64") });
+      } else {
+        mkdirSync(join(this.vault, "Books"), { recursive: true });
+        copyFileSync(join(FIXTURES, book), join(this.vault, path));
+      }
+    }
+    for (const [path, content] of Object.entries(files)) {
+      if (path.split("/").some(part => part.startsWith("."))) {
+        if (path !== ".obsidian/app.json") this.write(path, content);
+        continue;
+      }
+      if (content instanceof Uint8Array) {
+        if (content.byteLength <= 2 * 1024 * 1024) {
+          visibleWrites.push({ path, base64: Buffer.from(content).toString("base64") });
+        } else {
+          this.write(path, content);
+        }
+      } else {
+        visibleWrites.push({ path, text: content });
+      }
+    }
+
+    if (visibleWrites.length) {
+      const dirsToCreate = [...new Set(visibleWrites.flatMap(({ path }) => {
+        const parts = path.split("/").slice(0, -1);
+        return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+      }))].sort((a, b) => a.length - b.length || a.localeCompare(b));
+      await this.run(`
+        const dirs = ${JSON.stringify(dirsToCreate)};
+        for (const dir of dirs) {
+          if (!app.vault.getFolderByPath(dir)) {
+            await app.vault.createFolder(dir);
+          }
+        }
+        const entries = ${JSON.stringify(visibleWrites)};
+        for (const entry of entries) {
+          if (entry.base64 !== undefined) {
+            const bin = Uint8Array.from(atob(entry.base64), c => c.charCodeAt(0));
+            await app.vault.createBinary(entry.path, bin.buffer);
+          } else {
+            await app.vault.create(entry.path, entry.text);
+          }
+        }
+        await app.vault.adapter.queue(async () => {});
+      `);
+    }
+
+    const expectedFiles = this.files();
+    const expectedSizes = Object.fromEntries(expectedFiles.map(file => [file, statSync(join(this.vault, file)).size]));
+    const expectedDirs = [...new Set(expectedFiles.flatMap(file => {
+      const parts = file.split("/").slice(0, -1);
+      return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+    }))].sort();
+    const expectedMd = expectedFiles.filter(file => file.endsWith(".md"));
+
+    try {
+      await this.until("vault and metadataCache to match fresh files", `
+        const expectedFiles = ${JSON.stringify(expectedFiles)};
+        const expectedSizes = ${JSON.stringify(expectedSizes)};
+        const expectedDirs = ${JSON.stringify(expectedDirs)};
+        const expectedMd = ${JSON.stringify(expectedMd)};
+        const actualFiles = app.vault.getFiles().map(f => f.path).sort();
+        if (JSON.stringify(actualFiles) !== JSON.stringify(expectedFiles)) {
+          window.__verResetWait = "files mismatch: actual=" + JSON.stringify(actualFiles) + " expected=" + JSON.stringify(expectedFiles);
+          return false;
+        }
+        for (const path of expectedFiles) {
+          const file = app.vault.getFileByPath(path);
+          if (!file || file.stat.size !== expectedSizes[path]) {
+            window.__verResetWait = "size mismatch for " + path + ": actual=" + file?.stat?.size + " expected=" + expectedSizes[path];
+            return false;
+          }
+        }
+        const actualDirs = app.vault.getAllFolders(false).map(d => d.path).sort();
+        if (JSON.stringify(actualDirs) !== JSON.stringify(expectedDirs)) {
+          window.__verResetWait = "dirs mismatch: actual=" + JSON.stringify(actualDirs) + " expected=" + JSON.stringify(expectedDirs);
+          return false;
+        }
+        for (const path of expectedMd) {
+          const file = app.vault.getFileByPath(path);
+          if (!file || (!app.metadataCache.getFileCache(file) && !app.metadataCache.fileCache?.[path])) {
+            window.__verResetWait = "metadataCache missing for " + path;
+            return false;
+          }
+        }
+        window.__verResetWait = "";
+        return true;
+      `);
+    } catch (error) {
+      const detail = await this.run<string>(`return window.__verResetWait ?? ""`).catch(() => "");
+      throw new Error(`${error instanceof Error ? error.message : String(error)}${detail ? ` (${detail})` : ""}`, { cause: error });
+    }
+
+    // Clear async teardown errors (e.g. PDF.js "Transport destroyed") before re-enabling the plugin.
+    this.errors.length = 0;
+    this.requests.length = 0;
+
+    await this.run(`
+      app.changeTheme("moonstone");
+      if (document.body.classList.contains("theme-dark")) {
+        document.body.classList.remove("theme-dark");
+        document.body.classList.add("theme-light");
+      }
+      await app.plugins.enablePlugin("${PLUGIN}");
+    `);
+    await this.ready();
+    await this.run(`for (const el of document.querySelectorAll(".notice")) el.remove();`);
   }
 
   async dispose() {
@@ -410,6 +792,7 @@ export class App {
     await this.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
     await this.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
     this.mobile = true;
+    this._device = device;
     await this.run(`${SETTLE} window.beforeReload = true; setTimeout(() => app.emulateMobile(true), 0)`);
     await this.until("the page to reload", `return !window.beforeReload`);
     await this.ready();

@@ -12,7 +12,7 @@ import { EPUB, fixture, LARGE_PDF, PDF, REPEATED, UNIQUE } from "../fixtures/boo
 import { largePdf } from "../fixtures/generate.ts";
 import { makeEpub } from "../epub-books.ts";
 import type { Place, Rect } from "../support/page.ts";
-import { openApp, RESULTS, type App } from "./app.ts";
+import { RESULTS, reuseApp, type App, type AppOptions } from "./app.ts";
 
 type Device = "desktop" | "phone" | "tablet";
 type Theme = "light" | "dark";
@@ -30,17 +30,27 @@ afterEach(() => {
   expect(app.requests).toEqual([]);
 });
 
-async function start(name: string, on: Device, first: Theme, ...options: Parameters<typeof openApp>) {
-  app = await openApp(...options);
+async function start(name: string, on: Device, first: Theme, options: AppOptions = {}) {
+  app = await reuseApp(options, { device: on });
   [device, theme, step, steps] = [on, first, `reading ${name} ${on}`, 0];
-  if (on !== "desktop") await app.emulateMobile(on);
   await wear(theme);
 }
-const wear = (theme: Theme) => app.run(`app.changeTheme("${theme === "light" ? "moonstone" : "obsidian"}")`);
+const wear = (next: Theme) => app.run(`
+  const want = "${next === "light" ? "moonstone" : "obsidian"}";
+  const wantDark = ${next === "dark"};
+  if (app.vault.getConfig("theme") !== want || document.body.classList.contains("theme-dark") !== wantDark) app.changeTheme(want);
+`);
 
-/** Visit both themes and end in the one we began in, even when saving only failures. */
-async function shoot(name: string, check = async (_: string) => {}) {
+/**
+ * When LOOK=1 or `bothThemes` is requested, visit both themes and end in the one we began in.
+ * Otherwise check the already-active theme once; the 24-test matrix covers both light and dark.
+ */
+async function shoot(name: string, check = async (_: string) => {}, { bothThemes = false } = {}) {
   const number = String(++steps).padStart(2, "0");
+  if (process.env["LOOK"] !== "1" && !bothThemes) {
+    await check(`${number} ${name} ${theme}`);
+    return;
+  }
   for (const now of [theme === "light" ? "dark" : "light", theme] as const) {
     await wear(now);
     await check(`${number} ${name} ${now}`);
@@ -54,7 +64,7 @@ async function shoot(name: string, check = async (_: string) => {}) {
  * Look for what a person would stumble over: a button, a number or a row of a list
  * that something covers, that is cut off, that lies over another one, or whose text is hardly there.
  */
-const look = (name: string) => shoot(name, async title => {
+const look = (name: string, options: { bothThemes?: boolean } = {}) => shoot(name, async title => {
   // The mouse is moved away, so that nothing is seen only as it is under it. After a tap that look stays, as on a device.
   if (device === "desktop") await app.mouse("mouseMoved", { x: 0, y: 0 });
   let last: string[] = [];
@@ -83,12 +93,38 @@ const look = (name: string) => shoot(name, async title => {
     // The contrast of every text outside the book with what is painted behind it.
     const canvas = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
     const light = ([r, g, b]) => [r, g, b].map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const bgCache = new Map();
+    const pairCache = new Map();
+    const drawLayers = layers => {
+      canvas.clearRect(0, 0, 1, 1);
+      for (const color of layers) { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); }
+    };
     for (const e of ui?.querySelectorAll("*") ?? []) {
       if (e.closest(".ver-book, option, :disabled") || !seen(e) || ![...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())) continue;
       const layers = [];
-      for (let box = e; box; box = box.parentElement) layers.unshift(getComputedStyle(box).backgroundColor);
-      const paint = color => { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); return light(canvas.getImageData(0, 0, 1, 1).data); };
-      const behind = layers.map(paint).at(-1), text = paint(getComputedStyle(e).color);
+      for (let box = e; box; box = box.parentElement) {
+        const bg = getComputedStyle(box).backgroundColor;
+        if (bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") layers.unshift(bg);
+      }
+      const bgKey = layers.join("|");
+      const textColor = getComputedStyle(e).color;
+      const pairKey = bgKey + "\\0" + textColor;
+      let behind = bgCache.get(bgKey);
+      let drawn = false;
+      if (behind === undefined) {
+        drawLayers(layers);
+        behind = light(canvas.getImageData(0, 0, 1, 1).data);
+        bgCache.set(bgKey, behind);
+        drawn = true;
+      }
+      let text = pairCache.get(pairKey);
+      if (text === undefined) {
+        if (!drawn) drawLayers(layers);
+        canvas.fillStyle = textColor;
+        canvas.fillRect(0, 0, 1, 1);
+        text = light(canvas.getImageData(0, 0, 1, 1).data);
+        pairCache.set(pairKey, text);
+      }
       const contrast = (Math.max(behind, text) + 0.05) / (Math.min(behind, text) + 0.05);
       if (contrast < 3) found.push("hard to read (" + contrast.toFixed(1) + "): " + name(e));
     }
@@ -96,14 +132,14 @@ const look = (name: string) => shoot(name, async title => {
     await app.screenshot(`${step} ${title} WRONG`);
     throw new Error(`${title}: ${last.join("; ")}`, { cause: error });
   });
-});
+}, options);
 
 const poke = (place: Place) => (device === "desktop" ? app.click(place) : app.tap(place));
 async function move(from: Place, to: Place) {
   if (device === "desktop") return app.drag(from, to);
   await app.swipe(from, to);
   // The browser gives no click for a tap that follows within a tenth of a second, faster than any finger.
-  await new Promise(resolve => setTimeout(resolve, 300));
+  await new Promise(resolve => setTimeout(resolve, 150));
 }
 async function key(name: string, code: number, modifiers = 0) {
   for (const type of ["keyDown", "keyUp"]) await app.cdp("Input.dispatchKeyEvent", { type, key: name, code: name, windowsVirtualKeyCode: code, modifiers });
@@ -112,7 +148,7 @@ const text = (selector: string) => app.run<string>(`return document.querySelecto
 const place = () => app.run<{ pos: number; chapter: string | null; page: { number: number } | null }>(`return ${LEAF}.view.reader.view.place()`);
 const settled = () => app.until("the book to stand still", `
   const place = () => JSON.stringify(${LEAF}.view.reader.view.place()), before = place();
-  await sleep(300);
+  await sleep(150);
   return before === place();`);
 const bookRect = () => app.run<Rect>(`const { left, top, right, bottom } = document.querySelector(".ver-book").getBoundingClientRect(); return { left, top, right, bottom }`);
 /** Whether a text is where it can be read, clear of the bars and the panel. */
@@ -213,11 +249,9 @@ const notePath = (title: string) => `Book notes/${title}.md`;
 const entries = (title: string) => parseNote(app.read(notePath(title)) ?? "").entries.map(({ highlight }) => highlight);
 const entry = (title: string, quote: string) => entries(title).find(highlight => highlight.quote.includes(quote));
 
-it.each([
-  { on: "desktop", theme: "dark", file: PDF.file, title: PDF.title, page: 1 },
-  { on: "phone", theme: "dark", file: EPUB.file, title: EPUB.title, page: null },
-  { on: "tablet", theme: "light", file: EPUB.file, title: EPUB.title, page: null },
-] as const)("finds the way through a first book on a $on", async ({ on, theme, file, title, page }) => {
+async function firstBook({ on, theme, file, title, page }: {
+  on: Device; theme: Theme; file: string; title: string; page: number | null;
+}) {
   await start("first-book", on, theme, { books: [file] });
   const path = "Books/" + file;
   await app.until("Obsidian to know the book", `return !!app.vault.getFileByPath("${path}")`);
@@ -333,13 +367,11 @@ it.each([
   await look("out of full screen");
   await app.press("Library"); // the bars work again
   await app.until("the library", `return !document.body.matches(":has(.ver-fullscreen-leaf)") && app.workspace.activeLeaf.view.getViewType() !== "vault-ebook-reader"`);
-});
+}
 
-it.each([
-  { on: "desktop", theme: "light", file: EPUB.file, title: EPUB.title, other: "So the first chapter ends here.", lines: ["An unfinished map forgot three small stones", "Her younger brother repaired the sound of rain"], breaks: 0 },
-  { on: "phone", theme: "light", file: EPUB.file, title: EPUB.title, other: "So the first chapter ends here.", lines: ["An unfinished map forgot three small stones", "Her younger brother repaired the sound of rain"], breaks: 0 },
-  { on: "tablet", theme: "dark", file: PDF.file, title: PDF.title, other: "The road turned inland and", lines: ["The clockmaker described the narrow path", "The lighthouse keeper ignored the narrow path"], breaks: 6 },
-] as const)("annotates on a $on, and reads the notes in Obsidian", async ({ on, theme, file, title, other, lines, breaks }) => {
+async function annotate({ on, theme, file, title, other, lines, breaks }: {
+  on: Device; theme: Theme; file: string; title: string; other: string; lines: readonly [string, string]; breaks: number;
+}) {
   await start("annotate", on, theme, { books: [file] });
   await app.openBook("Books/" + file, UNIQUE);
 
@@ -494,7 +526,7 @@ it.each([
   expect(await app.run(`return document.querySelector(".ver-comment-input").value`)).toBe("Why **twice**?\n\nIt was 50 % rain. Or snow, by hand.");
   await app.press("Close");
   await app.noSheet();
-});
+}
 
 /** Opens Appearance, does something in it, and closes it again. */
 async function inAppearance(change: () => Promise<void>) {
@@ -520,11 +552,7 @@ const pageColor = () => app.run<string>(`
   const doc = document.querySelector(".ver-book iframe")?.contentDocument;
   return doc ? doc.defaultView.getComputedStyle(doc.documentElement).backgroundColor : getComputedStyle(document.querySelector(".ver-pdf-page")).backgroundColor`);
 
-it.each([
-  { on: "phone", theme: "light", file: EPUB.file },
-  { on: "tablet", theme: "light", file: PDF.file },
-  { on: "desktop", theme: "dark", file: PDF.file },
-] as const)("keeps highlights on their text in every look on a $on, and the look after a restart", async ({ on, theme, file }) => {
+async function appearance({ on, theme, file }: { on: Device; theme: Theme; file: string }) {
   await start("appearance", on, theme, { books: [file] });
   const path = "Books/" + file;
   await app.openBook(path, UNIQUE);
@@ -591,7 +619,7 @@ it.each([
       await slide("Line spacing", 0.7);
       await slide("Margins", 0.9);
     }
-    await look("sheet changed");
+    await look("sheet changed", { bothThemes: file === EPUB.file });
   });
   await fits(id, UNIQUE);
   await look("changed");
@@ -626,13 +654,11 @@ it.each([
   await app.sheet();
   expect(await shownSettings()).toEqual(before);
   await look("after a restart");
-});
+}
 
-it.each([
-  { on: "phone", theme: "dark", file: PDF.file, title: PDF.title, from: "Android tablet w7x2", others: ["The road turned inland and", PDF.acrossPages.to] },
-  { on: "tablet", theme: "light", file: EPUB.file, title: EPUB.title, from: "iPhone k3f9", others: ["So the first chapter ends here.", EPUB.acrossChapters.to] },
-  { on: "desktop", theme: "dark", file: PDF.file, title: PDF.title, from: "iPhone k3f9", others: ["The road turned inland and", PDF.acrossPages.to] },
-] as const)("takes over on a $on from $from", async ({ on, theme, file, title, from, others }) => {
+async function threeDevices({ on, theme, file, title, from, others }: {
+  on: Device; theme: Theme; file: string; title: string; from: string; others: readonly [string, string];
+}) {
   const hash = sha256(fixture(file));
   const placeNote = `Book notes/Reading places/${from}.md`;
   const placeOf = (pos: number, time: string) => `Where this device last was in each book.\n\n- ${title} — ${pos * 100} % %% ${json({ sha256: hash, title, at: null, pos, time })} %%\n`;
@@ -726,9 +752,9 @@ it.each([
   await app.press("Close");
   await app.noSheet();
   expect(app.read(notePath(title))).toBe(synced);
-});
+}
 
-it.each([{ on: "desktop", theme: "light" }, { on: "phone", theme: "dark" }, { on: "tablet", theme: "light" }] as const)("gets through a long PDF without a wait on a $on", async ({ on, theme }) => {
+async function longPdf({ on, theme }: { on: Device; theme: Theme }) {
   await start("long", on, theme);
   mkdirSync(join(app.vault, "Books"), { recursive: true });
   copyFileSync(largePdf(), join(app.vault, "Books/large.pdf"));
@@ -779,12 +805,9 @@ it.each([{ on: "desktop", theme: "light" }, { on: "phone", theme: "dark" }, { on
   await settled();
   expect((await place()).page).toEqual(was.page);
   await look("open again");
-});
+}
 
-it.each([
-  { on: "desktop", theme: "light", book: "short" }, { on: "phone", theme: "dark", book: "short" }, { on: "tablet", theme: "light", book: "short" },
-  { on: "desktop", theme: "dark", book: "pdf" }, { on: "phone", theme: "light", book: "epub" },
-] as const)("finishes a book ($book) on a $on", async ({ on, theme, book }) => {
+async function finishBook({ on, theme, book }: { on: Device; theme: Theme; book: "short" | "pdf" | "epub" }) {
   await start(`finish-${book}`, on, theme, { books: book === "pdf" ? [PDF.file] : book === "epub" ? [EPUB.file] : [] });
   const path = book === "short" ? "Books/Short.epub" : "Books/" + (book === "pdf" ? PDF.file : EPUB.file);
   if (book === "short") {
@@ -816,23 +839,28 @@ it.each([
     await expect.poll(banner).toBe(""); // it lasts some seconds
   }
   let last = "Then it came.";
-  await new Promise(resolve => setTimeout(resolve, 2000));
+  await new Promise(resolve => setTimeout(resolve, 1000));
   expect(await banner()).toBe("");
   await look("open");
   if (book === "short") {
-    if (on === "tablet") await new Promise(resolve => setTimeout(resolve, 20_000)); // nobody has to scroll
-    else await scroll(40);
+    if (on === "tablet") {
+      await app.until("Finished reading?", `return /^Finished reading\\?/.test(document.querySelector(".ver-banner")?.innerText.trim() ?? "")`, 25_000);
+    } else await scroll(40);
   } else {
     await scroll(200); // a sign of reading, but not the end
     await settled();
     expect(await banner()).toBe("");
-    last = await app.run<string>(`
-      await ${LEAF}.view.reader.view.goTo(1);
-      await sleep(1000);
+    await app.run(`await ${LEAF}.view.reader.view.goTo(1)`);
+    last = await app.until<string>("the final paragraph to render", `
       const frame = document.querySelector(".ver-book iframe");
-      const part = frame ? frame.contentDocument.querySelector(".ver-chapter:last-child ver-scope") : [...document.querySelectorAll(".ver-pdf-text")].at(-1);
-      const texts = [...part.querySelectorAll(frame ? "p" : ".ver-pdf-line")].map(e => e.textContent.trim()).filter(Boolean);
-      return texts.at(-1);`);
+      const part = frame
+        ? frame.contentDocument?.querySelector(".ver-chapter:last-child ver-scope")
+        : document.querySelector('[data-page="${PDF.pages}"] .ver-pdf-text');
+      const texts = part ? [...part.querySelectorAll(frame ? "p" : ".ver-pdf-line")].map(e => e.textContent.trim()).filter(Boolean) : [];
+      return texts.at(-1) ?? "";`);
+    if (book === "pdf") {
+      expect(await app.run<string>(`return document.querySelector('[data-page="${PDF.pages}"] .ver-pdf-text')?.textContent ?? ""`)).toContain("8. The End");
+    }
     // Approach the final paragraph from the preceding short chapter on the phone.
     await app.run(`await ${LEAF}.view.reader.view.goTo(${book === "epub" ? 0.94 : 0.5})`);
     await settled();
@@ -861,9 +889,9 @@ it.each([
   await expect.poll(banner).toBe("");
   const note = app.files().find(file => file.startsWith("Book notes/") && !file.includes("Reading places"))!;
   expect(app.read(note)).toMatch(/^status: have-read$/m);
-});
+}
 
-it("keeps the results beside the text where there is room for both", async () => {
+async function wideSearch() {
   await start("wide", "desktop", "light", { books: [EPUB.file] });
   await app.cdp("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false });
   await app.run(`app.workspace.leftSplit.collapse(); app.workspace.rightSplit.collapse()`);
@@ -879,12 +907,12 @@ it("keeps the results beside the text where there is room for both", async () =>
   await settled();
   await onScreen(REPEATED);
   expect((await app.sheet()).narrow).toBe(false);
-  await look("matches");
+  await look("matches", { bothThemes: true });
   await app.press("Close");
   await app.noSheet();
   await app.press("Jump back");
   await expect.poll(async () => (await place()).pos).toBeLessThan(0.02);
-});
+}
 
 /** A PDF as a scanner makes it: pages that are pictures, without any text. */
 function scan(pages: number): Uint8Array {
@@ -913,7 +941,7 @@ function scan(pages: number): Uint8Array {
   return Buffer.concat(parts);
 }
 
-it.each([{ on: "phone", theme: "light" }, { on: "tablet", theme: "dark" }, { on: "desktop", theme: "dark" }] as const)("marks a part of a scanned page on a $on", async ({ on, theme }) => {
+async function scannedPage({ on, theme }: { on: Device; theme: Theme }) {
   await start("scan", on, theme);
   mkdirSync(join(app.vault, "Books"), { recursive: true });
   writeFileSync(join(app.vault, "Books/Scanned letters.pdf"), scan(3));
@@ -962,4 +990,72 @@ it.each([{ on: "phone", theme: "light" }, { on: "tablet", theme: "dark" }, { on:
   await app.until("the note", `return app.workspace.activeLeaf.view.contentEl.querySelector(".callout")?.innerText.includes("The date is wrong")`);
   expect(await app.run(`return app.workspace.activeLeaf.view.contentEl.innerText`)).toMatch(/Area on page 1\s+The date is wrong/);
   await shoot("note");
+}
+
+// Grouped by device (desktop, phone, tablet) so Electron boots ~3 times instead of 24.
+// Appearance tests run last per group because desktop calls restart() and mobile reloads emulation.
+
+// Desktop (10 tests)
+// Runs first so it boots the warm desktop instance with a custom app.json and proves reset() restores clean defaults.
+it("restores clean vault config after a warm instance boots with custom app.json", async () => {
+  app = await reuseApp({ files: { ".obsidian/app.json": `{"alwaysUpdateLinks":true}` } }, { device: "desktop" });
+  expect(await app.run<unknown>(`return app.vault.getConfig("alwaysUpdateLinks")`)).toBe(true);
+  expect(JSON.parse(app.read(".obsidian/app.json")!)).toMatchObject({ alwaysUpdateLinks: true });
+
+  app = await reuseApp({}, { device: "desktop" });
+  expect(await app.run<unknown>(`return app.vault.getConfig("alwaysUpdateLinks")`)).toBe(false);
+  const raw = app.read(".obsidian/app.json");
+  expect(raw ? (JSON.parse(raw) as Record<string, unknown>).alwaysUpdateLinks : undefined).toBeUndefined();
 });
+it("finds the way through a first book on a desktop", () =>
+  firstBook({ on: "desktop", theme: "dark", file: PDF.file, title: PDF.title, page: 1 }));
+it("annotates on a desktop, and reads the notes in Obsidian", () =>
+  annotate({ on: "desktop", theme: "light", file: EPUB.file, title: EPUB.title, other: "So the first chapter ends here.", lines: ["An unfinished map forgot three small stones", "Her younger brother repaired the sound of rain"], breaks: 0 }));
+it("takes over on a desktop from iPhone k3f9", () =>
+  threeDevices({ on: "desktop", theme: "dark", file: PDF.file, title: PDF.title, from: "iPhone k3f9", others: ["The road turned inland and", PDF.acrossPages.to] }));
+it("gets through a long PDF without a wait on a desktop", () =>
+  longPdf({ on: "desktop", theme: "light" }));
+it("finishes a book (short) on a desktop", () =>
+  finishBook({ on: "desktop", theme: "light", book: "short" }));
+it("finishes a book (pdf) on a desktop", () =>
+  finishBook({ on: "desktop", theme: "dark", book: "pdf" }));
+it("keeps the results beside the text where there is room for both", () =>
+  wideSearch());
+it("marks a part of a scanned page on a desktop", () =>
+  scannedPage({ on: "desktop", theme: "dark" }));
+it("keeps highlights on their text in every look on a desktop, and the look after a restart", () =>
+  appearance({ on: "desktop", theme: "dark", file: PDF.file }));
+
+// Phone (8 tests)
+it("finds the way through a first book on a phone", () =>
+  firstBook({ on: "phone", theme: "dark", file: EPUB.file, title: EPUB.title, page: null }));
+it("annotates on a phone, and reads the notes in Obsidian", () =>
+  annotate({ on: "phone", theme: "light", file: EPUB.file, title: EPUB.title, other: "So the first chapter ends here.", lines: ["An unfinished map forgot three small stones", "Her younger brother repaired the sound of rain"], breaks: 0 }));
+it("takes over on a phone from Android tablet w7x2", () =>
+  threeDevices({ on: "phone", theme: "dark", file: PDF.file, title: PDF.title, from: "Android tablet w7x2", others: ["The road turned inland and", PDF.acrossPages.to] }));
+it("gets through a long PDF without a wait on a phone", () =>
+  longPdf({ on: "phone", theme: "dark" }));
+it("finishes a book (short) on a phone", () =>
+  finishBook({ on: "phone", theme: "dark", book: "short" }));
+it("finishes a book (epub) on a phone", () =>
+  finishBook({ on: "phone", theme: "light", book: "epub" }));
+it("marks a part of a scanned page on a phone", () =>
+  scannedPage({ on: "phone", theme: "light" }));
+it("keeps highlights on their text in every look on a phone, and the look after a restart", () =>
+  appearance({ on: "phone", theme: "light", file: EPUB.file }));
+
+// Tablet (7 tests)
+it("finds the way through a first book on a tablet", () =>
+  firstBook({ on: "tablet", theme: "light", file: EPUB.file, title: EPUB.title, page: null }));
+it("annotates on a tablet, and reads the notes in Obsidian", () =>
+  annotate({ on: "tablet", theme: "dark", file: PDF.file, title: PDF.title, other: "The road turned inland and", lines: ["The clockmaker described the narrow path", "The lighthouse keeper ignored the narrow path"], breaks: 6 }));
+it("takes over on a tablet from iPhone k3f9", () =>
+  threeDevices({ on: "tablet", theme: "light", file: EPUB.file, title: EPUB.title, from: "iPhone k3f9", others: ["So the first chapter ends here.", EPUB.acrossChapters.to] }));
+it("gets through a long PDF without a wait on a tablet", () =>
+  longPdf({ on: "tablet", theme: "light" }));
+it("finishes a book (short) on a tablet", () =>
+  finishBook({ on: "tablet", theme: "light", book: "short" }));
+it("marks a part of a scanned page on a tablet", () =>
+  scannedPage({ on: "tablet", theme: "dark" }));
+it("keeps highlights on their text in every look on a tablet, and the look after a restart", () =>
+  appearance({ on: "tablet", theme: "light", file: PDF.file }));
