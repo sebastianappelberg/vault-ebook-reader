@@ -624,8 +624,10 @@ it.skipIf(process.env["DEVICE"] === "desktop")("reads a large vault in without h
       return () => { if (!isOver) window.paused--; isOver = true; release(); };
     };
     vault.readBinary = async file => {
-      window.reads.push({ path: file.path, paused: window.paused > 0 });
-      await new Promise(resolve => setTimeout(resolve, 200)); // a slow disk, so that there is still something to read in
+      if (/^(epub|pdf)$/i.test(file.extension)) {
+        window.reads.push({ path: file.path, paused: window.paused > 0 });
+        await new Promise(resolve => setTimeout(resolve, 200)); // a slow disk, so that there is still something to read in
+      }
       return readBinary.call(vault, file);
     };`);
   await openLibrary();
