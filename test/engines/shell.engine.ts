@@ -316,6 +316,127 @@ describe.each(ENGINES)("%s", engine => {
     await book.noSheet();
     expect(book.errors).toEqual([]);
   });
+
+  it.each(["pdf", "epub"] as const)("keeps action bar height constant around Comment without stacking or clipping in %s", async kind => {
+    const first = "First unique sentence for testing.";
+    const second = "Second unique sentence for selection.";
+    const { book, page } = await openReal(engine, kind, kind === "epub"
+      ? makeEpub({ chapters: [`<p>${first}</p><p>${second}</p>`] })
+      : makePdf([{ content: text(first, 72, 650) + text(second, 72, 610) }]));
+
+    const measureBar = () => page.evaluate(() => {
+      const chrome = document.querySelector<HTMLElement>(".ver-bottom-chrome")!;
+      const modes = [...chrome.querySelectorAll<HTMLElement>(".ver-action-bar, .ver-mode-bar")]
+        .filter(el => getComputedStyle(el).display !== "none");
+      const active = modes[0];
+      const buttons = active ? [...active.querySelectorAll<HTMLButtonElement>("button")]
+        .filter(btn => getComputedStyle(btn).display !== "none")
+        .map(btn => {
+          const r = btn.getBoundingClientRect();
+          return { label: btn.getAttribute("aria-label"), w: r.width, h: r.height };
+        }) : [];
+      return {
+        chromeHeight: Math.round(chrome.getBoundingClientRect().height * 10) / 10,
+        visibleModeCount: modes.length,
+        activeClass: active?.className ?? "",
+        direction: active ? getComputedStyle(active).flexDirection : "",
+        overflowX: active ? active.scrollWidth > active.clientWidth + 1 : false,
+        tooSmall: buttons.filter(b => b.w < 43.5 || b.h < 43.5),
+      };
+    });
+
+    // Create an initial highlight.
+    await book.select(first);
+    await expect.poll(() => page.evaluate(() => (window as any).real.capture?.quote)).toBe(first);
+    await book.press("Yellow");
+    await expect.poll(async () => Object.keys(await book.highlights()).length).toBe(1);
+
+    // Measure room while the normal bottom bar is visible (F3).
+    const measureRoom = () => page.evaluate(() => {
+      const bookEl = document.querySelector<HTMLElement>(".ver-book")!;
+      const topBar = document.querySelector<HTMLElement>(".ver-top-bar")!;
+      const bottomBar = document.querySelector<HTMLElement>(".ver-bottom-bar")!;
+      return {
+        topBarH: topBar.offsetHeight,
+        bottomBarH: bottomBar.offsetHeight,
+        room: window.harness.ui.roomOf(bookEl),
+      };
+    });
+    await expect.poll(measureRoom).toSatisfy(r =>
+      r.topBarH > 0 && r.bottomBarH > 0 && r.room.top === r.topBarH && r.room.bottom === r.bottomBarH);
+    const baselineRoom = await measureRoom();
+
+    // Tap the existing highlight and measure before/during/after Comment.
+    const clickText = async (quote: string) => {
+      const { start } = await book.locate(quote);
+      await page.mouse.click(start.x + 5, start.y);
+    };
+    await clickText(first);
+    await expect.poll(() => measureBar().then(m => m.activeClass)).toContain("is-highlight");
+    // While highlightBar hides .ver-bottom-bar (offsetHeight === 0), cached room stays unchanged.
+    const hiddenRoom = await measureRoom();
+    expect(hiddenRoom.bottomBarH).toBe(0);
+    expect(hiddenRoom.room).toEqual({ top: baselineRoom.topBarH, bottom: baselineRoom.bottomBarH });
+    const before = await measureBar();
+    expect(before.visibleModeCount).toBe(1);
+    expect(before.overflowX).toBe(false);
+    expect(before.tooSmall).toEqual([]);
+
+    await book.press("Comment");
+    await book.sheet();
+    const during = await measureBar();
+    expect(during.chromeHeight).toBe(before.chromeHeight);
+    expect(during.visibleModeCount).toBe(1);
+
+    await book.press("Close");
+    await book.noSheet();
+    const after = await measureBar();
+    expect(after.chromeHeight).toBe(before.chromeHeight);
+    expect(after.visibleModeCount).toBe(1);
+
+    // Short + narrow viewport (420x450) must not clip horizontally.
+    await page.setViewportSize({ width: 420, height: 450 });
+    await expect.poll(() => measureBar().then(m => m.overflowX)).toBe(false);
+    expect((await measureBar()).tooSmall).toEqual([]);
+
+    // Landscape phone viewport (800x450) uses compact single row without clipping.
+    await page.setViewportSize({ width: 800, height: 450 });
+    await expect.poll(() => measureBar().then(m => m.direction)).toBe("row");
+    const landscape = await measureBar();
+    expect(landscape.overflowX).toBe(false);
+    expect(landscape.tooSmall).toEqual([]);
+
+    // Back to default size and dismiss highlight bar.
+    await page.setViewportSize({ width: 800, height: 900 });
+    await page.keyboard.press("Escape");
+    await expect.poll(() => measureBar().then(m => m.visibleModeCount)).toBe(0);
+    await expect.poll(measureRoom).toSatisfy(r =>
+      r.bottomBarH > 0 && r.room.bottom === r.bottomBarH);
+
+    // Regression: select second sentence -> open Comment -> wait past 600ms grace -> Close without saving.
+    // For PDF, focusing the textarea clears the DOM selection; selectionBar must dismiss on close instead of stacking.
+    await book.select(second);
+    await expect.poll(() => page.evaluate(() => (window as any).real.capture?.quote)).toBe(second);
+    await book.press("Comment");
+    await book.sheet();
+    await page.waitForTimeout(800);
+    await book.press("Close");
+    await book.noSheet();
+    if (kind === "pdf") {
+      await expect.poll(() => measureBar().then(m => m.visibleModeCount)).toBe(0);
+    } else {
+      // In EPUB, the iframe keeps its selection; the first click dismisses it (starting grace).
+      await clickText(first);
+    }
+
+    // Tapping the existing highlight must show only highlightBar at single-bar height.
+    await clickText(first);
+    await expect.poll(() => measureBar().then(m => m.activeClass)).toContain("is-highlight");
+    const afterTap = await measureBar();
+    expect(afterTap.visibleModeCount).toBe(1);
+    expect(afterTap.chromeHeight).toBe(before.chromeHeight);
+    expect(book.errors).toEqual([]);
+  });
 });
 
 describe.each(ENGINES)("%s position bar", engine => {

@@ -309,6 +309,11 @@ body:not(.is-mobile) :is(.ver-action-bar, .ver-mode-bar, .ver-bottom-bar) {
   opacity: 0.4;
 }
 
+.ver-action-bar .clickable-icon[hidden],
+.ver-action-bar button[hidden] {
+  display: none;
+}
+
 .ver-color-button.is-hidden {
   visibility: hidden;
 }
@@ -389,10 +394,11 @@ body:not(.is-mobile) :is(.ver-action-bar, .ver-mode-bar, .ver-bottom-bar) {
   margin-inline-end: var(--size-4-2);
 }
 
-/* Landscape phone: single compact row for action bars. */
-@media (max-height: 480px) {
+/* Landscape phone: single compact row for action bars when wide enough to fit without clipping. */
+@media (max-height: 480px) and (min-width: 520px) {
   .ver-action-bar {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
   }

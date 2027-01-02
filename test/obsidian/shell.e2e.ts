@@ -433,3 +433,153 @@ it("previews the position across the usable track before jumping and returning",
   await app.press("Jump back");
   await app.until("the first chapter", 'return testing.has(' + JSON.stringify(UNIQUE) + ') && !document.querySelector(".ver-jump-back").offsetWidth');
 });
+
+it("keeps PDF and EPUB action bars unstacked, unclipped, and with hidden Adjust on areas around Comment", async () => {
+  app = await openApp({ books: [PDF.file, EPUB.file] });
+  await app.run(`app.workspace.leftSplit.collapse(); app.workspace.rightSplit?.collapse?.();`);
+
+  const measureBar = () => app.run<{
+    chromeHeight: number;
+    visibleModes: string[];
+    overflowX: boolean;
+    adjustDisplay: string | null;
+    tooSmall: string[];
+  }>(`
+    const root = [...document.querySelectorAll(".ver-reader")].find(e => e.offsetParent) ?? document.querySelector(".ver-reader");
+    const chrome = root.querySelector(".ver-bottom-chrome");
+    const modes = [...chrome.querySelectorAll(".ver-action-bar, .ver-mode-bar")]
+      .filter(el => getComputedStyle(el).display !== "none");
+    const active = modes[0];
+    const btns = active ? [...active.querySelectorAll("button")].filter(b => getComputedStyle(b).display !== "none") : [];
+    const adjust = active?.querySelector('button[aria-label="Adjust"]') ?? null;
+    return {
+      chromeHeight: Math.round(chrome.getBoundingClientRect().height * 10) / 10,
+      visibleModes: modes.map(el => el.className),
+      overflowX: active ? active.scrollWidth > active.clientWidth + 1 : false,
+      adjustDisplay: adjust ? getComputedStyle(adjust).display : null,
+      tooSmall: btns
+        .filter(b => { const r = b.getBoundingClientRect(); return r.width < 43.5 || r.height < 43.5; })
+        .map(b => b.getAttribute("aria-label") || b.textContent),
+    };
+  `);
+  const escape = async () => {
+    for (const type of ["keyDown", "keyUp"] as const) {
+      await app.cdp("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    }
+  };
+
+  // --- PDF: desktop 1024x800, short+narrow 420x450, narrow 360x800 ---
+  await app.openBook("Books/" + PDF.file, UNIQUE);
+  await app.highlight(UNIQUE);
+
+  // Create an area highlight on page 1.
+  await app.press("More");
+  await app.press("Highlight area");
+  await app.until("area pick", `return !!document.querySelector(".ver-pdf-pick")`);
+  const pageBox = await app.run<{ left: number; top: number }>(`
+    const r = document.querySelector(".ver-pdf-page").getBoundingClientRect();
+    return { left: r.left, top: r.top };
+  `);
+  await app.drag({ x: pageBox.left + 40, y: pageBox.top + 300 }, { x: pageBox.left + 160, y: pageBox.top + 360 });
+  await app.until("area highlight", `return Object.keys(testing.highlights()).length >= 2`);
+
+  // 1. PDF selection -> Comment (wait > 600ms grace while open) -> Close without saving -> selectionBar dismissed.
+  await app.select("Page 1");
+  await app.until("sel bar", `return !document.querySelector(".ver-action-bar.is-selection").classList.contains("is-hidden")`);
+  await app.press("Comment");
+  await app.sheet();
+  await new Promise(r => setTimeout(r, 800));
+  await app.press("Close");
+  await app.noSheet();
+  await expect.poll(() => measureBar().then(m => m.visibleModes)).toEqual([]);
+
+  // 2. Tap PDF text highlight: single bar, unchanged height before/during/after Comment, Adjust visible.
+  await app.locate(UNIQUE);
+  await app.click(await onText(UNIQUE));
+  await app.until("hl bar", `return !document.querySelector(".ver-action-bar.is-highlight").classList.contains("is-hidden")`);
+  const pdfBefore = await measureBar();
+  expect(pdfBefore.visibleModes).toHaveLength(1);
+  expect(pdfBefore.overflowX).toBe(false);
+  expect(pdfBefore.tooSmall).toEqual([]);
+  expect(pdfBefore.adjustDisplay).not.toBe("none");
+
+  await app.press("Comment");
+  await app.sheet();
+  expect(await measureBar()).toMatchObject({ chromeHeight: pdfBefore.chromeHeight, visibleModes: pdfBefore.visibleModes });
+  await app.press("Close");
+  await app.noSheet();
+  expect(await measureBar()).toMatchObject({ chromeHeight: pdfBefore.chromeHeight, visibleModes: pdfBefore.visibleModes });
+
+  // Short + narrow viewport (420x450) must not clip horizontally.
+  await app.cdp("Emulation.setDeviceMetricsOverride", { width: 420, height: 450, deviceScaleFactor: 1, mobile: false });
+  await expect.poll(() => measureBar().then(m => m.overflowX)).toBe(false);
+  expect((await measureBar()).tooSmall).toEqual([]);
+  // Narrow viewport (360x800).
+  await app.cdp("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 1, mobile: false });
+  await expect.poll(() => measureBar().then(m => m.overflowX)).toBe(false);
+  expect((await measureBar()).tooSmall).toEqual([]);
+  await app.cdp("Emulation.setDeviceMetricsOverride", { width: 1024, height: 800, deviceScaleFactor: 1, mobile: false });
+  await escape();
+  await expect.poll(() => measureBar().then(m => m.visibleModes)).toEqual([]);
+
+  // 3. PDF area highlight: Adjust must be hidden (display: none), height unchanged around Comment.
+  const areaPt = await app.run<{ x: number; y: number }>(`
+    const all = Object.values(testing.highlights());
+    const r = all[all.length - 1][0];
+    return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+  `);
+  await app.click(areaPt);
+  await app.until("area hl bar", `return !document.querySelector(".ver-action-bar.is-highlight").classList.contains("is-hidden")`);
+  const areaBefore = await measureBar();
+  expect(areaBefore.adjustDisplay).toBe("none");
+  expect(areaBefore.chromeHeight).toBe(pdfBefore.chromeHeight);
+  expect(areaBefore.tooSmall).toEqual([]);
+  await app.press("Comment");
+  await app.sheet();
+  expect(await measureBar()).toMatchObject({ chromeHeight: areaBefore.chromeHeight, adjustDisplay: "none" });
+  await app.press("Close");
+  await app.noSheet();
+  expect(await measureBar()).toMatchObject({ chromeHeight: areaBefore.chromeHeight, adjustDisplay: "none" });
+
+  // --- EPUB desktop parity ---
+  await app.run(`app.workspace.getLeavesOfType("vault-ebook-reader").forEach(l => l.detach())`);
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  await app.highlight(UNIQUE);
+  await app.click(await onText(UNIQUE));
+  await app.until("epub hl bar", `return !document.querySelector(".ver-action-bar.is-highlight").classList.contains("is-hidden")`);
+  const epubBefore = await measureBar();
+  expect(epubBefore.chromeHeight).toBe(pdfBefore.chromeHeight);
+  await app.press("Comment");
+  await app.sheet();
+  expect(await measureBar()).toMatchObject({ chromeHeight: epubBefore.chromeHeight, visibleModes: epubBefore.visibleModes });
+  await app.press("Close");
+  await app.noSheet();
+  expect(await measureBar()).toMatchObject({ chromeHeight: epubBefore.chromeHeight, visibleModes: epubBefore.visibleModes });
+
+  // --- Mobile phone emulation (Chromium touch emulation; not a real device) ---
+  await app.emulateMobile("phone");
+  await app.run(`await app.plugins.plugins["vault-ebook-reader"].services.openBook("Books/${PDF.file}")`);
+  await app.until("mobile pdf text", `return testing.has(${JSON.stringify(UNIQUE)})`);
+  await app.run(`testing.selectByScript("Page 1")`);
+  await app.until("mobile sel bar", `return !document.querySelector(".ver-action-bar.is-selection").classList.contains("is-hidden")`);
+  await app.press("Comment");
+  await app.sheet();
+  await new Promise(r => setTimeout(r, 800));
+  await app.press("Close");
+  await app.noSheet();
+  await expect.poll(() => measureBar().then(m => m.visibleModes)).toEqual([]);
+
+  await app.locate(UNIQUE);
+  await app.tap(await onText(UNIQUE));
+  await app.until("mobile hl bar", `return !document.querySelector(".ver-action-bar.is-highlight").classList.contains("is-hidden")`);
+  const mobileBefore = await measureBar();
+  expect(mobileBefore.visibleModes).toHaveLength(1);
+  expect(mobileBefore.overflowX).toBe(false);
+  expect(mobileBefore.tooSmall).toEqual([]);
+  await app.press("Comment");
+  await app.sheet();
+  expect(await measureBar()).toMatchObject({ chromeHeight: mobileBefore.chromeHeight, visibleModes: mobileBefore.visibleModes });
+  await app.press("Close");
+  await app.noSheet();
+  expect(await measureBar()).toMatchObject({ chromeHeight: mobileBefore.chromeHeight, visibleModes: mobileBefore.visibleModes });
+});

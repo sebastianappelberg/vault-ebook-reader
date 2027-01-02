@@ -190,6 +190,10 @@ export class Reader {
   private menuWaits = false;
 
   private capture: Capture | null = null;
+  /** Whether the view currently reports an active (non-null) selection. */
+  private selectionActive = false;
+  /** Whether `view.capture()` was non-null when the current selection arrived (detects WebKit silent loss). */
+  private captureHadView = false;
   /** What the capture becomes. Trying again uses the same id, so that it can't be added twice. */
   private pendingCapture: { capture: Capture; highlight: Highlight } | null = null;
   private pressing = false;
@@ -238,8 +242,13 @@ export class Reader {
   private searchIndex = -1;
   private searchAbort: (() => void) | null = null;
   private searchStreaming = false;
+  /** Whether the bottom search navigation handoff is active, even when temporarily hidden behind another mode bar. */
+  private searchNavActive = false;
   /** The jump of a search: where it began, for which matches, and whether the owner has scrolled away from the last one. */
   private searchJump: { from: Place; hits: readonly SearchHit[]; isLeft: boolean } | null = null;
+
+  private lastRoomTop = DEFAULT_ROOM_TOP;
+  private lastRoomBottom = DEFAULT_ROOM_BOTTOM;
 
   private releaseLoadPause: (() => void) | null = null;
   private releaseScrollPause: (() => void) | null = null;
@@ -345,7 +354,7 @@ export class Reader {
       for (const type of ["pointerup", "pointercancel"]) {
         btn.addEventListener(type, () => {
           this.pressing = false;
-          if (this.hiding !== undefined) this.hideSoon();
+          if (this.hiding !== undefined || (this.capture && this.isSelectionGone())) this.hideSoon();
         });
       }
     };
@@ -812,9 +821,9 @@ export class Reader {
   }
 
   private updateRoom() {
-    const top = this.topBar.offsetHeight || DEFAULT_ROOM_TOP;
-    const bottom = this.bottomBar.offsetHeight || DEFAULT_ROOM_BOTTOM;
-    setRoom(this.container, { top, bottom });
+    if (this.topBar.offsetHeight > 0) this.lastRoomTop = this.topBar.offsetHeight;
+    if (this.bottomBar.offsetHeight > 0) this.lastRoomBottom = this.bottomBar.offsetHeight;
+    setRoom(this.container, { top: this.lastRoomTop, bottom: this.lastRoomBottom });
   }
 
   /** Tells the keeper where the owner moved to, as `onPlace` does later. */
@@ -838,23 +847,41 @@ export class Reader {
     const { root } = this.options;
     const doc = root.ownerDocument;
     const win = doc.defaultView;
+    const isNode = (value: unknown): value is Node => !!value && typeof (value as Node).nodeType === "number";
+    const ownsEscape = (event: KeyboardEvent) => {
+      const leaf = root.closest(".workspace-leaf");
+      const scope = leaf ?? root;
+      const target = event.target;
+      if (isNode(target) && scope.contains(target)) return true;
+      if (this.fullScreen) return true;
+      if (doc.querySelector(".ver-fullscreen-leaf")) return false;
+      if (isNode(target) && !target.contains(scope)) return false;
+      const active = doc.activeElement;
+      if (active && active !== doc.body && active !== doc.documentElement && !scope.contains(active) && !active.contains(scope)) return false;
+      if (leaf && !leaf.classList.contains("mod-active") && doc.querySelector(".workspace-leaf.mod-active")) return false;
+      return true;
+    };
     // Escape closes active modes / tap bar / full screen (sheets and menus handle Escape themselves).
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (isModalOpen(doc)) return;
       if (!root.isConnected || (root.offsetWidth === 0 && root.offsetHeight === 0 && !this.fullScreen)) return;
+      if (!ownsEscape(event)) return;
       if (this.areaController) {
         event.preventDefault();
         this.cancelAreaPick();
       } else if (this.adjustHandle) {
         event.preventDefault();
         this.cancelAdjust();
-      } else if (!this.searchNavBar.classList.contains("is-hidden")) {
-        event.preventDefault();
-        this.closeSearchNav();
       } else if (this.selectedHighlight) {
         event.preventDefault();
         this.closeHighlightBar();
+      } else if (this.capture) {
+        event.preventDefault();
+        this.clearCapture(true);
+      } else if (this.searchNavActive) {
+        event.preventDefault();
+        this.closeSearchNav();
       } else if (this.fullScreen || this.barsHidden) {
         event.preventDefault();
         this.exitFullScreen();
@@ -996,8 +1023,11 @@ export class Reader {
 
   private onSelection(capture: Capture | null) {
     if (capture) {
+      if (this.adjustHandle || this.areaController) return;
       clearTimeout(this.hiding);
       this.hiding = undefined;
+      this.selectionActive = true;
+      this.captureHadView = this.view?.capture() !== null;
       // A view can tell of the same selection again. It stays the same highlight, which may be stored although that failed.
       if (this.capture && this.capture.quote === capture.quote && sameAnchor(this.capture.at, capture.at)) capture = this.capture;
       else this.pendingCapture = null;
@@ -1005,9 +1035,26 @@ export class Reader {
       this.unsaved = false;
       if (this.selectedHighlight) this.closeHighlightBar();
       this.showSelectionBar();
-    } else if (this.capture) {
-      this.hideSoon();
+    } else {
+      this.selectionActive = false;
+      if (this.capture) this.hideSoon();
     }
+  }
+
+  private clearCapture(clearViewSelection = false) {
+    clearTimeout(this.hiding);
+    this.hiding = undefined;
+    this.capture = null;
+    this.pendingCapture = null;
+    this.unsaved = false;
+    this.selectionActive = false;
+    this.captureHadView = false;
+    if (clearViewSelection) this.view?.clearSelection();
+    this.showSelectionBar();
+  }
+
+  private isSelectionGone(): boolean {
+    return !this.selectionActive || (this.captureHadView && this.view?.capture() === null);
   }
 
   private hideSoon() {
@@ -1015,10 +1062,7 @@ export class Reader {
     this.hiding = setTimeout(() => {
       // While the finger is down, saving, failed to save, or writing a comment, the capture is still needed.
       if (this.pressing || this.saving || this.unsaved || this.comment) return;
-      this.hiding = undefined;
-      this.capture = null;
-      this.pendingCapture = null;
-      this.showSelectionBar();
+      this.clearCapture();
     }, GRACE);
   }
 
@@ -1066,12 +1110,12 @@ export class Reader {
   }
 
   private syncBottomChromeMode() {
-    const hasOverlayMode = !this.selectionBar.classList.contains("is-hidden")
+    const hasPrimaryMode = !this.selectionBar.classList.contains("is-hidden")
       || !this.highlightBar.classList.contains("is-hidden")
       || !this.adjustBar.classList.contains("is-hidden")
-      || !this.areaBar.classList.contains("is-hidden")
-      || !this.searchNavBar.classList.contains("is-hidden");
-    this.bottomChrome.classList.toggle("has-mode", hasOverlayMode);
+      || !this.areaBar.classList.contains("is-hidden");
+    this.searchNavBar.classList.toggle("is-hidden", !this.searchNavActive || hasPrimaryMode);
+    this.bottomChrome.classList.toggle("has-mode", hasPrimaryMode || this.searchNavActive);
   }
 
   private onPlace(place: Place) {
@@ -1125,19 +1169,18 @@ export class Reader {
 
   private onTap(tap: { highlight: string | null }) {
     if (this.adjustHandle || this.areaController) return;
-    if (this.unsaved) { // given up, or the bar would be in the way for good
-      this.unsaved = false;
-      this.capture = this.pendingCapture = null;
-      this.showSelectionBar();
-      if (!tap.highlight) return;
-    }
     if (tap.highlight) {
       const highlight = this.highlights.find(h => h.id === tap.highlight) ?? null;
       if (highlight) {
+        if (this.capture) this.clearCapture();
         if (this.selectedHighlight?.id !== highlight.id) this.selectedHighlight = highlight;
         this.showHighlightBar();
         return;
       }
+    }
+    if (this.unsaved || (this.capture && this.isSelectionGone())) { // given up, or the bar would be in the way for good
+      this.clearCapture();
+      return;
     }
     if (this.selectedHighlight) {
       this.closeHighlightBar();
@@ -1264,6 +1307,8 @@ export class Reader {
       this.hiding = undefined;
       this.capture = null;
       this.unsaved = false;
+      this.selectionActive = false;
+      this.captureHadView = false;
       this.view?.clearSelection();
     }
     this.showSelectionBar();
@@ -1286,8 +1331,12 @@ export class Reader {
     const target: CommentTarget = {
       highlight, saved: capture ? null : comment, attempts: [], waiting: 0, problems: this.problems, abandoned: false,
     };
-    clearTimeout(this.hiding);
-    this.hiding = undefined;
+    if (capture) {
+      clearTimeout(this.hiding);
+      this.hiding = undefined;
+    } else if (this.capture) {
+      this.clearCapture();
+    }
     const handle = openCommentSheet(this.options.root, {
       quote,
       color,
@@ -1302,6 +1351,9 @@ export class Reader {
         if (this.destroyed) return;
         // Not before: clearing the selection could take the caret out of the sheet.
         if (capture && target.saved !== null) this.finishCapture(capture);
+        else if (capture && !target.abandoned && this.capture === capture && !this.unsaved && this.isSelectionGone()) {
+          this.clearCapture();
+        }
         if (target.abandoned) void this.showStored(highlight.id, capture);
       },
     });
@@ -1312,9 +1364,16 @@ export class Reader {
   private async showStored(id: string, capture?: Capture) {
     const before = this.highlights;
     await this.reload();
+    if (this.destroyed) return;
     // If loading has failed, what is stored is found out before anything is written.
-    const stored = this.highlights === before ? undefined : this.highlights.find(highlight => highlight.id === id);
-    if (!stored || this.destroyed) return;
+    const loaded = this.highlights !== before;
+    const stored = loaded ? this.highlights.find(highlight => highlight.id === id) : undefined;
+    if (!stored) {
+      if (loaded && capture && this.capture === capture && !this.unsaved && !this.comment && this.isSelectionGone()) {
+        this.clearCapture();
+      }
+      return;
+    }
     // The owner may be busy with something else by now.
     if (this.comment || this.panel || this.appearanceHandle || this.adjustHandle || this.areaController) return;
     if (this.capture && this.capture !== capture || this.selectedHighlight && this.selectedHighlight.id !== id) return;
@@ -1536,6 +1595,8 @@ export class Reader {
   private startAdjust() {
     const shown = this.selectedHighlight;
     if (!shown || !this.view || shown.area) return;
+    if (this.areaController) this.cancelAreaPick();
+    if (this.capture) this.clearCapture(true);
     this.stopAdjust();
     try {
       this.adjustHandle = this.view.adjust(shown.id, capture => {
@@ -1623,6 +1684,9 @@ export class Reader {
 
   async startAreaPick(): Promise<void> {
     if (!this.view?.pickArea || !this.book || this.areaController) return;
+    if (this.adjustHandle) this.stopAdjust();
+    if (this.selectedHighlight) this.closeHighlightBar();
+    if (this.capture) this.clearCapture(true);
     const controller = new AbortController();
     this.areaController = controller;
     this.areaBar.classList.remove("is-hidden");
@@ -1708,7 +1772,7 @@ export class Reader {
       this.panel.setTab(tab);
       return;
     }
-    if (tab === "search" && !this.searchNavBar.classList.contains("is-hidden")) {
+    if (tab === "search" && this.searchNavActive) {
       this.closeSearchNav();
     }
     this.panel = openPanelSheet(this.options.root, {
@@ -1749,7 +1813,7 @@ export class Reader {
         if (handoff) this.showSearchNav();
       },
       onSearchUpdate: (hits, done, error) => {
-        if (this.destroyed || this.searchNavBar.classList.contains("is-hidden")) return;
+        if (this.destroyed || !this.searchNavActive) return;
         this.searchHits = hits;
         if (done) {
           this.searchStreaming = false;
@@ -1762,13 +1826,17 @@ export class Reader {
       onClose: () => {
         this.panel = null;
         // Enter goes on to the next match, as it did in the panel.
-        if (!this.searchNavBar.classList.contains("is-hidden")) this.searchNextBtn.element.focus({ preventScroll: true });
+        if (this.searchNavActive && !this.searchNavBar.classList.contains("is-hidden")) this.searchNextBtn.element.focus({ preventScroll: true });
       },
     });
   }
 
   private showSearchNav() {
-    this.searchNavBar.classList.remove("is-hidden");
+    if (this.areaController) this.cancelAreaPick();
+    if (this.adjustHandle) this.stopAdjust();
+    if (this.selectedHighlight) this.closeHighlightBar();
+    if (this.capture) this.clearCapture(true);
+    this.searchNavActive = true;
     this.updateSearchNav();
     this.syncBottomChromeMode();
   }
@@ -1809,7 +1877,7 @@ export class Reader {
     this.searchAbort?.();
     this.searchAbort = null;
     this.searchStreaming = false;
-    this.searchNavBar.classList.add("is-hidden");
+    this.searchNavActive = false;
     this.searchHits = [];
     this.searchIndex = -1;
     this.view?.mark(null);

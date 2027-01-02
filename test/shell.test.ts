@@ -574,6 +574,397 @@ describe("full reader lifecycle", () => {
     expect(decodeURIComponent(s2.openExternal.mock.calls[0]![0].split("&text=")[1]!).length).toBe(4000);
   });
 
+  describe("action bar mutual exclusion and selection loss", () => {
+    const visibleModes = (root: HTMLElement) =>
+      [...root.querySelectorAll<HTMLElement>(".ver-action-bar, .ver-mode-bar")]
+        .filter(el => !el.classList.contains("is-hidden"));
+
+    it("dismisses the selection bar when Comment closes empty after selection is lost (PDF focus loss)", async () => {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      s.view().select("He counted the steps");
+      s.pressBtn("Green", s.selectionBar());
+      await settle();
+      const id = s.store.all[0]!.highlights[0]!.id;
+
+      // Select another phrase and open Comment; simulate PDF clearing DOM selection on textarea focus.
+      s.view().select("The boat put in at dusk");
+      s.pressBtn("Comment", s.selectionBar());
+      s.view().clearSelection();
+      await vi.advanceTimersByTimeAsync(800); // past GRACE while Comment sheet is open
+      expect(document.querySelector(".ver-sheet")).not.toBeNull();
+
+      // Close without saving (empty comment on new selection).
+      s.pressBtn("Close", document.querySelector(".ver-sheet")!);
+      await settle();
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(true);
+      expect(visibleModes(s.root)).toEqual([]);
+
+      // Tapping an existing highlight shows only highlightBar, never stacked with selectionBar.
+      s.view().tap(id);
+      expect(visibleModes(s.root)).toEqual([s.highlightBar()]);
+    });
+
+    it("dismisses the selection bar on empty Comment close even if the view lost selection silently (WebKit)", async () => {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      s.view().select("The boat put in at dusk");
+      s.pressBtn("Comment", s.selectionBar());
+      // Simulate WebKit clearing document.getSelection() without emitting selectionchange.
+      vi.spyOn(s.view(), "capture").mockReturnValue(null);
+      await vi.advanceTimersByTimeAsync(800);
+      s.pressBtn("Close", document.querySelector(".ver-sheet")!);
+      await settle();
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(true);
+      expect(visibleModes(s.root)).toEqual([]);
+    });
+
+    it("clears a grace-period selection bar immediately when tapping a highlight or opening Comment", async () => {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      s.view().select("He counted the steps");
+      s.pressBtn("Yellow", s.selectionBar());
+      await settle();
+      const id = s.store.all[0]!.highlights[0]!.id;
+
+      s.view().select("The boat put in at dusk");
+      s.view().clearSelection();
+      await vi.advanceTimersByTimeAsync(100); // within 600ms GRACE
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(false);
+
+      s.view().tap(id);
+      expect(visibleModes(s.root)).toEqual([s.highlightBar()]);
+
+      s.pressBtn("Comment", s.highlightBar());
+      await vi.advanceTimersByTimeAsync(800);
+      expect(visibleModes(s.root)).toEqual([s.highlightBar()]);
+      s.pressBtn("Close", document.querySelector(".ver-sheet")!);
+      await settle();
+      expect(visibleModes(s.root)).toEqual([s.highlightBar()]);
+    });
+
+    it("clears a stale selection bar on plain-text tap without hiding top/bottom bars", async () => {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      s.view().select("He counted the steps");
+      s.pressBtn("Comment", s.selectionBar());
+      s.view().clearSelection();
+      s.pressBtn("Close", document.querySelector(".ver-sheet")!);
+      await settle();
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(true);
+
+      // With a grace-period capture, plain tap dismisses it without toggling chrome bars.
+      s.view().select("The boat put in at dusk");
+      s.view().clearSelection();
+      await vi.advanceTimersByTimeAsync(100);
+      s.view().tap(null);
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(true);
+      expect(s.topBar().classList.contains("is-hidden")).toBe(false);
+    });
+
+    it("dismisses active selection bar on Escape and clears view selection", async () => {
+      const s = setupFull({ pdf: true });
+      Object.defineProperty(s.root, "offsetWidth", { value: 800, configurable: true });
+      Object.defineProperty(s.root, "offsetHeight", { value: 600, configurable: true });
+      await s.reader.open();
+      s.view().select("He counted the steps");
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(false);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(true);
+      expect(s.view().capture()).toBeNull();
+    });
+
+    it("keeps area pick and highlight bar mutually exclusive, hides Adjust on areas, and restores search nav", async () => {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      s.view().select("He counted the steps");
+      s.pressBtn("Yellow", s.selectionBar());
+      await settle();
+      const textId = s.store.all[0]!.highlights[0]!.id;
+
+      // Start search handoff bar (jsdom width 0 < 600 triggers narrow handoff).
+      s.pressBtn("Search", s.topBar());
+      const searchInput = document.querySelector<HTMLInputElement>(".ver-search-input")!;
+      searchInput.value = "tide came in";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(300);
+      s.pressBtn("Next match", document.querySelector(".ver-sheet")!);
+      await settle();
+      const searchBar = s.root.querySelector<HTMLElement>(".ver-mode-bar.is-search")!;
+      expect(visibleModes(s.root)).toEqual([searchBar]);
+
+      // Tapping a highlight hides searchNavBar behind highlightBar; dismissing restores searchNavBar.
+      s.view().tap(textId);
+      expect(visibleModes(s.root)).toEqual([s.highlightBar()]);
+      expect(s.highlightBar().querySelector<HTMLButtonElement>('[aria-label="Adjust"]')!.hidden).toBe(false);
+      s.view().tap(null);
+      expect(visibleModes(s.root)).toEqual([searchBar]);
+
+      // Starting area pick closes highlightBar and hides searchNavBar behind areaBar.
+      s.view().tap(textId);
+      const picking = s.reader.startAreaPick();
+      const areaBar = s.root.querySelector<HTMLElement>(".ver-mode-bar.is-area")!;
+      expect(visibleModes(s.root)).toEqual([areaBar]);
+      s.view().drawArea("He counted the steps");
+      await picking;
+      await settle();
+      expect(visibleModes(s.root)).toEqual([searchBar]);
+
+      // Area highlight hides Adjust button.
+      const areaId = s.store.all[0]!.highlights.find(h => h.area)!.id;
+      s.view().tap(areaId);
+      expect(visibleModes(s.root)).toEqual([s.highlightBar()]);
+      expect(s.highlightBar().querySelector<HTMLButtonElement>('[aria-label="Adjust"]')!.hidden).toBe(true);
+    });
+
+    it("hands off search navigation over an open highlight or adjust bar and focuses Next match (F1)", async () => {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      s.view().select("He counted the steps");
+      s.pressBtn("Yellow", s.selectionBar());
+      await settle();
+      const textId = s.store.all[0]!.highlights[0]!.id;
+
+      // Tap a highlight, then open Search and select a match on a narrow screen.
+      s.view().tap(textId);
+      expect(visibleModes(s.root)).toEqual([s.highlightBar()]);
+      s.pressBtn("Search", s.topBar());
+      const searchInput = document.querySelector<HTMLInputElement>(".ver-search-input")!;
+      searchInput.value = "tide came in";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(300);
+      s.pressBtn("Next match", document.querySelector(".ver-sheet")!);
+      await settle();
+      const searchBar = s.root.querySelector<HTMLElement>(".ver-mode-bar.is-search")!;
+      expect(visibleModes(s.root)).toEqual([searchBar]);
+      expect(s.highlightBar().classList.contains("is-hidden")).toBe(true);
+      expect(searchBar.textContent).toContain("1 / 2");
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Next match");
+      expect(searchBar.contains(document.activeElement)).toBe(true);
+
+      // Also verify search handoff while Adjust is open stops adjustment cleanly.
+      s.view().tap(textId);
+      s.pressBtn("Adjust", s.highlightBar());
+      const adjustBar = s.root.querySelector<HTMLElement>(".ver-mode-bar.is-adjust")!;
+      expect(s.view().adjusting).toBe(textId);
+      expect(visibleModes(s.root)).toEqual([adjustBar]);
+      s.pressBtn("Search", s.topBar());
+      const searchInput2 = document.querySelector<HTMLInputElement>(".ver-search-input")!;
+      searchInput2.value = "tide came in";
+      searchInput2.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(300);
+      s.pressBtn("Next match", document.querySelector(".ver-sheet")!);
+      await settle();
+      expect(s.view().adjusting).toBeNull();
+      expect(visibleModes(s.root)).toEqual([searchBar]);
+      expect(adjustBar.classList.contains("is-hidden")).toBe(true);
+      expect(searchBar.textContent).toContain("1 / 2");
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Next match");
+      expect(searchBar.contains(document.activeElement)).toBe(true);
+    });
+
+    it("stops an active Adjust before starting Highlight area and ignores stray selections (F2)", async () => {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      s.view().select("He counted the steps");
+      s.pressBtn("Yellow", s.selectionBar());
+      await settle();
+      const textId = s.store.all[0]!.highlights[0]!.id;
+
+      s.view().tap(textId);
+      s.pressBtn("Adjust", s.highlightBar());
+      const adjustBar = s.root.querySelector<HTMLElement>(".ver-mode-bar.is-adjust")!;
+      const areaBar = s.root.querySelector<HTMLElement>(".ver-mode-bar.is-area")!;
+      expect(s.view().adjusting).toBe(textId);
+      expect(visibleModes(s.root)).toEqual([adjustBar]);
+
+      // Stray selection during Adjust must not clear the adjustment or stack selectionBar.
+      s.view().select("The boat put in at dusk");
+      expect(s.view().adjusting).toBe(textId);
+      expect(visibleModes(s.root)).toEqual([adjustBar]);
+
+      // Starting Highlight area from More during Adjust stops Adjust and shows only areaBar.
+      const picking = s.reader.startAreaPick();
+      expect(s.view().adjusting).toBeNull();
+      expect(visibleModes(s.root)).toEqual([areaBar]);
+      expect(adjustBar.classList.contains("is-hidden")).toBe(true);
+      expect(s.highlightBar().classList.contains("is-hidden")).toBe(true);
+
+      // Stray selection during area pick must not stack selectionBar.
+      s.view().select("The boat put in at dusk");
+      expect(visibleModes(s.root)).toEqual([areaBar]);
+
+      // Cancelling area pick leaves no orphaned handles or bars.
+      s.pressBtn("Cancel", areaBar);
+      await picking;
+      await settle();
+      expect(visibleModes(s.root)).toEqual([]);
+      expect(s.view().adjusting).toBeNull();
+    });
+
+    it("preserves last measured non-default room heights when mode or chrome hides the bars (F3)", async () => {
+      const hasOwnResizeObserver = Object.prototype.hasOwnProperty.call(window, "ResizeObserver");
+      const origResizeObserver = window.ResizeObserver;
+      const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
+      window.ResizeObserver = class {
+        private entry: { callback: ResizeObserverCallback; targets: Element[] };
+        constructor(callback: ResizeObserverCallback) {
+          this.entry = { callback, targets: [] };
+          observers.push(this.entry);
+        }
+        observe(target: Element) { this.entry.targets.push(target); }
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+      try {
+        const s = setupFull();
+        let topH = 68;
+        let bottomH = 104;
+        Object.defineProperty(s.topBar(), "offsetHeight", { get: () => topH, configurable: true });
+        Object.defineProperty(s.bottomBar(), "offsetHeight", { get: () => bottomH, configurable: true });
+        await s.reader.open();
+
+        const chromeObserver = observers.find(o => o.targets.includes(s.bottomBar()));
+        expect(chromeObserver).toBeDefined();
+        chromeObserver!.callback([], {} as ResizeObserver);
+        expect(roomOf(s.bookContainer())).toEqual({ top: 68, bottom: 104 });
+
+        // Mode bar hides bottomBar (offsetHeight -> 0); cached room must stay 68/104, not fall back to defaults.
+        s.view().select("He counted the steps");
+        bottomH = 0;
+        chromeObserver!.callback([], {} as ResizeObserver);
+        expect(roomOf(s.bookContainer())).toEqual({ top: 68, bottom: 104 });
+
+        // Hiding both chrome bars keeps the cached non-default room heights.
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        s.view().tap(null);
+        topH = 0;
+        bottomH = 0;
+        chromeObserver!.callback([], {} as ResizeObserver);
+        expect(roomOf(s.bookContainer())).toEqual({ top: 68, bottom: 104 });
+
+        // Showing bars again with updated heights refreshes the cached room.
+        topH = 72;
+        bottomH = 112;
+        chromeObserver!.callback([], {} as ResizeObserver);
+        expect(roomOf(s.bookContainer())).toEqual({ top: 72, bottom: 112 });
+      } finally {
+        if (hasOwnResizeObserver) window.ResizeObserver = origResizeObserver;
+        else delete (window as Partial<typeof window>).ResizeObserver;
+      }
+    });
+
+    it("scopes Escape to the owning reader in a split workspace (F4)", async () => {
+      const leafA = document.body.appendChild(document.createElement("div"));
+      leafA.className = "workspace-leaf";
+      const leafB = document.body.appendChild(document.createElement("div"));
+      leafB.className = "workspace-leaf";
+      const leafOther = document.body.appendChild(document.createElement("div"));
+      leafOther.className = "workspace-leaf";
+      const sA = setupFull();
+      const sB = setupFull({ pdf: true });
+      try {
+        leafA.append(sA.root);
+        leafB.append(sB.root);
+        for (const s of [sA, sB]) {
+          Object.defineProperty(s.root, "offsetWidth", { value: 600, configurable: true });
+          Object.defineProperty(s.root, "offsetHeight", { value: 800, configurable: true });
+          await s.reader.open();
+        }
+
+        // Reader A (registered first) keeps an active EPUB selection.
+        sA.view().select("He counted the steps");
+        expect(sA.selectionBar().classList.contains("is-hidden")).toBe(false);
+        expect(sA.view().capture()).not.toBeNull();
+
+        // Reader B has a highlight open.
+        sB.view().select("The boat put in at dusk");
+        sB.pressBtn("Yellow", sB.selectionBar());
+        await settle();
+        const bId = sB.store.all[0]!.highlights[0]!.id;
+        sB.view().tap(bId);
+        expect(sB.highlightBar().classList.contains("is-hidden")).toBe(false);
+
+        // Case 1: Escape dispatched inside Reader B (e.g. forwarded from EPUB iframe) affects only B.
+        sB.bookContainer().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        expect(sA.selectionBar().classList.contains("is-hidden")).toBe(false);
+        expect(sA.view().capture()).not.toBeNull();
+        expect(sB.highlightBar().classList.contains("is-hidden")).toBe(true);
+
+        // Case 2: Split workspace with .mod-active on Reader B's leaf and Escape on document.
+        sB.view().tap(bId);
+        sB.reader.toggleFullScreen();
+        expect(sB.highlightBar().classList.contains("is-hidden")).toBe(false);
+        expect(sB.onFullScreen).toHaveBeenLastCalledWith(true);
+        leafB.classList.add("mod-active");
+
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        expect(sA.selectionBar().classList.contains("is-hidden")).toBe(false);
+        expect(sA.view().capture()).not.toBeNull();
+        expect(sB.highlightBar().classList.contains("is-hidden")).toBe(true);
+        expect(sB.onFullScreen).toHaveBeenLastCalledWith(true);
+
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        expect(sA.selectionBar().classList.contains("is-hidden")).toBe(false);
+        expect(sA.view().capture()).not.toBeNull();
+        expect(sB.onFullScreen).toHaveBeenLastCalledWith(false);
+
+        // Case 3: Escape while an unrelated leaf is .mod-active is ignored by Reader A.
+        leafB.classList.remove("mod-active");
+        leafOther.classList.add("mod-active");
+        const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        document.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(false);
+        expect(sA.selectionBar().classList.contains("is-hidden")).toBe(false);
+        expect(sA.view().capture()).not.toBeNull();
+      } finally {
+        sA.reader.destroy();
+        sB.reader.destroy();
+        leafA.remove();
+        leafB.remove();
+        leafOther.remove();
+      }
+    });
+
+    it("dismisses the selection bar after a cancelled or unclicked long press once selection is gone (F6)", async () => {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      const yellowBtn = () => s.selectionBar().querySelector<HTMLButtonElement>('[aria-label="Yellow"]')!;
+
+      // Cancelled long press after selection disappears.
+      s.view().select("He counted the steps");
+      s.view().clearSelection();
+      await vi.advanceTimersByTimeAsync(100);
+      yellowBtn().dispatchEvent(new Event("pointerdown"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(false);
+      yellowBtn().dispatchEvent(new Event("pointercancel"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(true);
+      expect(visibleModes(s.root)).toEqual([]);
+
+      // Unclicked pointerup after selection disappears.
+      s.view().select("The boat put in at dusk");
+      s.view().clearSelection();
+      await vi.advanceTimersByTimeAsync(100);
+      yellowBtn().dispatchEvent(new Event("pointerdown"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(false);
+      yellowBtn().dispatchEvent(new Event("pointerup"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(true);
+      expect(visibleModes(s.root)).toEqual([]);
+
+      // Cancelled long press while selection is still active keeps selectionBar visible.
+      s.view().select("He counted the steps");
+      yellowBtn().dispatchEvent(new Event("pointerdown"));
+      await vi.advanceTimersByTimeAsync(1000);
+      yellowBtn().dispatchEvent(new Event("pointercancel"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.selectionBar().classList.contains("is-hidden")).toBe(false);
+    });
+  });
+
   describe("a comment", () => {
     const sheet = () => document.querySelector<HTMLElement>(".ver-sheet");
     const input = () => document.querySelector<HTMLTextAreaElement>(".ver-comment-input")!;
