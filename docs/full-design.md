@@ -199,6 +199,8 @@ export interface Services {
 
 ## Notes
 
+**Quote sources.** Show the location beside the Markdown link and in the metadata of Quotes and Highlights, separate from quote and comment. Use the reader’s one-based PDF page or inclusive page range, including the page of an area. For EPUB use stable publisher page labels when the page list identifies both ends, otherwise the chapter. Keep chapter information in the lists. Resolve saved references without opening a book. In Highlights use the current placement, including a moved anchor. Never estimate an unknown page from progress. Update generated references when saving that entry, preserving the link address, id, hand-written text and all other entries.
+
 **Quotes keep their line breaks.** The owner found them missing. The first line is the callout's title, the others follow in the callout. The JSON then has `"lines": n`, the number of quote lines, and what follows them is the comment. Without `lines`, the quote is the title line alone, so notes from 0.0.1 read as before. Between quote and comment the plugin writes an empty `>` line and `> ---`, which aren't part of the comment.
 
 ```markdown
@@ -240,7 +242,7 @@ export interface Services {
 - **A tap on a highlight** shows the same bar for it: colours to change it, comment, adjust, copy, translate, delete. Deleting asks nothing but offers Undo for some seconds. If highlights overlap, the shortest is meant.
 - **Comments** are written in a sheet that stays above the phone's keyboard, starts focused, and never loses text: closing it saves, and if saving fails the text stays on screen. Accepted limit: text typed since the last save is lost if the app is killed without first going to the background, or if the notice that holds an unsaved text is dismissed.
 - **Adjust** shows the view's handles and Done / Cancel. Each new passage is saved on Done.
-- **Panel** (a side panel on wide screens, a full sheet on phones) with three tabs: Contents with the current chapter marked, Highlights in the order of the book with colour, comment and chapter, and those that couldn't be placed at the end with the reason; and Search with results as they come, a count, and next / previous. If the panel would lie over the text, it closes at a match, and a bar at the bottom has the count, next and previous.
+- **Panel** (a side panel on wide screens, a full sheet on phones) with three tabs: Contents with the current chapter marked, Highlights in the order of the book with colour, comment, chapter and quote source, and those that couldn't be placed at the end with the reason; and Search with results as they come, a count, and next / previous. If the panel would lie over the text, it closes at a match, and a bar at the bottom has the count, next and previous.
 - **Appearance:** theme, brightness, and for EPUB size, font, weight, line spacing, margins and hyphenation, for PDF zoom, crop and original colours. Changes show at once behind the sheet, which on a phone covers less than half of the screen and scrolls. Theme, brightness and text settings apply to all books of this device; zoom and crop per book. Kept in the device's local storage.
 - **Brightness** dims the page and the bars with a layer that takes no touches. Sheets and the panel stay bright. It says that it can't go above the device's own.
 - **Opening** goes to this device's last place. If another device has a newer one more than one percent away, a bar offers "Go to 43 %, from iPhone" and doesn't go away until used, dismissed or the reader has scrolled on for a while. If this device's own last place can be read only after the reader has moved, it is offered in the same way, before another device's, and isn't overwritten while it is offered, unless it is within that one percent, which counts as the same place. If a sync brings a newer place of another device while the book is open, it is offered under the same rules, unless the owner has already moved in this book since opening it here: then the next opening offers it. A link to a highlight goes to the highlight instead.
@@ -264,7 +266,7 @@ Accepted limits: a failed Adjust has to be drawn again. A newer place that is sy
 - On every device, the menu of a book has its title at the top, shortened if it is long, as on a phone the menu covers the book. Sorting and grouping are in one menu. All filters are visible without a swipe: on narrow screens the colours have no names.
 - A book without a cover gets one drawn from its title and author.
 - **Reading files in the background** is done one at a time, only while the library or the reader is open, never while the reader is loading or being scrolled. On phones and tablets, files over 60 MB are read only when they are opened. Results are kept in IndexedDB, by path, size and time.
-- **Quotes:** a second tab of the library with the highlights of all books, newest first or by book, searchable, and filtered by colour and book. A tap opens the passage. Imported books without a file are listed too.
+- **Quotes:** a second tab of the library with the highlights and quote sources of all books, newest first or by book, searchable, and filtered by colour and book. A tap opens the passage. Imported books without a file are listed too.
 
 ## Import from ReadEra
 

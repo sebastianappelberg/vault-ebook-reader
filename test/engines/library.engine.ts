@@ -215,6 +215,10 @@ describe.each(ENGINES)("%s library UI", engine => {
     await h.press("Quotes");
     await expect.poll(() => h.page.evaluate(() => document.querySelectorAll(".ver-quote-card").length)).toBe(4);
 
+    const pdf = h.page.locator('[data-highlight-id="hl-red-1"]');
+    expect(await pdf.locator(".ver-quote-footer").textContent()).toContain("Pages 4–5 · Basics");
+    expect(await pdf.locator(".ver-quote-text").textContent()).toBe("Check the compass before setting out.");
+
     // Filter by Red
     await h.press("Red");
     await expect.poll(() => h.page.evaluate(() => document.querySelectorAll(".ver-quote-card").length)).toBe(1);

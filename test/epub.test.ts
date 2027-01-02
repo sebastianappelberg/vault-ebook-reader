@@ -1239,3 +1239,18 @@ describe("illustration reading place", () => {
     }
   });
 });
+
+it("uses publisher page breaks for a quote, including the exclusive end", async () => {
+  const archive = await openArchive(buffer(makeEpub({ chapters: ['<p>Pre<span id="first">One</span><span id="second">Two</span></p>'] })));
+  archive.epub.pageList = ["first", "second"].map((id, i) => ({
+    label: i ? "iv" : "iii", href: archive.chapters[0]!.id + "#" + id, subitems: null,
+  }));
+  const library = new Library(archive);
+  const pages = async (start: number, end: number) => (await library.anchor({
+    start: { chapter: 0, offset: start }, end: { chapter: 0, offset: end },
+  })).publisherPages;
+  expect(await pages(0, 3)).toBeUndefined();
+  expect(await pages(3, 6)).toBe("Page iii");
+  expect(await pages(3, 7)).toBe("Pages iii–iv");
+  expect(await pages(6, 9)).toBe("Page iv");
+});

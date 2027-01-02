@@ -49,7 +49,7 @@ it("highlights real pages, and keeps them in place in every size", async () => {
     }))`)).toBeLessThan(0.05);
 });
 
-it("selects across a page break", async () => {
+it("selects across a page break and shows the range in the note, Highlights and closed-book Quotes", async () => {
   app = await openApp({ books: [PDF.file] });
   await app.openBook("Books/" + PDF.file, UNIQUE);
   const { from, to } = PDF.acrossPages;
@@ -59,6 +59,21 @@ it("selects across a page break", async () => {
     return { a: { x: first.left + 1, y: (first.top + first.bottom) / 2 }, b: { x: last.right - 1, y: (last.top + last.bottom) / 2 } }`);
   await app.drag(a, b);
   expect((await app.selectedText()).replace(/\s+/g, " ").trim()).toBe(`${from} Page 1 ${to}`);
+  await app.click(await app.button());
+  const id = await app.until<string>("the saved highlight", `return Object.keys(testing.highlights())[0]`);
+  expect(app.read("Book notes/" + PDF.title + ".md")).toContain(`highlight=${id}) · Pages 1–2\n`);
+  await app.press("Contents");
+  await app.sheet();
+  await app.press("Highlights");
+  await app.until("the range", `return document.querySelector(".ver-highlight-meta")?.innerText.includes("Pages 1–2")`);
+  await app.press("Close");
+  await app.noSheet();
+  await app.run(`
+    await app.workspace.getLeavesOfType("vault-ebook-reader")[0].setViewState({ type: "empty" });
+    await app.plugins.plugins["vault-ebook-reader"].services.openLibrary();`);
+  await app.press("Quotes");
+  await app.until("the closed book's range", `return document.querySelector(".ver-quote-footer")?.innerText.includes("Pages 1–2")`);
+  expect(await app.run(`return document.querySelector(".ver-quote-text").innerText`)).not.toContain("Pages 1–2");
 });
 
 it("runs openPdfFile and PDF view features against Obsidian's bundled PDF.js", async () => {

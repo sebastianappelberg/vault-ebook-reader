@@ -1,5 +1,6 @@
 // Side panel (full bottom sheet on narrow screens) with Contents, Highlights and Search tabs.
 
+import { quoteReference } from "../shared/reference";
 import type { Anchor, Highlight, Placement, Point, SearchHit, TocItem } from "../contract";
 import { iconButton, logError, openSheet, segmented, type Sheet } from "../ui";
 
@@ -159,7 +160,9 @@ export function openPanelSheet(near: HTMLElement, options: PanelOptions): PanelH
       const body = make(el, "div", "ver-highlight-content");
       make(body, "div", "ver-highlight-quote").textContent = highlight.quote;
       if (highlight.comment) make(body, "div", "ver-highlight-comment").textContent = highlight.comment;
-      if (highlight.chapter) make(body, "div", "ver-highlight-meta").textContent = highlight.chapter;
+      const reference = quoteReference({ ...highlight, at });
+      const meta = [...new Set([reference, highlight.chapter].filter(Boolean))].join(" · ");
+      if (meta) make(body, "div", "ver-highlight-meta").textContent = meta;
       if (why) make(body, "div", "ver-highlight-reason").textContent = why;
 
       if (at) {

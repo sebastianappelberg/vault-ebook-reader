@@ -1,4 +1,5 @@
 // Library UI (Books & Quotes). Imports no `obsidian`, so it runs in both Obsidian and the Playwright harness.
+import { quoteReference } from "../shared/reference";
 import type { BookNote, BookRef, Color, LibraryBook, Point, SavedPlace, Services, Shelf } from "../contract";
 import { sha256Hex, takeProgress } from "../shared";
 import { COLORS, iconButton, logError, openSheet, segmented, type Sheet } from "../ui";
@@ -1161,6 +1162,8 @@ export class LibraryUI {
     const footer = this.make(card, "div", "ver-quote-footer");
     const metaParts = [item.bookTitle];
     if (item.bookAuthor) metaParts.push(item.bookAuthor);
+    const reference = quoteReference(item.highlight);
+    if (reference && reference !== item.highlight.chapter) metaParts.push(reference);
     if (item.highlight.chapter) metaParts.push(item.highlight.chapter);
     if (item.detached) metaParts.push("Not in vault");
     const meta = this.make(footer, "span", "");

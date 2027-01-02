@@ -930,7 +930,9 @@ it.each([{ on: "phone", theme: "light" }, { on: "tablet", theme: "dark" }, { on:
   await app.press("Highlights");
   await app.until("the box in the panel", `return document.querySelector(".ver-highlight-item")?.innerText.includes("The date is wrong")`);
   await look("panel");
-  await app.press("Area on page 1The date is wrong");
+  expect(await text(".ver-highlight-meta")).toBe("Page 1");
+  expect(app.read(notePath("Scanned letters"))).toContain(`highlight=${id}) · Page 1\n`);
+  await app.press("Area on page 1The date is wrongPage 1");
   await app.noSheet();
   await app.until("the box on screen", `const box = testing.highlights()["${id}"]?.[0]; return box && box.top > 0 && box.bottom < innerHeight`);
   await settled();

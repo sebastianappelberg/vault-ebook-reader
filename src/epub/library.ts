@@ -50,6 +50,7 @@ export class Library {
   private readonly before: number[] = [];
   private readonly total: number;
   private readonly byStep = new Map<number, number>();
+  private readonly pages: { chapter: number; id: string; label: string }[] = [];
   private readonly toc: { chapter: number; id: string; label: string }[] = [];
   private index: { text: TextIndex; starts: number[]; lengths: number[] } | null = null;
   /** What was found before, by all that decides about it. Not for highlights in a chapter that can't be read. */
@@ -75,15 +76,16 @@ export class Library {
       if (step !== null) this.byStep.set(step, i);
     });
     this.total = total;
-    const add = (items: typeof archive.epub.toc) => {
+    const add = (items: typeof archive.epub.toc, list: typeof this.toc) => {
       for (const { label, href, subitems } of items ?? []) {
         const target = href ? resolvePath(encodeHref(href), "") : null;
         const chapter = target ? this.chapterAt(target.path) : -1;
-        if (label?.trim() && chapter >= 0) this.toc.push({ chapter, id: target!.hash, label: label.replace(/\s+/g, " ").trim() });
-        add(subitems);
+        if (label?.trim() && chapter >= 0) list.push({ chapter, id: target!.hash, label: label.replace(/\s+/g, " ").trim() });
+        add(subitems, list);
       }
     };
-    add(archive.epub.toc);
+    add(archive.epub.toc, this.toc);
+    add(archive.epub.pageList, this.pages);
   }
 
   get metadata(): BookInfo {
@@ -322,13 +324,30 @@ export class Library {
     return label;
   }
 
+  /** Only trust resolved page breaks in this chapter. The end of a selection is exclusive. */
+  private publisherPage({ chapter, offset }: Spot, ids: ReadonlyMap<string, number>, end = false) {
+    let label: string | null = null;
+    let previous = -1;
+    for (const page of this.pages) {
+      if (page.chapter !== chapter) continue;
+      const start = page.id ? ids.get(page.id) : 0;
+      if (start === undefined || start <= previous) return null;
+      if (start < offset || !end && start === offset) label = page.label;
+      previous = start;
+    }
+    return label;
+  }
+
   async anchor(span: Span): Promise<Anchor> {
     return this.anchorIn(span, await this.source(span.start.chapter), await this.source(span.end.chapter));
   }
 
   /** The two ends of a span as positions, given the chapters they are in. */
   anchorIn({ start, end }: Span, first: Source, last: Source): Anchor {
+    const from = this.publisherPage(start, first.content.ids);
+    const to = this.publisherPage(end, last.content.ids, true);
     return {
+      ...from && to && { publisherPages: from === to ? `Page ${from}` : `Pages ${from}–${to}` },
       start: toCfi(this.sections[start.chapter]!.cfi, first.content, start.offset),
       end: toCfi(this.sections[end.chapter]!.cfi, last.content, end.offset, true),
     };

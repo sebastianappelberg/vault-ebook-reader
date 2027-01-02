@@ -1165,13 +1165,14 @@ describe("update, addMany, setShelf, notes, onAnyChange, addDetached and attach"
     const [note] = await store.notes();
     await store.attach(note!, BOOK, [
       { id: "d1", state: "exact" },
-      { id: "d2", state: "moved", at: { start: "s2", end: "e2" }, pos: 0.7 },
+      { id: "d2", state: "moved", at: { start: "s2", end: "e2", publisherPages: "Page vii" }, pos: 0.7 },
     ]);
+    expect(v.disk.get(note!.path)).toContain("highlight=d2) · Page vii\n");
     const loaded = await store.load(BOOK);
     expect(loaded.problems).toEqual([]);
     expect(loaded.highlights).toMatchObject([
       { id: "d1", at: null, comment: "Keep" },
-      { id: "d2", at: { start: "s2", end: "e2" }, pos: 0.7, comment: "Keep 2" },
+      { id: "d2", at: { start: "s2", end: "e2", publisherPages: "Page vii" }, pos: 0.7, comment: "Keep 2" },
     ]);
     await expect(store.attach(note!, OTHER, [])).rejects.toThrow("another book already");
   });
@@ -1607,4 +1608,54 @@ describe("update, addMany, setShelf, notes, onAnyChange, addDetached and attach"
     const recovered = await freshStore.notes();
     expect(recovered.map(n => n.path).sort()).toEqual(["Book notes/Bad.md", "Book notes/Good.md"]);
   });
+});
+
+it("adds a reference only to the saved legacy entry and replaces it when its bounds change", async () => {
+  const book = { ...BOOK, path: "Books/a.pdf" };
+  const at = (page: number) => ({ start: "page=2&char=3", end: `page=${page}&char=8` });
+  const first = { ...make("firstquote"), at: at(2), comment: "My **words**" };
+  const other = { ...make("otherquote"), at: at(6) };
+  const old = insertHighlight(insertHighlight(newNote(book), SHA, first), SHA, other);
+  const path = "Old.md";
+  v.put(path, old + "\nOwner text\n");
+  await store.searched();
+  expect(v.disk.get(path)).toBe(old + "\nOwner text\n");
+  await store.update(book, first, { color: "red" });
+  expect(v.disk.get(path)).toContain("highlight=firstquote) · Page 2\n");
+  expect(v.disk.get(path)).toContain("highlight=otherquote)\n");
+  const current = async () => (await store.load(book)).highlights.find(h => h.id === first.id)!;
+  await store.update(book, await current(), { at: at(4) });
+  const saved = v.disk.get(path)!;
+  expect(saved.match(/ · Page.*/g)).toEqual([" · Pages 2–4"]);
+  await store.update(book, await current(), { at: at(4) });
+  expect(v.disk.get(path)).toBe(saved);
+  expect(await current()).toEqual({ ...first, color: "red", at: at(4) });
+  await store.remove(book, await current());
+  expect(v.disk.get(path)).not.toContain("firstquote");
+  expect(v.disk.get(path)).toContain("Owner text");
+});
+
+it("keeps a hand-edited reference safe and never guesses a page from progress or area text", async () => {
+  const book = { ...BOOK, path: "Books/a.pdf" };
+  const area = { ...make("boxexample"), area: true as const, quote: "Area on page 99",
+    at: { start: "page=7&area=0.1,0.2", end: "page=7&area=0.4,0.5" } };
+  await store.add(book, area);
+  await store.add(book, { ...make("badexample"), at: { start: "page=3&char=1", end: "unknown" } });
+  const [path, saved] = [...v.disk][0]!;
+  expect(saved.match(/ · Page.*/g)).toEqual([" · Page 7"]);
+  const edited = saved.replace(" · Page 7", " · Page 7, my annotation");
+  v.put(path, edited);
+  await expect(store.update(book, area, { color: "red" })).rejects.toThrow();
+  await expect(store.remove(book, area)).rejects.toThrow();
+  expect(v.disk.get(path)).toBe(edited);
+});
+
+it("keeps EPUB chapter text escaped and publisher pages available after reopening the note", async () => {
+  const h = { ...make("chapterone"), chapter: "A [[title]]" };
+  await store.add(BOOK, h);
+  expect([...v.disk.values()][0]).toContain("highlight=chapterone) · A \\[\\[title\\]\\]");
+  const at = { ...h.at!, publisherPages: "Pages iv–v" };
+  await store.update(BOOK, h, { at });
+  expect([...v.disk.values()][0]).toContain("highlight=chapterone) · Pages iv–v");
+  expect((await store.load(BOOK)).highlights).toEqual([{ ...h, at }]);
 });

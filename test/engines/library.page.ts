@@ -79,7 +79,7 @@ const initialNotes: BookNote[] = [
         quote: "Check the compass before setting out.",
         comment: "",
         color: "red",
-        at: { start: "0", end: "36" },
+        at: { start: "page=4&char=0", end: "page=5&char=36" },
         pos: 0.1,
         before: "",
         after: "",

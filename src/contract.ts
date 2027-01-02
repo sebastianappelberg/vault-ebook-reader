@@ -1,8 +1,12 @@
 // The shared types of docs/design.md. Change them only together with it.
 
-/** A place in a book. Only the view that made it understands it. */
+/** A place in a book. Opaque outside the format’s position codec and engine. */
 export type Point = string;
-export interface Anchor { start: Point; end: Point }
+export interface Anchor {
+  start: Point; end: Point;
+  /** Stable page label or range from an EPUB publisher's page list, when known. */
+  publisherPages?: string;
+}
 
 export type Format = "epub" | "pdf";
 export type Color = "yellow" | "green" | "blue" | "red" | "purple";

@@ -1,11 +1,16 @@
 // Keeps the highlights of a book in its Markdown note in the vault. docs/design.md and docs/full-design.md describe the format.
+import { quoteReference } from "../shared/reference";
 import { type App, type EventRef, type TAbstractFile, MarkdownView, TFile, TFolder } from "obsidian";
 import type { BookInfo, BookNote, BookRef, Highlight, HighlightChange, HighlightStore, ImportedProgress, Placement, Shelf } from "../contract";
 import { logError } from "../ui";
 import {
-  attachNote, bookOf, fillIn, insertHighlight, insertHighlights, newDetachedNote, newNote, noteName, parseBookNote,
+  attachNote, bookOf, fillIn, insertHighlights as insertEntries, newDetachedNote, newNote, noteName, parseBookNote,
   parseNote, removeHighlight, replaceProgress, setShelfProperties, sourceOf, updateHighlight, yieldShelf,
 } from "./format";
+
+// The text formatter knows nothing about positions. Supply the same resolver as both lists.
+const insertHighlights = (text: string, hash: string | null, highlights: readonly Highlight[]) =>
+  insertEntries(text, hash, highlights, [], quoteReference);
 
 const FOLDER = "Book notes";
 const PLACES_PREFIX = `${FOLDER.toLowerCase()}/reading places/`;
@@ -378,7 +383,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       // One of these may be the book's note, and there mustn't be a second one.
       if (!note && problems.length) throw new Error(problems[0]);
       if (!note) {
-        const text = insertHighlight(newNote(book), book.sha256, highlight);
+        const text = insertHighlights(newNote(book), book.sha256, [highlight]);
         if (await createFile(book, text, entry => entry.sha256 === book.sha256, { sha256: book.sha256 })) return;
         continue;
       }
@@ -386,7 +391,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       const added = await change(note.path, text => {
         if (bookOf(text) !== book.sha256) return null; // it has changed since we looked
         if (parseNote(text).entries.some(entry => entry.highlight.id === highlight.id)) return text;
-        return insertHighlight(text, book.sha256, highlight);
+        return insertHighlights(text, book.sha256, [highlight]);
       });
       if (added) return;
     }
@@ -498,7 +503,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       const holding = [...notes, ...open].filter(({ text }) => text.includes(id) && bookOf(text) === sha256);
       const paths = [...new Set(holding.map(({ path }) => path))];
       if (!paths.length) throw new Error("the highlight isn't in the note any more");
-      if (paths.length > 1 || holding.some(({ text }) => updateHighlight(text, sha256, shown, changeSpec) === null)) throw refuse(paths);
+      if (paths.length > 1 || holding.some(({ text }) => updateHighlight(text, sha256, shown, changeSpec, quoteReference) === null)) throw refuse(paths);
       return paths[0]!;
     };
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -514,7 +519,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       const updated = await change(path, text => {
         if (isStale() || bookOf(text) !== sha256 || !text.includes(id)) return null;
         find([...notes.filter(note => note.path !== path), { path, text }]);
-        return updateHighlight(text, sha256, shown, changeSpec);
+        return updateHighlight(text, sha256, shown, changeSpec, quoteReference);
       });
       if (updated) return;
     }
@@ -757,7 +762,7 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       await settle(note.path);
       if (!await exists(note.path)) throw new Error("the note isn't there any more");
       return await write(note.path, (text, others) => {
-        const attached = attachNote(text, book, placements, note.source, note.highlights);
+        const attached = attachNote(text, book, placements, note.source, note.highlights, quoteReference);
         return bookOf(text) === null ? yieldShelf(attached, others) : attached; // or another device has connected it
       }) || undefined;
     });

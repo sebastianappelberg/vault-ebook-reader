@@ -11,7 +11,7 @@ export const UNPLACED = "Not placed in the book";
 export const NO_CHAPTER = "No chapter";
 const COLORS: readonly Color[] = ["yellow", "green", "blue", "red", "purple"];
 /** The keys of the JSON line that we know. Others are kept. */
-const KNOWN = ["id", "at", "pos", "before", "after", "created", "source", "chapter", "lines", "area", "sum", "self"];
+const KNOWN = ["id", "at", "pos", "before", "after", "created", "source", "chapter", "lines", "area", "publisherPages", "linkSum", "sum", "self"];
 
 export interface Entry {
   highlight: Highlight;
@@ -78,6 +78,7 @@ interface FoundEntry extends Entry {
   quoteLines: number;
   /** The callout metadata suffix after `[!quote` (e.g. `|yellow`, `|orange`, or ``). */
   calloutMeta: string;
+  linkSum?: string;
   /** Original `source` object from JSON so unknown nested keys survive rewrites. */
   rawSource?: Record<string, unknown>;
   /** Whether the JSON line matches the full plugin highlight schema. */
@@ -116,7 +117,29 @@ const linkLine = (sha256: string, id: string) =>
 /** Only the link as the plugin writes it: the book's hash, and the highlight's id as it is in the address. */
 const LINK = /\[Open in book\]\(obsidian:\/\/vault-ebook-reader\?book=([0-9a-f]{64})&highlight=([^&()\s]+)\)/;
 const LINKS = new RegExp(LINK.source, "g");
-const LINK_ONLY = new RegExp(`^${LINK.source}$`);
+const LINK_ONLY = new RegExp(`^${LINK.source}(?: · .+)?$`);
+
+type Reference = (highlight: Highlight) => string | null;
+
+function referencedLink(hash: string, highlight: Highlight, reference?: Reference) {
+  const bare = linkLine(hash, highlight.id);
+  const label = escapeMarkdown(reference?.(highlight) ?? "");
+  if (!label) return { link: bare };
+  const link = bare + " · " + label;
+  return { link, linkSum: checksum([link]) };
+}
+
+/** The line we can replace or remove, independently of any changes to the callout or heading. */
+function ownLink(note: Note, entry: FoundEntry, hash: string): number | null {
+  if (entry.link === null) return null;
+  const bare = linkLine(hash, entry.highlight.id);
+  const line = note.lines[entry.link]!;
+  const generated = entry.linkSum === undefined
+    ? line === bare
+    : line.startsWith(bare + " · ") && checksum([line]) === entry.linkSum;
+  return generated ? entry.link : null;
+}
+
 const ID = /"id"\s*:\s*"([^"]*)/;
 /** The line that makes an entry. The owner may have written something behind it, or indented it. */
 const DATA = /^( {0,3})%%[ \t]*(\{(?:(?!%%)[^])*\})[ \t]*%%([^]*)$/;
@@ -645,7 +668,7 @@ function scan(text: string): Note {
       comment,
       color,
       at: Array.isArray(at) && at.length === 2 && at.every(point => point && typeof point === "string")
-        ? { start: at[0], end: at[1] } : null,
+        ? { start: at[0], end: at[1], ...typeof json["publisherPages"] === "string" && { publisherPages: json["publisherPages"] } } : null,
       pos: typeof pos === "number" && Number.isFinite(pos) ? pos : null,
       before: string("before"),
       after: string("after"),
@@ -658,7 +681,11 @@ function scan(text: string): Note {
     const extra = Object.fromEntries(Object.entries(json).filter(([key]) => !KNOWN.includes(key)));
     data.push({ line: i, id: json.id, broken: false, link, written });
     if (link !== null) usedLinks.add(link);
-    entries.push({ highlight, extra, start, end, link, json: i, quoteLines, calloutMeta, ...rawSource ? { rawSource } : {}, validSchema });
+    entries.push({
+      highlight, extra, start, end, link, json: i, quoteLines, calloutMeta, validSchema,
+      ...typeof json["linkSum"] === "string" && { linkSum: json["linkSum"] },
+      ...rawSource && { rawSource },
+    });
   }
 
   // Entries that lost their JSON line, or that ended up where they aren't read.
@@ -896,6 +923,7 @@ function entryLines(
   highlight: Highlight,
   extra: Record<string, unknown>,
   more: object,
+  reference?: Reference,
   calloutMeta?: string,
   rawSource?: Record<string, unknown>,
   between: readonly string[] = [""],
@@ -912,10 +940,13 @@ function entryLines(
     ...extraQuote.map(line => (line ? `> ${escapeTitle(line)}` : ">")),
     ...commentLines.length ? [...extraQuote.length ? [">", "> ---"] : [], ...commentLines] : [],
   ];
-  const written = sha256 !== null ? [...callout, ...between, linkLine(sha256, id)] : callout;
+  const target = sha256 !== null ? referencedLink(sha256, highlight, reference) : null;
+  const written = target ? [...callout, ...between, target.link] : callout;
   const data = {
     id,
     at: at && [at.start, at.end],
+    publisherPages: at?.publisherPages,
+    linkSum: target?.linkSum,
     pos,
     before,
     after,
@@ -949,6 +980,7 @@ export function insertHighlights(
   sha256: string | null,
   highlights: readonly Highlight[],
   extras: readonly Record<string, unknown>[] = [],
+  reference?: Reference,
 ): string {
   if (!highlights.length) return text;
   const note = scan(text);
@@ -1106,7 +1138,7 @@ export function insertHighlights(
       const heading = addHeading || currentSection?.level === 2 ? item.title : null;
       const more = (heading === UNPLACED || heading === NO_CHAPTER ? null : heading) !== item.chapter
         ? { chapter: item.chapter } : {};
-      emitted.push(...entryLines(sha256, item.highlight, item.extra, more));
+      emitted.push(...entryLines(sha256, item.highlight, item.extra, more, reference));
     }
 
     const minTo = group.reduce((min, item) => Math.min(min, item.to), raw.length);
@@ -1216,10 +1248,9 @@ function readSame(a: Highlight, b: Highlight): boolean {
 }
 
 /** Strips an entry's own lines from a copy of `raw` to check whether its id occurs anywhere else. */
-function stripOwnEntry(mark: string, { raw, lines }: Note, { start: callout, end, json }: FoundEntry, link: number | null, generated: string): string {
+function stripOwnEntry(mark: string, { raw, lines }: Note, { start: callout, end, json }: FoundEntry, own: number | null): string {
   const [, indent = "", , behind = ""] = DATA.exec(lines[json]!)!;
   const rest = indent + behind;
-  const own = link !== null && lines[link] === generated ? link : null;
   const result = [...raw];
   result[json] = rest && rest + raw[json]!.slice(lines[json]!.length);
   result.fill("", callout, end);
@@ -1231,10 +1262,9 @@ function stripOwnEntry(mark: string, { raw, lines }: Note, { start: callout, end
  * Removes an entry: its callout, also if it was edited, its JSON, and its link if that is still what the plugin wrote.
  * Only an entry that nobody touched, its JSON included, takes an empty line along. From any other, nothing goes but its own lines.
  */
-function removeEntry(mark: string, { raw, lines, entries }: Note, { start: callout, end, json }: FoundEntry, { link, written }: DataLine, generated: string): string {
+function removeEntry(mark: string, { raw, lines, entries }: Note, { start: callout, end, json }: FoundEntry, { written }: DataLine, own: number | null): string {
   const [, indent = "", , behind = ""] = DATA.exec(lines[json]!)!;
   const rest = indent + behind; // the owner's, byte for byte, even if it is only a space
-  const own = link !== null && lines[link] === generated ? link : null;
   const start = own !== null ? written : null;
   // What is below a fence may be an example of the owner's. Only a note without any fence above rules that out for certain.
   if (lines.slice(0, start ?? json).some(line => /```|~~~/.test(line))) {
@@ -1267,7 +1297,7 @@ export function removeHighlight(text: string, sha256: string, shown: Highlight):
   const note = scan(text);
   const entry = note.entries.find(({ highlight }) => highlight.id === id);
   if (!entry) throw new Error("its entry in the note is damaged, so remove it there by hand");
-  const left = removeEntry(markOf(text), note, entry, note.data.find(({ line }) => line === entry.json)!, linkLine(sha256, id));
+  const left = removeEntry(markOf(text), note, entry, note.data.find(({ line }) => line === entry.json)!, ownLink(note, entry, sha256));
   if (left.includes(id)) return null;
   if (!readSame(entry.highlight, shown)) throw new Error("it has changed in the note meanwhile. Look at it again first");
   return left;
@@ -1279,21 +1309,20 @@ export function removeHighlight(text: string, sha256: string, shown: Highlight):
  * Returns null if the id occurs anywhere else in the note (including an edited link).
  * Throws if the entry is damaged or doesn't read as `shown`.
  */
-export function updateHighlight(text: string, sha256: string, shown: Highlight, change: HighlightChange): string | null {
+export function updateHighlight(text: string, sha256: string, shown: Highlight, change: HighlightChange, reference?: Reference): string | null {
   const { id } = shown;
   if (!text.includes(id)) return text;
   const note = scan(text);
   const entry = note.entries.find(({ highlight }) => highlight.id === id);
   if (!entry) throw new Error("its entry in the note is damaged, so change it there by hand");
   const dataInfo = note.data.find(({ line }) => line === entry.json)!;
-  const generated = linkLine(sha256, id);
-  const own = dataInfo.link !== null && note.lines[dataInfo.link] === generated ? dataInfo.link : null;
+  const own = ownLink(note, entry, sha256);
   const start = own !== null ? dataInfo.written : null;
   if (note.lines.slice(0, start ?? entry.json).some(line => /```|~~~/.test(line))) {
     throw new Error("the note has a code block above this highlight. Change the highlight in the note by hand");
   }
-  const stripped = stripOwnEntry(markOf(text), note, entry, dataInfo.link, generated);
-  if (stripped.includes(id)) return null;
+  const stripped = stripOwnEntry(markOf(text), note, entry, own);
+  if (own === null || stripped.includes(id)) return null;
   if (!readSame(entry.highlight, shown)) throw new Error("it has changed in the note meanwhile. Look at it again first");
   if (entry.link === null) throw new Error("its entry in the note is damaged, so change it there by hand");
 
@@ -1314,7 +1343,7 @@ export function updateHighlight(text: string, sha256: string, shown: Highlight, 
 
   const calloutMeta = change.color === undefined ? entry.calloutMeta : undefined;
   const between = note.lines.slice(entry.end, entry.link);
-  const writtenLines = entryLines(sha256, { ...updated, chapter }, entry.extra, more, calloutMeta, entry.rawSource, between);
+  const writtenLines = entryLines(sha256, { ...updated, chapter }, entry.extra, more, reference, calloutMeta, entry.rawSource, between);
   const newData = writtenLines.at(-1)!;
   const newLink = writtenLines.at(-2)!;
   const newCallout = writtenLines.slice(0, -(between.length + 2));
@@ -1493,6 +1522,7 @@ export function attachNote(
   placements: readonly Placement[],
   expectedSource?: { from: string; id: string },
   placedHighlights?: readonly Highlight[],
+  reference?: Reference,
 ): string {
   const note = scan(text);
   const existing = bookOfLines(note.lines, note.fences.code);
@@ -1527,7 +1557,7 @@ export function attachNote(
   for (const entry of note.entries) {
     if (isOtherBookEntry(entry) || !entry.validSchema) continue;
     const dataInfo = note.data.find(({ line }) => line === entry.json)!;
-    const own = dataInfo.link !== null && note.lines[dataInfo.link] === linkLine(book.sha256, entry.highlight.id) ? dataInfo.link : null;
+    const own = ownLink(note, entry, book.sha256);
     const start = (entry.link === null || own !== null) ? dataInfo.written : null;
     if (note.lines.slice(0, start ?? entry.json).some(line => /```|~~~/.test(line))) {
       throw new Error("the note has a code block above a highlight. Connect the book in the note by hand");
@@ -1556,15 +1586,16 @@ export function attachNote(
       ? expectedQuotes.get(entry.highlight.id) === entry.highlight.quote
       : quotesById.get(entry.highlight.id)!.size === 1;
     const applyMoved = placement?.state === "moved" && quoteMatches;
-    const at = applyMoved ? { start: placement.at.start, end: placement.at.end } : entry.highlight.at;
+    const at = applyMoved ? placement.at : entry.highlight.at;
     const pos = applyMoved ? placement.pos : entry.highlight.pos;
-    const newLink = linkLine(book.sha256, entry.highlight.id);
+    const { link: newLink, linkSum } = referencedLink(book.sha256, { ...entry.highlight, at }, reference);
+    const replaceLink = entry.link === null || ownLink(note, entry, book.sha256) !== null;
     const section = note.headings.findLast(heading => heading.line < entry.start && heading.level <= 2);
     const heading = section?.level === 2 && section.text !== UNPLACED && section.text !== NO_CHAPTER && section.text || null;
     const more = heading !== entry.highlight.chapter ? { chapter: entry.highlight.chapter } : {};
 
     const hasBlank = entry.link === null && entry.end < entry.json && isBlank(note.lines[entry.json - 1]!);
-    const finalLink = entry.link !== null && !LINK_ONLY.test(note.lines[entry.link]!) ? note.lines[entry.link]! : newLink;
+    const finalLink = entry.link !== null && !replaceLink ? note.lines[entry.link]! : newLink;
     const sumLines = entry.link !== null
       ? [...note.lines.slice(entry.start, entry.link), finalLink]
       : hasBlank
@@ -1574,6 +1605,8 @@ export function attachNote(
     const data = {
       id: entry.highlight.id,
       at: at && [at.start, at.end],
+      publisherPages: at?.publisherPages,
+      linkSum: replaceLink ? linkSum : entry.linkSum,
       pos,
       before: entry.highlight.before,
       after: entry.highlight.after,
@@ -1592,7 +1625,7 @@ export function attachNote(
     result[entry.json] = indent + dataLine(data) + behind + note.raw[entry.json]!.slice(note.lines[entry.json]!.length);
 
     if (entry.link !== null) {
-      if (LINK_ONLY.test(note.lines[entry.link]!)) {
+      if (replaceLink) {
         result[entry.link] = newLink + note.raw[entry.link]!.slice(note.lines[entry.link]!.length);
       }
     } else {

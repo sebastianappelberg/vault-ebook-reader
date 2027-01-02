@@ -1247,6 +1247,27 @@ describe("full reader lifecycle", () => {
     expect(errors).not.toContain("secret");
   });
 
+  it("shows the moved page range separately and omits the stale page of an unplaced quote", async () => {
+    const s = setupFull();
+    const { openPanelSheet } = await import("../src/shell/panel");
+    const saved = { start: "page=2&char=0", end: "page=2&char=6" };
+    const moved = newHighlight({ ...CAPTURE, at: saved, chapter: "Intro" });
+    const lost = newHighlight({ ...CAPTURE, at: saved, chapter: null });
+    const at = { start: "page=4&char=1", end: "page=5&char=10" };
+    const panel = openPanelSheet(s.root, {
+      title: "", initialTab: "highlights", toc: [], currentChapter: () => null,
+      getHighlights: () => ({ highlights: [lost, moved], problems: [], placements: new Map([
+        [moved.id, { id: moved.id, state: "moved", at, pos: 0.4 }],
+        [lost.id, { id: lost.id, state: "unplaced" }],
+      ]) }),
+      onGoToToc() {}, onGoToHighlight() {}, onClearMark() {}, coversText: () => false, onSelectHit() {},
+      async *search() {},
+    });
+    expect([...document.querySelectorAll(".ver-highlight-meta")].map(e => e.textContent)).toEqual(["Pages 4–5 · Intro"]);
+    expect(document.querySelector(".ver-highlight-quote")?.textContent).toBe(moved.quote);
+    panel.sheet.destroy();
+  });
+
   it("shows what is around a search result as the view gives it, without guessing whether it goes on", async () => {
     const s = setupFull();
     const { openPanelSheet } = await import("../src/shell/panel");

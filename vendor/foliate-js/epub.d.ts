@@ -38,6 +38,7 @@ export class EPUB {
     cover?: { href: string; mediaType?: string } | null;
   };
   toc?: TocItem[] | null;
+  pageList?: TocItem[] | null;
   dir: string | null;
   metadata: {
     title?: LocalizedText;

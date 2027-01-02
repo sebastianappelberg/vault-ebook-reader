@@ -15,7 +15,7 @@ Written for stage 0, and brought up to date for the full reader, which `docs/ful
 | `src/pdf/` | PDF view and file | contract, shared, ui, anchor. Never `obsidian`; PDF.js is passed in |
 | `src/ui/` | Line rectangles from a Range, the highlight layer, touch isolation, sheet, buttons, choices, sliders, colours | contract |
 | `src/anchor/` | Finding a quote in text (pure) | nothing |
-| `src/shared/` | Hashes, ids, the default appearance (no DOM) | contract |
+| `src/shared/` | Hashes, ids, the default appearance, PDF position codec and quote references (no DOM) | contract |
 
 The library, the import and the reader don't import each other. `src/main.ts` connects them through `Services`.
 
@@ -24,9 +24,13 @@ The views don't import `obsidian`, so the same code can also run in a plain page
 ## Contract
 
 ```ts
-/** A place in a book. Only the view that made it understands it. */
+/** A place in a book. Opaque outside the format’s position codec and engine. */
 export type Point = string;
-export interface Anchor { start: Point; end: Point }
+export interface Anchor {
+  start: Point; end: Point;
+  /** Stable page label or range from an EPUB publisher's page list, when known. */
+  publisherPages?: string;
+}
 
 export type Format = "epub" | "pdf";
 export type Color = "yellow" | "green" | "blue" | "red" | "purple";
@@ -261,8 +265,8 @@ book-sha256: 3b1f…
 > [!quote|yellow] The highlighted sentence.
 > My comment on it.
 
-[Open in book](obsidian://vault-ebook-reader?book=3b1f…&highlight=h7k2m9x0qa)
-%% {"id":"h7k2m9x0qa","at":["<start>","<end>"],"pos":0.4213,"before":"…","after":"…","created":"2026-12-28T20:00:00Z","sum":"12jg6w1","self":"19m9kh0"} %%
+[Open in book](obsidian://vault-ebook-reader?book=3b1f…&highlight=h7k2m9x0qa) · Chapter 3
+%% {"id":"h7k2m9x0qa","at":["<start>","<end>"],"linkSum":"…","pos":0.4213,"before":"…","after":"…","created":"2026-12-28T20:00:00Z","sum":"…","self":"…"} %%
 ```
 
 - **An entry** is the quote callout, the link line and the `%% {json} %%` line. The JSON line is what makes it an entry. It is one line that starts with `%%`.
@@ -277,7 +281,8 @@ book-sha256: 3b1f…
 - **`status` and `favorite`** in the properties are the shelves. `docs/full-design.md` describes them, and `title`, `author`, `readera-id` and `readera-progress`.
 - **Order:** a new entry goes after the last one with a `pos` not above its own, under a `##` heading for its chapter, which is added if there is none at that place. Between two entries of another chapter, that chapter's heading is written again below the new entry. Unplaced entries go under `## Not placed in the book` at the end. Such a heading that has placed entries below it isn't used for a first one; a new one is added at the end.
 - **No chapter:** no heading, unless the entry would then be under another chapter's. Then it is `## No chapter`.
-- **The link** leaves out the vault name because it can differ between devices.
+- **The link** leaves out the vault name because it can differ between devices. Append ` · Page 12`, ` · Pages 12–13` or the escaped chapter name when known, outside the link. A bare link still works. The optional `linkSum` checks the whole generated link line with the same checksum as `sum`, independently of edits to the callout. A changed suffix is owner text and follows the edited-link rules. Only generate a reference on writing that entry, including attachment and bounds changes. Never migrate other entries on a save.
+- **Publisher pages** resolved from an EPUB page list travel with the anchor as optional `publisherPages` and are stored beside the unchanged two-point `at` array. PDF page numbers come directly from the saved points through the shared PDF codec.
 
 ### Reading
 
