@@ -285,6 +285,7 @@ class PdfView implements BookView {
   private pdf: any = null;
   private destroyed = false;
   private count = 0;
+  private readonly destinations: { label: string; dest: ResolvedDest }[] = [];
   private toc: TocItem[] = [];
   private flatToc: FlatTocEntry[] = [];
 
@@ -396,7 +397,7 @@ class PdfView implements BookView {
       this.pdf = pdf;
       this.count = pdf.numPages;
       this.pages = new Array<Page>(this.count).fill(undefined);
-      this.toc = await readToc(pdf, this.count);
+      this.toc = await readToc(pdf, this.count, this.destinations);
       this.flatToc = flattenToc(this.toc);
       if (this.destroyed) throw new Error("closed");
       // For its size. Like any other page it can fail, and the rest of the book can still be read.
@@ -1636,6 +1637,26 @@ class PdfView implements BookView {
   onScroll(listener: () => void): () => void {
     this.scrollListeners.add(listener);
     return () => { this.scrollListeners.delete(listener); };
+  }
+
+  async chapterMarks() {
+    const marks = [];
+    for (const { label, dest } of this.destinations) {
+      if (this.destroyed) break;
+      const { page, x, y } = dest;
+      let fraction = 0;
+      if (x !== undefined || y !== undefined) {
+        try {
+          const proxy = await this.pdf.getPage(page);
+          fraction = destToPagePoint(proxy.getViewport({ scale: 1 }), x, y).y;
+        } catch (error) {
+          if (!this.destroyed) logError("outline destination unavailable", error);
+          continue;
+        }
+      }
+      marks.push({ label, pos: (page - 1 + fraction) / this.count });
+    }
+    return marks;
   }
 
   onPlace(listener: (place: ReadingPlace) => void): () => void {

@@ -134,6 +134,26 @@ export class Library {
     return this.byStep.get(step);
   }
 
+  async chapterMarks() {
+    const marks = [];
+    for (const { chapter, id, label } of this.toc) {
+      if (this.closed) break;
+      // Only fragments need the chapter text. Read one at a time, without mounting chapters.
+      if (id && !this.chapterIds[chapter]) {
+        if (this.unread.has(chapter)) continue;
+        try {
+          await this.source(chapter);
+        } catch (error) {
+          if (!this.closed) logError("chapter destination unavailable", error);
+          continue;
+        }
+      }
+      const offset = id ? this.chapterIds[chapter]?.get(id) : 0;
+      if (offset !== undefined) marks.push({ label, pos: this.pos({ chapter, offset }) });
+    }
+    return marks;
+  }
+
   /** Nested table of contents with resolved chapter-level Point anchors. */
   tocTree(): TocItem[] {
     const convert = (items: FoliateTocItem[] | null | undefined): TocItem[] => {

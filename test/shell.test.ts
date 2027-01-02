@@ -3675,3 +3675,23 @@ describe("hashes and ids", () => {
     expect(newHighlight(CAPTURE).created).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
   });
 });
+
+it("commits one position jump and returns to the pre-drag point despite a late place event", async () => {
+  const s = setup();
+  await s.reader.open();
+  s.view.scrollTo(0.12);
+  const from = s.view.place()!;
+  const input = s.root.querySelector<HTMLInputElement>('input[aria-label="Position"]')!;
+  for (const value of [200, 400, 800]) {
+    input.valueAsNumber = value;
+    input.dispatchEvent(new Event("input"));
+  }
+  s.view.scrollTo(0.15);
+  expect(s.root.querySelector(".ver-percent")!.textContent).toBe("80 %");
+  expect(s.view.goTo).not.toHaveBeenCalled();
+  input.dispatchEvent(new Event("change"));
+  expect(s.view.goTo.mock.calls).toEqual([[0.8]]);
+  s.press("Jump back");
+  expect(s.view.goTo.mock.calls).toEqual([[0.8], [from.at]]);
+  s.reader.destroy();
+});

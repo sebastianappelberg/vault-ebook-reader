@@ -391,3 +391,31 @@ it.each(["phone", "tablet"] as const)("works with touch in Obsidian's mobile int
   await across((await app.button()).y);
   await expect.poll(sidebar).toBe(true);
 });
+
+it("previews the position across the usable track before jumping and returning", async () => {
+  app = await openApp({ books: [EPUB.file] });
+  await app.openBook("Books/" + EPUB.file, UNIQUE);
+  const { left, width, y } = await app.until<{ left: number; width: number; y: number }>("chapter ticks", `
+    const track = document.querySelector(".ver-position-track");
+    if (track?.querySelectorAll("span").length > 2) {
+      const r = track.getBoundingClientRect();
+      return { left: r.left, width: r.width, y: r.top + r.height / 2 };
+    }`);
+  await app.mouse("mousePressed", { x: left, y });
+  for (const fraction of [0.5, 1, 0, 0.75]) {
+    const x = left + fraction * width;
+    await app.mouse("mouseMoved", { x, y }, true);
+    await expect.poll(() => app.run<number>(`
+      const fill = document.querySelector(".ver-position-fill");
+      const thumb = getComputedStyle(fill, "::after");
+      return fill.getBoundingClientRect().right - parseFloat(thumb.right) - parseFloat(thumb.width) / 2;
+    `)).toBeCloseTo(x, -1);
+    expect(await app.run('return document.querySelector(".ver-percent").textContent')).toBe(Math.round(fraction * 100) + " %");
+    expect(await app.run('return document.querySelector(".ver-bottom-info .ver-chapter").textContent')).toBeTruthy();
+    expect(await app.run('return document.querySelector(".ver-jump-back").offsetWidth')).toBe(0);
+  }
+  await app.mouse("mouseReleased", { x: left + width * 0.75, y });
+  await app.until("the destination", 'return parseInt(document.querySelector(".ver-percent").textContent) > 60 && !testing.has(' + JSON.stringify(UNIQUE) + ')');
+  await app.press("Jump back");
+  await app.until("the first chapter", 'return testing.has(' + JSON.stringify(UNIQUE) + ') && !document.querySelector(".ver-jump-back").offsetWidth');
+});

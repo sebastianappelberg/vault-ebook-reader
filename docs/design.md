@@ -93,6 +93,8 @@ export interface Appearance {
 export interface BookView {
   /** Opens the book inside the element given to the factory. Rejects with a readable message. */
   open(data: ArrayBuffer, appearance: Appearance): Promise<OpenedBook>;
+  /** Resolved contents destinations on the 0..1 scale of numeric goTo, without moving the view. */
+  chapterMarks(): Promise<{ label: string; pos: number }[]>;
   /** Keeps the reading place. */
   setAppearance(appearance: Appearance): Promise<void>;
   /** Replaces all highlights shown. Resolves once each is placed or known not to be; needn't wait for drawing. */

@@ -255,3 +255,51 @@ describe.each(ENGINES)("%s", engine => {
     expect(book.errors).toEqual([]);
   });
 });
+
+describe.each(ENGINES)("%s position bar", engine => {
+  it("uses uneven EPUB sizes and regroups ticks after rotation", async () => {
+    const { page } = await openReal(engine, "epub", makeEpub({
+      chapters: ["<p>Short</p>", "<p>" + "Long chapter. ".repeat(2000) + "</p>", "<p>End</p>"],
+    }));
+    const ticks = page.locator(".ver-position-ticks span");
+    await page.setViewportSize({ width: 300, height: 900 });
+    await expect.poll(() => ticks.count()).toBe(2);
+    await page.setViewportSize({ width: 900, height: 300 });
+    await expect.poll(() => ticks.count()).toBe(3);
+    const positions = await ticks.evaluateAll(nodes => nodes.map(n => parseFloat((n as HTMLElement).style.left)));
+    expect(positions[0]).toBe(0);
+    expect(positions[1]).toBeLessThan(2);
+    expect(positions[2]).toBeGreaterThan(98);
+  });
+
+  it("previews PDF outline destinations and pages under zoom, including grouped ticks", async () => {
+    const { page, change } = await openReal(engine, "pdf", makePdf(
+      Array.from({ length: 4 }, () => ({ size: [600, 800] as [number, number], content: text("Words", 20, 700) })), {
+        namedDests: { half: { page: 2, y: 400 } },
+        outline: [{ title: "Unknown" }, { title: "Middle", dest: "half", children: [{ title: "Detail", dest: "half" }] }],
+      }));
+    await change({ zoom: 2 });
+    await page.setViewportSize({ width: 320, height: 660 });
+    const tick = page.locator(".ver-position-ticks span");
+    await expect.poll(() => tick.count()).toBe(1);
+    expect(await tick.evaluate(e => (e as HTMLElement).style.left)).toBe("37.5%");
+    const track = (await page.locator(".ver-position-track").boundingBox())!;
+    await page.mouse.move(track.x, track.y + 2);
+    await page.mouse.down();
+    await page.mouse.move(track.x + track.width / 2, track.y + 2);
+    await expect.poll(() => page.locator(".ver-bottom-info .ver-chapter").textContent()).toBe("Detail");
+    expect(await page.locator(".ver-percent").textContent()).toBe("50 %");
+    expect(await page.locator(".ver-page").textContent()).toBe("3 / 4");
+    await page.mouse.move(track.x + track.width, track.y + 2);
+    expect(await page.locator(".ver-page").textContent()).toBe("4 / 4");
+    await page.mouse.up();
+  });
+
+  it("keeps a book without contents navigable", async () => {
+    const { page } = await openReal(engine, "pdf", makePdf([{ content: text("Words", 20, 700) }]));
+    expect(await page.locator(".ver-position-ticks span").count()).toBe(0);
+    const track = (await page.locator(".ver-position-track").boundingBox())!;
+    await page.mouse.click(track.x + track.width, track.y + 2);
+    await expect.poll(() => page.locator(".ver-jump-back").isVisible()).toBe(true);
+  });
+});

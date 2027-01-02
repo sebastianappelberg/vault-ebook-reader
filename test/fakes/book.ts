@@ -185,6 +185,10 @@ export class FakeBookView implements BookView {
     return { title, author, language, toc: this.content.toc() };
   }
 
+  async chapterMarks() {
+    return this.content.toc().map(({ label, at }) => ({ label, pos: this.content.pos(Number(at)) }));
+  }
+
   async setAppearance(appearance: Appearance) { this.appearance = copy(appearance); }
 
   async setHighlights(highlights: readonly Highlight[]): Promise<Placement[]> {

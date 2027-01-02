@@ -304,7 +304,7 @@ describe("table of contents", () => {
 <nav epub:type="toc"><ol>
   <li><a href="text/c1.xhtml#top">Opening</a><ol><li><a href="text/c1.xhtml#sub[1]">Section One</a></li></ol></li>
   <li><a href="text/missing.xhtml">Nowhere</a></li>
-  <li><a href="text/c2.xhtml">Second</a></li>
+  <li><a href="text/c2.xhtml">Second</a><ol><li><a href="text/c2.xhtml#missing">Missing</a></li></ol></li>
 </ol></nav></body></html>`,
       },
     });
@@ -318,6 +318,11 @@ describe("table of contents", () => {
     expect(chapterPoint(toc[0]!.children[0]!.at!)).toEqual({ step: 2, id: "sub[1]" });
     expect(toc[1]).toEqual({ label: "Nowhere", at: null, children: [] });
     expect(chapterPoint(toc[2]!.at!)).toEqual({ step: 4, id: null });
+    const marks = await library.chapterMarks();
+    expect(marks.map(mark => mark.label)).toEqual(["Opening", "Section One", "Second"]);
+    expect(marks[1]!.pos).toBeGreaterThan(marks[0]!.pos);
+    expect(marks[1]!.pos).toBeLessThan(marks[2]!.pos);
+    expect(marks[2]!.pos).toBeCloseTo(library.size(0) / (library.size(0) + library.size(1)));
 
     const doc = parseChapter(await library.text(0).then(async () => (await (await openArchive(buffer(epub))).text("text/c1.xhtml"))!), "text/c1.xhtml");
     const content = readContent(doc, none);

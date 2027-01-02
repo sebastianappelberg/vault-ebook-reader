@@ -53,6 +53,7 @@ export interface Appearance {
 
 export interface BookView {
   open(data: ArrayBuffer, appearance: Appearance): Promise<OpenedBook>;
+  chapterMarks(): Promise<{ label: string; pos: number }[]>; // resolved destinations on the numeric goTo scale
   setAppearance(appearance: Appearance): Promise<void>;       // replaces setScale; keeps the reading place
   setHighlights(highlights: readonly Highlight[]): Promise<Placement[]>;
   capture(): Capture | null;
@@ -236,7 +237,7 @@ export interface Services {
 - **The book fills the whole tab** and never changes its size when controls come or go. The bars lie over it and leave the safe areas of phones free. The views leave room above the first and below the last text.
 - **A tap on the text** shows or hides the bars, and goes to full screen: on phones and tablets Obsidian's own header and navigation hide too, on the computer the reader fills the window (also through a button and Escape). Leaving the book always brings everything back.
 - **Top bar:** contents, search, appearance, and a menu with the rest. The title in between.
-- **Bottom bar:** a slider through the book with the percentage, the page for PDFs, and the chapter. After any jump, a button leads back to where the reader was. All matches of a search are one jump, which leads back to where the search began. So is a new search, unless the reader has scrolled since the last match.
+- **Bottom bar:** a slider through the book with the percentage, the page for PDFs, and the chapter. The fill ends at the thumb centre. Chapter ticks use that same span and the destinations resolved by the view (EPUB file sizes and fragment offsets, PDF pages and destination heights). Group overlapping ticks, omit unknown destinations and leave the track unmarked without contents. Dragging previews the destination without moving the book. Release jumps once and keeps the starting place for Jump back. After any jump, a button leads back to where the reader was. All matches of a search are one jump, which leads back to where the search began. So is a new search, unless the reader has scrolled since the last match.
 - **Colours of the bars:** in sepia and console the bars have the colours of the page. Sheets, the panel and menus keep Obsidian's.
 - **Selecting text** shows a bar at the bottom: five colours, comment, copy, translate. A tap on a colour highlights at once. The colour used last is marked. Copy keeps line breaks. Translate opens `https://translate.google.com/?sl=auto&tl=<Obsidian's language>&op=translate&text=…` in the browser, only when tapped; for long text it says that it was shortened.
 - **A tap on a highlight** shows the same bar for it: colours to change it, comment, adjust, copy, translate, delete. Deleting asks nothing but offers Undo for some seconds. If highlights overlap, the shortest is meant.

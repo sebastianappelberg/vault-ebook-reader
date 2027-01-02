@@ -1398,6 +1398,10 @@ export class EpubView implements BookView {
     return this.scrollListeners.add(listener);
   }
 
+  async chapterMarks() {
+    return this.library?.chapterMarks() ?? [];
+  }
+
   onPlace(listener: (place: Place) => void): () => void {
     return this.placeListeners.add(listener);
   }

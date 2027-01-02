@@ -155,6 +155,11 @@ export class Reader {
   private readonly searchNextBtn: IconButton;
   private readonly bottomBar: HTMLElement;
   private readonly exitFullScreenBtn: HTMLButtonElement;
+  private readonly track: HTMLElement;
+  private readonly fill: HTMLElement;
+  private readonly ticks: HTMLElement;
+  private marks: { label: string; pos: number }[] = [];
+  private preview: { from: Place | null; pos: number } | null = null;
   private readonly progressSlider: ReturnType<typeof slider>;
   private readonly jumpBackBtn: HTMLButtonElement;
   private readonly chapterEl: HTMLElement;
@@ -461,8 +466,33 @@ export class Reader {
       value: 0,
       bare: true,
       format: value => percentText(value / 1000),
-      onInput: value => { this.percentEl.textContent = percentText(value / 1000); },
-      onChange: value => void this.jumpToPos(value / 1000),
+      onInput: value => {
+        this.preview ??= { from: this.view?.place() ?? this.currentPlace, pos: 0 };
+        this.preview.pos = value / 1000;
+        this.showPreview();
+      },
+      onChange: value => {
+        const from = this.preview?.from ?? this.view?.place() ?? this.currentPlace;
+        this.preview = null;
+        void this.jumpToPos(value / 1000, from);
+      },
+    });
+    const { element: sliderBox, input } = this.progressSlider;
+    this.track = element(sliderBox, "div", "ver-position-track");
+    this.track.setAttribute("aria-hidden", "true");
+    this.fill = element(this.track, "div", "ver-position-fill");
+    this.ticks = element(this.track, "div", "ver-position-ticks");
+    const cancel = () => {
+      this.preview = null;
+      if (this.currentPlace) this.renderBottomBar(this.currentPlace);
+    };
+    input.addEventListener("pointercancel", cancel);
+    // Returning to the original value can end a drag without a change event.
+    input.addEventListener("pointerup", () => {
+      const pending = this.preview;
+      input.ownerDocument.defaultView?.requestAnimationFrame(() => {
+        if (pending && this.preview === pending) cancel();
+      });
     });
     const infoRow = element(this.bottomBar, "div", "ver-bottom-info");
     this.jumpBackBtn = element(infoRow, "button", "ver-jump-back is-hidden");
@@ -529,6 +559,12 @@ export class Reader {
       if (this.destroyed) return;
       this.opening = performance.now() - started;
       this.toc = opened.toc;
+      void this.view.chapterMarks().then(marks => {
+        if (this.destroyed) return;
+        this.marks = marks.filter(m => m.pos >= 0 && m.pos <= 1).sort((a, b) => a.pos - b.pos);
+        this.drawTicks();
+        if (this.preview) this.showPreview();
+      }).catch(error => logError("chapter marks unavailable", error));
       // The path as it is now: the file may have been renamed since.
       this.book = {
         path: this.options.path,
@@ -808,6 +844,7 @@ export class Reader {
     win?.addEventListener("pagehide", onPageHide);
     const observer = win && "ResizeObserver" in win ? new win.ResizeObserver(() => {
       this.updateRoom();
+      this.drawTicks();
       this.lookForEndSoon();
     }) : null;
     for (const element of [root, this.topBar, this.bottomBar]) observer?.observe(element);
@@ -1017,13 +1054,44 @@ export class Reader {
     this.lookForEnd();
   }
 
+  private drawTicks() {
+    const width = this.track.clientWidth;
+    this.ticks.replaceChildren();
+    if (!width) return;
+    let last = -Infinity;
+    for (const { pos } of this.marks) {
+      // Keep every label for previews, but only draw the first tick in a cluster.
+      if (pos * width - last < 4) continue;
+      const tick = this.ticks.ownerDocument.createElement("span");
+      tick.style.left = `${pos * 100}%`;
+      this.ticks.append(tick);
+      last = pos * width;
+    }
+  }
+
+  private showPreview() {
+    const { pos, from } = this.preview!;
+    const total = from?.page?.total ?? this.currentPlace?.page?.total;
+    const page = total ? { number: Math.min(total, Math.floor(pos * total) + 1), total } : null;
+    const chapter = this.marks.findLast(mark => mark.pos <= pos)?.label ?? null;
+    this.showPosition(pos, chapter, page);
+  }
+
   private renderBottomBar(place: Place) {
+    if (this.preview) return;
     this.progressSlider.set(Math.round(Math.min(Math.max(place.pos, 0), 1) * 1000));
-    this.percentEl.textContent = percentText(place.pos);
-    this.chapterEl.textContent = place.chapter ?? "";
-    this.pageEl.textContent = place.page ? `${place.page.number} / ${place.page.total}` : "";
-    this.pageEl.hidden = !place.page;
+    this.showPosition(place.pos, place.chapter, place.page);
     this.jumpBackBtn.classList.toggle("is-hidden", this.jumpStack.length === 0);
+  }
+
+  private showPosition(pos: number, chapter: string | null, page: Place["page"]) {
+    this.fill.style.width = `${pos * 100}%`;
+    this.percentEl.textContent = percentText(pos);
+    this.chapterEl.textContent = chapter ?? "";
+    this.pageEl.textContent = page ? `${page.number} / ${page.total}` : "";
+    this.pageEl.hidden = !page;
+    this.progressSlider.input.setAttribute("aria-valuetext",
+      [chapter, this.pageEl.textContent, this.percentEl.textContent].filter(Boolean).join(", "));
   }
 
   private onTap(tap: { highlight: string | null }) {
@@ -1080,9 +1148,9 @@ export class Reader {
     }
   }
 
-  private async jumpToPos(pos: number) {
+  private async jumpToPos(pos: number, from: Place | null) {
     if (!this.view || !this.book) return;
-    this.pushJumpBack(this.currentPlace ?? this.view.place());
+    this.pushJumpBack(from);
     try {
       await this.view.goTo(pos);
     } catch (error) {

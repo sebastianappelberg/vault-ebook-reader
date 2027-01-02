@@ -117,7 +117,7 @@ export async function resolveDest(
   return result;
 }
 
-export async function readToc(pdf: any, numPages: number): Promise<TocItem[]> {
+export async function readToc(pdf: any, numPages: number, destinations?: { label: string; dest: ResolvedDest }[]): Promise<TocItem[]> {
   let outline: any;
   try {
     outline = await pdf.getOutline();
@@ -134,6 +134,7 @@ export async function readToc(pdf: any, numPages: number): Promise<TocItem[]> {
       if (!item || typeof item !== "object") continue;
       const label = typeof item.title === "string" ? item.title.trim() : "";
       const resolved = item.dest ? await resolveDest(pdf, item.dest, numPages, refCache) : null;
+      if (resolved && label) destinations?.push({ label, dest: resolved });
       const children = Array.isArray(item.items) && item.items.length ? await walk(item.items, depth + 1) : [];
       result.push({ label, at: resolved ? toPoint({ page: resolved.page, char: 0 }) : null, children });
     }
