@@ -118,6 +118,8 @@ function load(pdfjs: any, doc: Document, data: ArrayBuffer): any {
     data: new Uint8Array(data),
     cMapUrl: local("cmaps"), cMapPacked: true, standardFontDataUrl: local("standard_fonts"),
     wasmUrl: local("wasm"), iccUrl: local("iccs"),
+    // Match Obsidian's Android viewer. Elsewhere leave PDF.js defaults alone.
+    useSystemFonts: /\bAndroid\b/i.test(doc.defaultView?.navigator.userAgent ?? "") ? false : undefined,
     fontExtraProperties: true, // the widths of the characters
     isEvalSupported: false, enableXfa: false, verbosity: 0, ownerDocument: doc,
   });

@@ -140,3 +140,22 @@ it.each(["phone", "tablet"] as const)("scrolls the large book in Obsidian's mobi
   expect(most.pages).toBeLessThanOrEqual(8);
   await app.screenshot("pdf-" + device);
 });
+
+it.each([
+  [PDF.file, UNIQUE],
+  [REAL_PDF.file, "Coast Guard will not retaliate against"],
+])("loads fonts offline and aligns highlights with an Android user agent in %s", async (file, quote) => {
+  app = await openApp({ books: [file] });
+  await app.run(`
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Linux; Android 14; wv)" });
+    await app.plugins.plugins["vault-ebook-reader"].services.openBook("Books/${file}");
+  `);
+  await app.until("the book’s text", `return testing.has(${JSON.stringify(quote)})`);
+  // PDF.js gives binary fonts (bundled Helvetica substitute or embedded) an _f name.
+  // Local system substitutes get an _sf name instead.
+  await expect.poll(() => app.run(`
+    return [...document.fonts].filter(font => font.status === "loaded").map(font => font.family);
+  `)).toContainEqual(expect.stringMatching(/^g_d\d+_f\d+$/));
+  const id = await app.highlight(quote);
+  expect(await offset(id, quote)).toBeLessThan(1);
+});
