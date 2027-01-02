@@ -1,6 +1,6 @@
 {
   "name": "vault-ebook-reader",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read books in your vault, EPUB and PDF, and keep your highlights and comments as Markdown notes.",
   "private": true,
   "type": "module",

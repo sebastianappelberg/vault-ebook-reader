@@ -2370,6 +2370,79 @@ describe("full reader lifecycle", () => {
     expect(linked.bannerText()).toBe("");
   });
 
+  it("ignores PDF canvas swaps and unchanged ResizeObserver notifications when watching layout", async () => {
+    const hasOwnResizeObserver = Object.prototype.hasOwnProperty.call(window, "ResizeObserver");
+    const origResizeObserver = window.ResizeObserver;
+    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
+    window.ResizeObserver = class {
+      private entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) { this.entry.targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const s = setupFull({ pdf: true });
+      await s.reader.open();
+      Object.defineProperty(s.bookContainer(), "offsetHeight", { value: 800, configurable: true });
+
+      const pdf = s.bookContainer().appendChild(document.createElement("div"));
+      pdf.className = "ver-pdf";
+      const pages = pdf.appendChild(document.createElement("div"));
+      pages.className = "ver-pdf-pages";
+      const slot = pages.appendChild(document.createElement("div"));
+      slot.className = "ver-pdf-slot";
+      slot.dataset.page = "1";
+      const pageEl = slot.appendChild(document.createElement("div"));
+      pageEl.className = "ver-pdf-page";
+      const oldCanvas = pageEl.appendChild(document.createElement("canvas"));
+
+      let rect = { width: 600, height: 800 };
+      vi.spyOn(pages, "getBoundingClientRect").mockImplementation(() => ({
+        x: 0, y: 0, top: 0, left: 0, right: rect.width, bottom: rect.height,
+        width: rect.width, height: rect.height, toJSON: () => ({}),
+      }));
+
+      // Trigger waitForReading() -> lookForEnd() -> watchLayout().
+      await vi.advanceTimersByTimeAsync(20_000);
+      const layoutObserver = observers.find(o => o.targets.includes(pages));
+      expect(layoutObserver).toBeDefined();
+
+      const placeSpy = vi.spyOn(s.view(), "place");
+
+      // Initial ResizeObserver callback with unchanged bounding rect must not call place().
+      layoutObserver!.callback([], {} as ResizeObserver);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(placeSpy).toHaveBeenCalledTimes(0);
+
+      // Swapping a <canvas> inside .ver-pdf-page must not call place().
+      const newCanvas = document.createElement("canvas");
+      oldCanvas.remove();
+      pageEl.prepend(newCanvas);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(placeSpy).toHaveBeenCalledTimes(0);
+
+      // Appending .ver-pdf-text must trigger lookForEnd() -> place().
+      const textLayer = document.createElement("div");
+      textLayer.className = "ver-pdf-text";
+      pageEl.append(textLayer);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(placeSpy).toHaveBeenCalledTimes(1);
+
+      // Resizing .ver-pdf-pages must trigger lookForEnd() -> place().
+      rect = { width: 600, height: 1000 };
+      layoutObserver!.callback([], {} as ResizeObserver);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(placeSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      if (hasOwnResizeObserver) window.ResizeObserver = origResizeObserver;
+      else delete (window as Partial<typeof window>).ResizeObserver;
+    }
+  });
+
   it("saves comment cleanly when opened while a recolour update is in flight (F23)", async () => {
     // Case 1: recolour resolves before Save is pressed.
     const s1 = setupFull();

@@ -740,8 +740,23 @@ export class Reader {
     this.laidOut = text;
     const win = text?.ownerDocument.defaultView;
     if (!text || !win || !("ResizeObserver" in win)) return void (this.leaveLayout = () => {});
-    const sizes = new win.ResizeObserver(() => this.lookForEndSoon());
-    const parts = new win.MutationObserver(() => this.lookForEndSoon());
+    const initial = text.getBoundingClientRect();
+    let lastWidth = initial.width;
+    let lastHeight = initial.height;
+    const sizes = new win.ResizeObserver(() => {
+      const rect = text.getBoundingClientRect();
+      if (Math.abs(rect.width - lastWidth) < 0.5 && Math.abs(rect.height - lastHeight) < 0.5) return;
+      lastWidth = rect.width;
+      lastHeight = rect.height;
+      this.lookForEndSoon();
+    });
+    const isCanvasSwap = (record: MutationRecord) =>
+      record.target instanceof win.Element
+      && record.target.classList.contains("ver-pdf-page")
+      && [...record.addedNodes, ...record.removedNodes].every(node => node.nodeName === "CANVAS");
+    const parts = new win.MutationObserver(records => {
+      if (records.some(record => !isCanvasSwap(record))) this.lookForEndSoon();
+    });
     sizes.observe(text);
     parts.observe(text, { childList: true, subtree: true });
     this.leaveLayout = () => { sizes.disconnect(); parts.disconnect(); };

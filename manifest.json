@@ -1,7 +1,7 @@
 {
   "id": "vault-ebook-reader",
   "name": "Vault Ebook Reader",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.8.7",
   "description": "Read books in your vault, EPUB and PDF, and keep your highlights and comments as Markdown notes.",
   "author": "Sebastian Appelberg",

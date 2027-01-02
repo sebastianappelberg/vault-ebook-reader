@@ -13,9 +13,9 @@ vi.mock("obsidian", () => {
   return { TFile, TFolder, MarkdownView, Platform: {} };
 });
 const { TFile, TFolder, MarkdownView } = await import("obsidian") as any;
-const { createStore } = await import("../src/notes/store");
+const { createStore, revertEdit } = await import("../src/notes/store");
 const { createPlaceStore } = await import("../src/notes/places");
-const { insertHighlight, newDetachedNote, newNote } = await import("../src/notes/format");
+const { insertHighlight, newDetachedNote, newNote, parseNote } = await import("../src/notes/format");
 
 const SHA = "ab".repeat(32);
 const BOOK: BookRef = { path: "Books/a.epub", sha256: SHA, title: "A Book", author: "" };
@@ -123,10 +123,12 @@ const ids = async (book = BOOK) => (await store.load(book)).highlights.map(h => 
 function open(path: string, typed = "") {
   const text = v.disk.get(path)!;
   const view = Object.assign(new MarkdownView(), {
-    file: v.files.get(path), lastSavedData: text, text: text + typed, merged: 0,
+    file: v.files.get(path), lastSavedData: text, data: text + typed, text: text + typed, merged: 0,
     getViewData: () => view.text,
+    setViewData: (data: string) => { view.text = data; },
     load: () => {
       const disk = v.disk.get(path)!;
+      if (view.lastSavedData === disk) return;
       if (view.text !== view.lastSavedData && view.text !== disk) view.merged++;
       else view.text = disk;
       view.lastSavedData = disk;
@@ -880,6 +882,442 @@ describe("an open editor", () => {
     await store.add(BOOK, make("one"));
     expect(view.lastSavedData).toBe(before);
     expect(v.disk.get(path)).toBe(before);
+  });
+
+  it("keeps text typed during the write without invoking Obsidian's merge, for unsaved and clean editors", async () => {
+    const process = v.app.vault.process;
+    for (const initial of ["\nTyped before", ""]) {
+      v.views.length = 0;
+      v.disk.set(path, noteWith(BOOK, "one") + "\n# My notes\n\n");
+      v.notice(path);
+      const view = open(path, initial);
+      v.app.vault.process = async (file: any, change: any) => {
+        return process(file, (disk: string) => {
+          const next = change(disk);
+          // Simulate typing after apply() updates the editor and before modify triggers load().
+          view.text += "w2 ";
+          return next;
+        });
+      };
+      await store.add(BOOK, make("two"));
+      expect(view.merged, JSON.stringify(initial)).toBe(0);
+      expect(view.text, JSON.stringify(initial)).toContain("w2 ");
+      if (initial) expect(view.text).toContain(initial);
+      expect(parseNote(view.text).entries.map((entry: any) => entry.highlight.id)).toEqual(["one", "two"]);
+      await view.save();
+      expect(v.disk.get(path)).toContain("w2 ");
+      expect(await ids()).toEqual(["one", "two"]);
+    }
+  });
+
+  it("reverts only the failed highlight and keeps text typed during a failed write", async () => {
+    v.disk.set(path, noteWith(BOOK, "one") + "\n# My notes\n\n");
+    v.notice(path);
+    const view = open(path, "\nTyped before ");
+    const before = view.lastSavedData;
+    const beforeText = view.text;
+    v.app.vault.process = async (_file: any, change: any) => {
+      change(v.disk.get(path));
+      // Simulate typing after apply() updated the editor, before the write fails.
+      view.text += "kept";
+      throw new Error("disk full");
+    };
+    await expect(store.add(BOOK, make("two"))).rejects.toThrow("disk full");
+    expect(view.lastSavedData).toBe(before);
+    expect(view.text).toBe(beforeText + "kept");
+  });
+
+  it("reverts a failed remove() and keeps typing made before the removed highlight (F2)", async () => {
+    const note = noteWith(BOOK, "one").replace("\n>", "\n# Notes\n\nIntro\n\n>");
+    v.disk.set(path, note);
+    v.notice(path);
+    const view = open(path);
+    const before = view.lastSavedData;
+    const { highlights: [shown] } = await store.load(BOOK);
+    v.app.vault.process = async (_file: any, change: any) => {
+      change(v.disk.get(path));
+      view.text = view.text.replace("Intro", "Intro more");
+      throw new Error("disk full");
+    };
+    await expect(store.remove(BOOK, shown!)).rejects.toThrow("disk full");
+    expect(view.lastSavedData).toBe(before);
+    expect(view.data).toBe(view.text);
+    expect(view.text).toContain("Intro more");
+    expect(parseNote(view.text).entries.map((entry: any) => entry.highlight.id)).toEqual(["one"]);
+  });
+
+  it.each([" typed", "\n"])("reverts a failed add() at EOF without trailing text when typing at the insertion point: %j (F2)", async (typed) => {
+    const note = noteWith(BOOK, "one").replace(/\n+$/, "");
+    v.disk.set(path, note);
+    v.notice(path);
+    const view = open(path);
+    const before = view.lastSavedData;
+    const beforeText = view.text;
+    v.app.vault.process = async (_file: any, change: any) => {
+      change(v.disk.get(path));
+      view.text = beforeText + typed + view.text.slice(beforeText.length);
+      throw new Error("disk full");
+    };
+    await expect(store.add(BOOK, make("two"))).rejects.toThrow("disk full");
+    expect(view.lastSavedData).toBe(before);
+    expect(view.data).toBe(view.text);
+    expect(view.text).toBe(beforeText + typed);
+  });
+
+  it("reverts failed update(), setShelf(), and attach() with typing before, after, and between hunks (F2)", async () => {
+    const origProcess = v.app.vault.process;
+    // update() with typing before, after, and on both sides of the updated highlight.
+    const h1 = { ...make("one", 0.2), comment: "First" };
+    const h2 = { ...make("two", 0.8), comment: "Second" };
+    const baseTwo = insertHighlight(insertHighlight(newNote(BOOK), SHA, h1), SHA, h2) + "\nFooter\n";
+    for (const mode of ["before", "after", "both"] as const) {
+      v.views.length = 0;
+      v.disk.set(path, baseTwo);
+      v.notice(path);
+      const view = open(path);
+      const before = view.lastSavedData;
+      const shownTwo = (await store.load(BOOK)).highlights.find(h => h.id === "two")!;
+      v.app.vault.process = async (_file: any, change: any) => {
+        change(v.disk.get(path));
+        if (mode === "before" || mode === "both") view.text = view.text.replace("First", "First edited");
+        if (mode === "after" || mode === "both") view.text = view.text.replace("Footer", "Footer edited");
+        throw new Error("disk full");
+      };
+      await expect(store.update(BOOK, shownTwo, { color: "green", comment: "Changed" })).rejects.toThrow("disk full");
+      expect(view.lastSavedData, mode).toBe(before);
+      expect(view.data, mode).toBe(view.text);
+      const parsed = parseNote(view.text).entries.map(e => e.highlight);
+      expect(parsed.find(h => h.id === "two"), mode).toMatchObject({ color: "yellow", comment: "Second" });
+      if (mode === "before" || mode === "both") expect(parsed.find(h => h.id === "one")?.comment, mode).toBe("First edited");
+      if (mode === "after" || mode === "both") expect(view.text, mode).toContain("Footer edited");
+    }
+
+    // setShelf() with typing in frontmatter and body.
+    const shelfNote = `---\nbook-sha256: ${SHA}\nstatus: to-read\n---\nBody\n`;
+    v.views.length = 0;
+    v.disk.set(path, shelfNote);
+    v.notice(path);
+    const shelfView = open(path);
+    const shelfBefore = shelfView.lastSavedData;
+    let failedShelf = false;
+    v.app.vault.process = async (file: any, change: any) => {
+      if (!failedShelf) {
+        failedShelf = true;
+        change(v.disk.get(path));
+        shelfView.text = shelfView.text.replace("Body", "Body edited").replace("---\nBody", "note: mine\n---\nBody");
+        throw new Error("disk full");
+      }
+      return origProcess(file, change);
+    };
+    await expect(store.setShelf(BOOK, { shelf: "have-read", favorite: true })).rejects.toThrow("disk full");
+    v.app.vault.process = origProcess;
+    expect(shelfView.lastSavedData).toBe(shelfBefore);
+    expect(shelfView.data).toBe(shelfView.text);
+    expect(shelfView.text).toContain("status: to-read");
+    expect(shelfView.text).not.toContain("have-read");
+    expect(shelfView.text).not.toContain("favorite:");
+    expect(shelfView.text).toContain("note: mine");
+    expect(shelfView.text).toContain("Body edited");
+
+    // attach() (multi-hunk: frontmatter + highlight link) with typing in the middle section.
+    const source = { from: "readera", id: "re-f2" };
+    const detached = insertHighlight(newDetachedNote({ title: "A Book", author: "", language: "" }, source), null, {
+      ...make("d1", null), at: null, source: { from: "readera", id: "c1" },
+    }).replace("\n## ", "\nMiddle line\n\n## ");
+    const detachedPath = "Book notes/Detached F2.md";
+    v.views.length = 0;
+    v.put(detachedPath, detached);
+    const detachedView = open(detachedPath);
+    const detachedBefore = detachedView.lastSavedData;
+    const detachedNote = (await store.notes()).find(n => n.path === detachedPath)!;
+    v.app.vault.process = async (_file: any, change: any) => {
+      change(v.disk.get(detachedPath));
+      detachedView.text = detachedView.text.replace("Middle line", "Middle edited");
+      throw new Error("disk full");
+    };
+    await expect(store.attach(detachedNote, BOOK, [{ id: "d1", state: "moved", at: { start: "s1", end: "e1" }, pos: 0.5 }])).rejects.toThrow("disk full");
+    expect(detachedView.lastSavedData).toBe(detachedBefore);
+    expect(detachedView.data).toBe(detachedView.text);
+    expect(detachedView.text).not.toContain(SHA);
+    expect(detachedView.text).toContain("Middle edited");
+    expect(parseNote(detachedView.text).entries[0]!.highlight.at).toBeNull();
+  });
+
+  it("reverts the editor when the file disappears during a write without throwing (F2)", async () => {
+    v.disk.set(path, noteWith(BOOK, "one") + "\n# My notes\n\n");
+    v.notice(path);
+    const view = open(path);
+    const before = view.lastSavedData;
+    const beforeText = view.text;
+    let snapshot: { lastSavedData: unknown; data: string; text: string } | undefined;
+    v.app.vault.create = async () => {
+      snapshot = { lastSavedData: view.lastSavedData, data: view.data, text: view.text };
+      throw new Error("stop retry");
+    };
+    v.app.vault.process = async (_file: any, change: any) => {
+      change(v.disk.get(path));
+      v.disk.delete(path);
+      throw new Error("ENOENT");
+    };
+    await expect(store.add(BOOK, make("two"))).rejects.toThrow("stop retry");
+    expect(snapshot).toEqual({ lastSavedData: before, data: beforeText, text: beforeText });
+  });
+
+  it("does not touch a leaf navigated to another note during a failed write, even at offset 0 (F3)", async () => {
+    // A note whose removed highlight starts at offset 0 (frontmatter below it) so slice checks alone would match any note.
+    const prefixQuote = `> [!quote|yellow] Quote ONE\n[Open in book](obsidian://vault-ebook-reader?book=${SHA}&highlight=one)\n%% {"id":"one","at":{"start":"s","end":"e"},"pos":0.5,"before":"","after":"","created":"2026-12-28T20:00:00Z"} %%\n\n`;
+    const startNote = prefixQuote + newNote(BOOK);
+    v.disk.set(path, startNote);
+    v.notice(path);
+    const otherPath = "Other.md";
+    const otherText = "Other note content.\n";
+    const otherFile = v.put(otherPath, otherText);
+
+    const view = open(path);
+    const sameSavedView = open(path);
+    const mutatedView = open(path);
+    const originalFile = view.file;
+    const mutatedPath = "RenamedAway.md";
+    const { highlights: [shown] } = await store.load(BOOK);
+    v.app.vault.process = async (_file: any, change: any) => {
+      change(v.disk.get(path));
+      // Case 1: leaf navigated to another file (both file object and lastSavedData changed).
+      view.file = otherFile;
+      view.text = otherText;
+      view.data = otherText;
+      view.lastSavedData = otherText;
+      // Case 2: leaf navigated to another file before lastSavedData changed (exercises editor.file guard directly).
+      sameSavedView.file = otherFile;
+      sameSavedView.text = otherText;
+      sameSavedView.data = otherText;
+      // Case 3: file object path mutated away from `path`.
+      mutatedView.file = { ...originalFile, path: mutatedPath };
+      mutatedView.text = otherText;
+      mutatedView.data = otherText;
+      throw new Error("disk full");
+    };
+    await expect(store.remove(BOOK, shown!)).rejects.toThrow("disk full");
+    expect(view.file).toBe(otherFile);
+    expect(view.text).toBe(otherText);
+    expect(view.data).toBe(otherText);
+    expect(view.lastSavedData).toBe(otherText);
+    expect(sameSavedView.file).toBe(otherFile);
+    expect(sameSavedView.text).toBe(otherText);
+    expect(sameSavedView.data).toBe(otherText);
+    expect(mutatedView.file.path).toBe(mutatedPath);
+    expect(mutatedView.text).toBe(otherText);
+    expect(mutatedView.data).toBe(otherText);
+  });
+
+  it("does not mask the write error or abort sibling rollback when a closed leaf throws (F3)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => { warn.mockRestore(); });
+    for (const failAt of ["getViewData", "setViewData"] as const) {
+      v.views.length = 0;
+      v.disk.set(path, noteWith(BOOK, "one") + "\n# My notes\n\n");
+      v.notice(path);
+      const broken = open(path);
+      const sibling = open(path);
+      const before = sibling.lastSavedData;
+      const beforeText = sibling.text;
+      v.app.vault.process = async (_file: any, change: any) => {
+        change(v.disk.get(path));
+        if (failAt === "getViewData") broken.getViewData = () => { throw new Error("view unloaded"); };
+        else broken.setViewData = () => { throw new Error("view unloaded"); };
+        throw new Error("disk full");
+      };
+      await expect(store.add(BOOK, make("two")), failAt).rejects.toThrow("disk full");
+      expect(sibling.lastSavedData, failAt).toBe(before);
+      expect(sibling.data, failAt).toBe(beforeText);
+      expect(sibling.text, failAt).toBe(beforeText);
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("reverts a failed remove() and add() beside adjacent highlights sharing a prefix without corrupting callouts (F4)", async () => {
+    for (const sameQuote of [false, true]) {
+      const q = (i: number) => (sameQuote ? "Same quote text" : ["Alpha quote", "Beta quote", "Gamma quote"][i]!);
+      const h = (id: string, i: number, pos: number): Highlight => ({ ...make(id, pos), quote: q(i), comment: "Shared comment" });
+      const h1 = h("h1", 0, 0.1);
+      const h2 = h("h2", 1, 0.5);
+      const h3 = h("h3", 2, 0.9);
+      const baseNote = insertHighlight(insertHighlight(insertHighlight(newNote(BOOK), SHA, h1), SHA, h2), SHA, h3);
+
+      const h3Marker = `> [!quote|yellow] ${q(2)}\n> Shared comment\n\n[Open in book](obsidian://vault-ebook-reader?book=${SHA}&highlight=h3)`;
+
+      // 1. User recolors h3 (yellow -> green) during a failed remove(h2).
+      v.views.length = 0;
+      v.disk.set(path, baseNote);
+      v.notice(path);
+      const v1 = open(path);
+      const before1 = v1.lastSavedData;
+      const shownH2 = (await store.load(BOOK)).highlights.find(x => x.id === "h2")!;
+      v.app.vault.process = async (_file: any, change: any) => {
+        change(v.disk.get(path));
+        const edited = v1.text.replace(h3Marker, h3Marker.replace("|yellow]", "|green]"));
+        expect(edited).not.toBe(v1.text);
+        v1.text = edited;
+        throw new Error("disk full");
+      };
+      await expect(store.remove(BOOK, shownH2), `recolor sameQuote=${sameQuote}`).rejects.toThrow("disk full");
+      expect(v1.lastSavedData).toBe(before1);
+      expect(v1.data).toBe(v1.text);
+      const parsed1 = parseNote(v1.text);
+      expect(parsed1.problems).toEqual([]);
+      expect(parsed1.entries.map(e => ({ id: e.highlight.id, color: e.highlight.color, quote: e.highlight.quote }))).toEqual([
+        { id: "h1", color: "yellow", quote: q(0) },
+        { id: "h2", color: "yellow", quote: q(1) },
+        { id: "h3", color: "green", quote: q(2) },
+      ]);
+
+      // 2. User types "Note: " before h3 during a failed remove(h2).
+      v.views.length = 0;
+      v.disk.set(path, baseNote);
+      v.notice(path);
+      const v2 = open(path);
+      const before2 = v2.lastSavedData;
+      v.app.vault.process = async (_file: any, change: any) => {
+        change(v.disk.get(path));
+        const edited = v2.text.replace(h3Marker, `Note: ${h3Marker}`);
+        expect(edited).not.toBe(v2.text);
+        v2.text = edited;
+        throw new Error("disk full");
+      };
+      await expect(store.remove(BOOK, shownH2), `prefix sameQuote=${sameQuote}`).rejects.toThrow("disk full");
+      expect(v2.lastSavedData).toBe(before2);
+      expect(v2.data).toBe(v2.text);
+      const parsed2 = parseNote(v2.text);
+      expect(parsed2.entries.filter(e => e.highlight.id === "h1" || e.highlight.id === "h2").map(e => e.highlight.quote)).toEqual([q(0), q(1)]);
+      expect(v2.text).toContain(`Note: > [!quote|yellow] ${q(2)}`);
+
+      // 3. User types "My thought" on the blank line above h3 and appends "!" to h3's quote during a failed remove(h2).
+      v.views.length = 0;
+      v.disk.set(path, baseNote);
+      v.notice(path);
+      const v3 = open(path);
+      const before3 = v3.lastSavedData;
+      v.app.vault.process = async (_file: any, change: any) => {
+        change(v.disk.get(path));
+        const edited = v3.text.replace(`\n\n${h3Marker}`, `\nMy thought\n${h3Marker.replace(q(2), `${q(2)}!`)}`);
+        expect(edited).not.toBe(v3.text);
+        v3.text = edited;
+        throw new Error("disk full");
+      };
+      await expect(store.remove(BOOK, shownH2), `boundary sameQuote=${sameQuote}`).rejects.toThrow("disk full");
+      expect(v3.lastSavedData).toBe(before3);
+      expect(v3.data).toBe(v3.text);
+      const parsed3 = parseNote(v3.text);
+      expect(parsed3.problems).toEqual([]);
+      expect(parsed3.entries.map(e => ({ id: e.highlight.id, quote: e.highlight.quote }))).toEqual([
+        { id: "h1", quote: q(0) },
+        { id: "h2", quote: q(1) },
+        { id: "h3", quote: `${q(2)}!` },
+      ]);
+      expect(v3.text).toContain("My thought\n> [!quote|yellow] ");
+
+      // 4. Failed add(h2) before h3 while user recolors h3 (yellow -> green).
+      const withoutH2 = insertHighlight(insertHighlight(newNote(BOOK), SHA, h1), SHA, h3);
+      v.views.length = 0;
+      v.disk.set(path, withoutH2);
+      v.notice(path);
+      const v4 = open(path);
+      const before4 = v4.lastSavedData;
+      v.app.vault.process = async (_file: any, change: any) => {
+        change(v.disk.get(path));
+        const edited = v4.text.replace(h3Marker, h3Marker.replace("|yellow]", "|green]"));
+        expect(edited).not.toBe(v4.text);
+        v4.text = edited;
+        throw new Error("disk full");
+      };
+      await expect(store.add(BOOK, h2), `add sameQuote=${sameQuote}`).rejects.toThrow("disk full");
+      expect(v4.lastSavedData).toBe(before4);
+      expect(v4.data).toBe(v4.text);
+      const parsed4 = parseNote(v4.text);
+      expect(parsed4.problems).toEqual([]);
+      expect(parsed4.entries.map(e => ({ id: e.highlight.id, color: e.highlight.color, quote: e.highlight.quote }))).toEqual([
+        { id: "h1", color: "yellow", quote: q(0) },
+        { id: "h3", color: "green", quote: q(2) },
+      ]);
+    }
+  });
+
+  it("handles EOF rollback with and without trailing newline for LF and CRLF, and merges non-overlapping single-line edits (F4)", () => {
+    for (const eol of ["\n", "\r\n"]) {
+      const baseNoNl = `---${eol}book-sha256: abc${eol}---${eol}${eol}> [!quote|yellow] One${eol}%% {"id":"1"} %%`;
+      const inserted = `${eol}${eol}> [!quote|yellow] Two${eol}%% {"id":"2"} %%${eol}`;
+      const nextNoNl = baseNoNl + inserted;
+      for (const typed of [" typed", eol, eol + eol, eol + "more", ` typed${eol}more`]) {
+        expect(revertEdit(baseNoNl, nextNoNl, baseNoNl + typed + inserted), `no-nl ${JSON.stringify(eol)} ${JSON.stringify(typed)}`).toBe(baseNoNl + typed);
+      }
+
+      const baseWithNl = baseNoNl + eol;
+      const nextWithNl = baseWithNl + `${eol}> [!quote|yellow] Two${eol}%% {"id":"2"} %%${eol}`;
+      for (const typed of ["kept", `kept${eol}`, eol, `${eol}kept`]) {
+        expect(revertEdit(baseWithNl, nextWithNl, nextWithNl + typed), `with-nl ${JSON.stringify(eol)} ${JSON.stringify(typed)}`).toBe(baseWithNl + typed);
+      }
+    }
+
+    // Single-line non-overlapping merge: failed color update while user appends to the same quote line.
+    const base = "> [!quote|yellow] Original quote\n";
+    const next = "> [!quote|green] Original quote\n";
+    const now = "> [!quote|green] Original quote edited\n";
+    expect(revertEdit(base, next, now)).toBe("> [!quote|yellow] Original quote edited\n");
+  });
+
+  it("never swaps or splices mid-line across random line edits with shared prefixes (F4)", () => {
+    let seed = 42;
+    const rand = (n: number) => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed % n; };
+
+    // 1,500 random both-sides non-overlapping line edits (including shared `> [!quote|yellow] ` and `L` prefixes).
+    for (let t = 0; t < 1500; t++) {
+      const n = 4 + rand(8);
+      const shared = t % 2 === 0 ? "> [!quote|yellow] " : "L";
+      const baseLines = Array.from({ length: n }, (_, i) => `${shared}${i}`);
+      const s1 = rand(n + 1);
+      const e1 = s1 + rand(Math.min(4, n - s1 + 1));
+      const repLen = rand(4);
+      const rep1 = Array.from({ length: repLen }, (_, i) => `${shared}NEW_${t}_${i}`);
+      const nextLines = [...baseLines.slice(0, s1), ...rep1, ...baseLines.slice(e1)];
+      const untouched: number[] = [];
+      for (let i = 0; i < nextLines.length; i++) {
+        if (i < s1 || i >= s1 + repLen) untouched.push(i);
+      }
+      if (!untouched.length) continue;
+      const uCount = Math.min(untouched.length, 1 + rand(3));
+      const chosen = new Set<number>();
+      while (chosen.size < uCount) chosen.add(untouched[rand(untouched.length)]!);
+      const nowLines = [...nextLines];
+      const expectedLines = [...baseLines];
+      for (const idx of chosen) {
+        const edited = rand(2) ? `${shared}USER_${t}_${idx}` : `USER_${t}_${idx}`;
+        nowLines[idx] = edited;
+        const baseIdx = idx < s1 ? idx : idx - repLen + (e1 - s1);
+        expectedLines[baseIdx] = edited;
+      }
+      const got = revertEdit(baseLines.join("\n") + "\n", nextLines.join("\n") + "\n", nowLines.join("\n") + "\n");
+      expect(got, `non-overlapping trial ${t}`).toBe(expectedLines.join("\n") + "\n");
+    }
+
+    // 1,500 random arbitrary line edits (with blank lines, insertions, deletions, replacements): never splice two headers.
+    for (let t = 0; t < 1500; t++) {
+      const n = 4 + rand(8);
+      const baseLines = Array.from({ length: n }, (_, i) => (i % 3 === 1 ? "" : `> [!quote|yellow] Line_${i}`));
+      const s1 = rand(n + 1);
+      const e1 = s1 + rand(Math.min(4, n - s1 + 1));
+      const repLen = rand(4);
+      const rep1 = Array.from({ length: repLen }, (_, i) => (i === repLen - 1 ? "" : `> [!quote|yellow] Store_${t}_${i}`));
+      const nextLines = [...baseLines.slice(0, s1), ...rep1, ...baseLines.slice(e1)];
+      const nowLines = [...nextLines];
+      const s2 = rand(nowLines.length + 1);
+      const e2 = s2 + rand(Math.min(3, nowLines.length - s2 + 1));
+      const uRepLen = rand(3);
+      const uRep = Array.from({ length: uRepLen }, (_, i) => `> [!quote|green] User_${t}_${i}`);
+      nowLines.splice(s2, e2 - s2, ...uRep);
+      const got = revertEdit(baseLines.join("\n") + "\n", nextLines.join("\n") + "\n", nowLines.join("\n") + "\n");
+      for (const line of got.split("\n")) {
+        expect((line.match(/> \[!quote/g) || []).length, `mid-line splice trial ${t}: ${JSON.stringify(line)}`).toBeLessThanOrEqual(1);
+      }
+    }
   });
 });
 

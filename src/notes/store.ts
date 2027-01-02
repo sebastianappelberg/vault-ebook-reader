@@ -37,6 +37,398 @@ type Editor = MarkdownView & { lastSavedData?: string | null };
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+/** Finds the single minimal slice differing between two single-line strings. */
+function diffSlice(before: string, after: string): { from: number; removed: string; inserted: string } {
+  const min = Math.min(before.length, after.length);
+  let from = 0;
+  while (from < min && before.charCodeAt(from) === after.charCodeAt(from)) from++;
+  let endBefore = before.length;
+  let endAfter = after.length;
+  while (endBefore > from && endAfter > from && before.charCodeAt(endBefore - 1) === after.charCodeAt(endAfter - 1)) {
+    endBefore--;
+    endAfter--;
+  }
+  return { from, removed: before.slice(from, endBefore), inserted: after.slice(from, endAfter) };
+}
+
+type Hunk = { start: number; end: number; lines: string[] };
+
+const sameLines = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((line, i) => line === b[i]);
+
+const hasBareLf = (text: string) => /(?:^|[^\r])\n/.test(text);
+
+function boundaryScore(origin: readonly string[], start: number, end: number, first: string, last: string): number {
+  let score = 0;
+  if (last === "" && first !== "") score += 4;
+  else if (first === "" && last !== "") score += 2;
+  if (start === 0 || origin[start - 1] === "") score += 1;
+  if (end === origin.length || origin[end] === "") score += 1;
+  // Prefer moving whole highlight/heading blocks instead of splitting a quote/comment from its link/data footer.
+  if (first.startsWith("> [!quote") || first.startsWith("## ")) score += 4;
+  if (start > 0 && origin[start - 1]!.startsWith("%% ")) score += 2;
+  if (end < origin.length && (origin[end]!.startsWith("> [!quote") || origin[end]!.startsWith("## "))) score += 2;
+  return score;
+}
+
+/** Shifts pure insertions and deletions onto clean blank-line block boundaries without overlapping neighbours. */
+function alignHunks(origin: readonly string[], hunks: readonly Hunk[]): Hunk[] {
+  const aligned: Hunk[] = [];
+  for (let idx = 0; idx < hunks.length; idx++) {
+    const hunk = hunks[idx]!;
+    const minPos = idx > 0 ? aligned[idx - 1]!.end : 0;
+    const maxPos = idx + 1 < hunks.length ? hunks[idx + 1]!.start : origin.length;
+    if (hunk.start === hunk.end && hunk.lines.length > 0) {
+      let s = hunk.start;
+      const lines = [...hunk.lines];
+      while (s > minPos && origin[s - 1] === lines[lines.length - 1]) {
+        lines.unshift(lines.pop()!);
+        s--;
+      }
+      let bestS = s;
+      let bestLines = [...lines];
+      let bestScore = boundaryScore(origin, s, s, lines[0]!, lines[lines.length - 1]!);
+      while (s < maxPos && origin[s] === lines[0]) {
+        lines.push(lines.shift()!);
+        s++;
+        const score = boundaryScore(origin, s, s, lines[0]!, lines[lines.length - 1]!);
+        if (score > bestScore || (score === bestScore && s === hunk.start)) {
+          bestScore = score;
+          bestS = s;
+          bestLines = [...lines];
+        }
+      }
+      aligned.push({ start: bestS, end: bestS, lines: bestLines });
+    } else if (hunk.lines.length === 0 && hunk.start < hunk.end) {
+      let { start, end } = hunk;
+      while (start > minPos && origin[start - 1] === origin[end - 1]) {
+        start--;
+        end--;
+      }
+      let bestStart = start;
+      let bestEnd = end;
+      let bestScore = boundaryScore(origin, start, end, origin[start]!, origin[end - 1]!);
+      while (end < maxPos && origin[start] === origin[end]) {
+        start++;
+        end++;
+        const score = boundaryScore(origin, start, end, origin[start]!, origin[end - 1]!);
+        if (score > bestScore || (score === bestScore && start === hunk.start)) {
+          bestScore = score;
+          bestStart = start;
+          bestEnd = end;
+        }
+      }
+      aligned.push({ start: bestStart, end: bestEnd, lines: [] });
+    } else {
+      aligned.push(hunk);
+    }
+  }
+  return aligned;
+}
+
+/** Computes sorted, non-overlapping line hunks transforming `from` into `to` using Myers diff. */
+function diffHunks(from: readonly string[], to: readonly string[]): Hunk[] {
+  let head = 0;
+  while (head < from.length && head < to.length && from[head] === to[head]) head++;
+  let tail = 0;
+  while (
+    tail < from.length - head
+    && tail < to.length - head
+    && from[from.length - 1 - tail] === to[to.length - 1 - tail]
+  ) tail++;
+  const a = from.slice(head, from.length - tail);
+  const b = to.slice(head, to.length - tail);
+  const n = a.length;
+  const m = b.length;
+  if (n === 0 && m === 0) return [];
+  if (n === 0 || m === 0) return alignHunks(from, [{ start: head, end: head + n, lines: b }]);
+
+  const max = Math.min(n + m, 2000);
+  const offset = max;
+  const v = new Int32Array(2 * max + 1);
+  const trace: Int32Array[] = [];
+  let found = -1;
+  for (let d = 0; d <= max; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)) {
+        x = v[offset + k + 1]!;
+      } else {
+        x = v[offset + k - 1]! + 1;
+      }
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x >= n && y >= m) {
+        found = d;
+        break;
+      }
+    }
+    if (found >= 0) break;
+    trace.push(v.slice(offset - d, offset + d + 1));
+  }
+  if (found < 0) return alignHunks(from, [{ start: head, end: head + n, lines: b }]);
+
+  const ops: { kind: "eq" | "ins" | "del"; line?: string }[] = [];
+  let x = n;
+  let y = m;
+  for (let d = found; d >= 1; d--) {
+    const prev = trace[d - 1]!;
+    const k = x - y;
+    const prevK = k === -d || (k !== d && prev[k - 1 + (d - 1)]! < prev[k + 1 + (d - 1)]!) ? k + 1 : k - 1;
+    const prevX = prev[prevK + (d - 1)]!;
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      ops.push({ kind: "eq" });
+      x--;
+      y--;
+    }
+    if (x === prevX) ops.push({ kind: "ins", line: b[prevY]! });
+    else ops.push({ kind: "del" });
+    x = prevX;
+    y = prevY;
+  }
+  while (x > 0 && y > 0) {
+    ops.push({ kind: "eq" });
+    x--;
+    y--;
+  }
+  ops.reverse();
+
+  const hunks: Hunk[] = [];
+  let pos = head;
+  let current: Hunk | null = null;
+  for (const op of ops) {
+    if (op.kind === "eq") {
+      if (current) { hunks.push(current); current = null; }
+      pos++;
+    } else {
+      if (!current) current = { start: pos, end: pos, lines: [] };
+      if (op.kind === "del") {
+        current.end++;
+        pos++;
+      } else {
+        current.lines.push(op.line!);
+      }
+    }
+  }
+  if (current) hunks.push(current);
+  return alignHunks(from, hunks);
+}
+
+function lineSim(a: string, b: string): number {
+  const min = Math.min(a.length, b.length);
+  let pre = 0;
+  while (pre < min && a.charCodeAt(pre) === b.charCodeAt(pre)) pre++;
+  let suf = 0;
+  while (suf < min - pre && a.charCodeAt(a.length - 1 - suf) === b.charCodeAt(b.length - 1 - suf)) suf++;
+  return pre + suf;
+}
+
+function slideInsertionLeft(origin: readonly string[], hunk: Hunk, target: number, minPos: number): Hunk | null {
+  if (hunk.start !== hunk.end || hunk.start <= target || target < minPos) return null;
+  let s = hunk.start;
+  const lines = [...hunk.lines];
+  while (s > target && origin[s - 1] === lines[lines.length - 1]) {
+    lines.unshift(lines.pop()!);
+    s--;
+  }
+  return s === target ? { start: s, end: s, lines } : null;
+}
+
+function slideInsertionRight(origin: readonly string[], hunk: Hunk, target: number, maxPos: number): Hunk | null {
+  if (hunk.start !== hunk.end || hunk.start >= target || target > maxPos) return null;
+  let s = hunk.start;
+  const lines = [...hunk.lines];
+  while (s < target && origin[s] === lines[0]) {
+    lines.push(lines.shift()!);
+    s++;
+  }
+  return s === target ? { start: s, end: s, lines } : null;
+}
+
+function slideDeletionLeft(origin: readonly string[], hunk: Hunk, maxEnd: number, minPos: number): Hunk | null {
+  if (hunk.lines.length !== 0 || hunk.start >= hunk.end || hunk.end <= maxEnd) return null;
+  let { start, end } = hunk;
+  while (end > maxEnd && start > minPos && origin[start - 1] === origin[end - 1]) {
+    start--;
+    end--;
+  }
+  return end <= maxEnd ? { start, end, lines: [] } : null;
+}
+
+function slideDeletionRight(origin: readonly string[], hunk: Hunk, minStart: number, maxEnd: number): Hunk | null {
+  if (hunk.lines.length !== 0 || hunk.start >= hunk.end || hunk.start >= minStart) return null;
+  let { start, end } = hunk;
+  while (start < minStart && end < maxEnd && origin[start] === origin[end]) {
+    start++;
+    end++;
+  }
+  return start >= minStart ? { start, end, lines: [] } : null;
+}
+
+function applyClusterLines(origin: readonly string[], start: number, end: number, hunks: readonly Hunk[]): string[] {
+  const out: string[] = [];
+  let pos = start;
+  for (const hunk of hunks) {
+    if (hunk.start > pos) out.push(...origin.slice(pos, hunk.start));
+    if (hunk.lines.length) out.push(...hunk.lines);
+    pos = hunk.end;
+  }
+  if (pos < end) out.push(...origin.slice(pos, end));
+  return out;
+}
+
+/** Merges two non-overlapping edits on a single line without crossing line boundaries. */
+function mergeSingleLine(origin: string, left: string, right: string): string {
+  if (right === origin) return left;
+  if (left === origin) return right;
+  if (left === right || origin === "" || left === "") return left;
+  const l = diffSlice(origin, left);
+  const r = diffSlice(origin, right);
+  if (l.from === r.from && l.removed.length === 0 && r.removed.length === 0) return left;
+  if (r.from + r.removed.length <= l.from) {
+    return origin.slice(0, r.from) + r.inserted + origin.slice(r.from + r.removed.length, l.from) + l.inserted + origin.slice(l.from + l.removed.length);
+  }
+  if (l.from + l.removed.length <= r.from) {
+    return origin.slice(0, l.from) + l.inserted + origin.slice(l.from + l.removed.length, r.from) + r.inserted + origin.slice(r.from + r.removed.length);
+  }
+  return left;
+}
+
+/** Resolves an overlapping line cluster where `origin` is `next`, `cL` is rollback (`base`), and `cR` is user text (`now`). */
+function mergeConflictCluster(origin: readonly string[], cStart: number, cEnd: number, cL: readonly Hunk[], cR: readonly Hunk[]): string[] {
+  if (cL.every(h => h.start === h.end) && cR.length === 1) {
+    const r = cR[0]!;
+    const out: string[] = [];
+    let prevSplit = 0;
+    const sameLen = r.lines.length === r.end - r.start;
+    for (const ins of cL) {
+      let splitIdx: number;
+      if (sameLen) {
+        splitIdx = ins.start - r.start;
+      } else {
+        const ideal = Math.min(Math.max(prevSplit, ins.start - r.start), r.lines.length);
+        splitIdx = ideal;
+        let bestScore = -1;
+        for (let s = prevSplit; s <= r.lines.length; s++) {
+          let score = 0;
+          if (s > prevSplit && ins.start > r.start) score += lineSim(origin[ins.start - 1]!, r.lines[s - 1]!);
+          if (s < r.lines.length && ins.start < r.end) score += lineSim(origin[ins.start]!, r.lines[s]!);
+          if (score > bestScore || (score === bestScore && Math.abs(s - ideal) < Math.abs(splitIdx - ideal))) {
+            bestScore = score;
+            splitIdx = s;
+          }
+        }
+      }
+      if (splitIdx > prevSplit) out.push(...r.lines.slice(prevSplit, splitIdx));
+      out.push(...ins.lines);
+      prevSplit = splitIdx;
+    }
+    if (prevSplit < r.lines.length) out.push(...r.lines.slice(prevSplit));
+    return out;
+  }
+  const leftLines = applyClusterLines(origin, cStart, cEnd, cL);
+  const rightLines = applyClusterLines(origin, cStart, cEnd, cR);
+  if (sameLines(leftLines, rightLines)) return leftLines;
+  if (cEnd - cStart === 1 && leftLines.length === 1 && rightLines.length === 1) {
+    return [mergeSingleLine(origin[cStart]!, leftLines[0]!, rightLines[0]!)];
+  }
+  return leftLines;
+}
+
+function mergeHunks(origin: readonly string[], leftIn: readonly Hunk[], rightIn: readonly Hunk[]): string[] {
+  const leftHunks = [...leftIn];
+  const rightHunks = [...rightIn];
+  const out: string[] = [];
+  let pos = 0;
+  let li = 0;
+  let ri = 0;
+  while (li < leftHunks.length || ri < rightHunks.length) {
+    let L = leftHunks[li];
+    let R = rightHunks[ri];
+    if (L && R && L.start < R.end && R.start < L.end) {
+      const nextL = leftHunks[li + 1]?.start ?? origin.length;
+      const nextR = rightHunks[ri + 1]?.start ?? origin.length;
+      let slid: Hunk | null = null;
+      if (L.start === L.end) {
+        slid = slideInsertionLeft(origin, L, R.start, pos) ?? slideInsertionRight(origin, L, R.end, nextL);
+        if (slid) L = leftHunks[li] = slid;
+      } else if (L.lines.length === 0) {
+        slid = slideDeletionLeft(origin, L, R.start, pos) ?? slideDeletionRight(origin, L, R.end, nextL);
+        if (slid) L = leftHunks[li] = slid;
+      }
+      if (!slid) {
+        if (R.start === R.end) {
+          slid = slideInsertionLeft(origin, R, L.start, pos) ?? slideInsertionRight(origin, R, L.end, nextR);
+          if (slid) R = rightHunks[ri] = slid;
+        } else if (R.lines.length === 0) {
+          slid = slideDeletionLeft(origin, R, L.start, pos) ?? slideDeletionRight(origin, R, L.end, nextR);
+          if (slid) R = rightHunks[ri] = slid;
+        }
+      }
+    }
+    const bothInsertAtSame = !!(L && R && L.start === L.end && R.start === R.end && L.start === R.start);
+    if (L && (!R || (L.end <= R.start && !bothInsertAtSame))) {
+      if (L.start > pos) out.push(...origin.slice(pos, L.start));
+      if (L.lines.length) out.push(...L.lines);
+      pos = L.end;
+      li++;
+    } else if (R && (!L || (R.end <= L.start && !bothInsertAtSame))) {
+      if (R.start > pos) out.push(...origin.slice(pos, R.start));
+      if (R.lines.length) out.push(...R.lines);
+      pos = R.end;
+      ri++;
+    } else if (bothInsertAtSame && L && R) {
+      if (L.start > pos) out.push(...origin.slice(pos, L.start));
+      if (sameLines(L.lines, R.lines)) out.push(...L.lines);
+      else out.push(...L.lines, ...R.lines);
+      pos = L.start;
+      li++;
+      ri++;
+    } else if (L && R) {
+      const cStart = Math.min(L.start, R.start);
+      let cEnd = Math.max(L.end, R.end);
+      const cL: Hunk[] = [L];
+      const cR: Hunk[] = [R];
+      li++;
+      ri++;
+      for (;;) {
+        const nextL = leftHunks[li];
+        const nextR = rightHunks[ri];
+        if (nextL && nextL.start < cEnd) {
+          cL.push(nextL);
+          if (nextL.end > cEnd) cEnd = nextL.end;
+          li++;
+        } else if (nextR && nextR.start < cEnd) {
+          cR.push(nextR);
+          if (nextR.end > cEnd) cEnd = nextR.end;
+          ri++;
+        } else {
+          break;
+        }
+      }
+      if (cStart > pos) out.push(...origin.slice(pos, cStart));
+      out.push(...mergeConflictCluster(origin, cStart, cEnd, cL, cR));
+      pos = cEnd;
+    }
+  }
+  if (pos < origin.length) out.push(...origin.slice(pos));
+  return out;
+}
+
+/** Reverts a failed speculative edit (`base` -> `next`) while preserving concurrent user edits in `now`. */
+export function revertEdit(base: string, next: string, now: string): string {
+  if (now === next) return base;
+  if (base === next) return now;
+  const eol = (base.includes("\r\n") || next.includes("\r\n") || now.includes("\r\n")) && !hasBareLf(base) && !hasBareLf(next) && !hasBareLf(now) ? "\r\n" : "\n";
+  const origin = next.split(eol);
+  return mergeHunks(origin, diffHunks(origin, base.split(eol)), diffHunks(origin, now.split(eol))).join(eol);
+}
+
 /** Filters `batch` to highlights whose id and `source` aren't already in `existingNotes` or earlier in `batch`. */
 function filterNew(existingNotes: Note[], batch: readonly Highlight[]): Highlight[] {
   const seenIds = new Set<string>();
@@ -296,19 +688,51 @@ export function createStore(app: App, register: (event: EventRef) => void): High
   async function change(path: string, edit: (text: string) => string | null): Promise<boolean> {
     let done = false;
     let changedDisk = false;
-    let saved: { editor: Editor; before: string | null | undefined }[] = [];
+    type SavedEditor = {
+      editor: Editor;
+      file: TFile | null;
+      beforeSaved: string | null | undefined;
+      expectedSaved: string;
+      base: string;
+      next: string;
+      updated: boolean;
+    };
+    const saved: SavedEditor[] = [];
     const apply = (disk: string) => {
       const mark = disk.startsWith("\ufeff") ? "\ufeff" : ""; // which Obsidian keeps from its editors
-      const unsaved = unsavedEditors(path).filter(editor => mark + editor.lastSavedData === disk);
+      const matching = editors().filter(editor =>
+        editor.file!.path === path && typeof editor.lastSavedData === "string" && mark + editor.lastSavedData === disk);
+      const unsaved = matching.filter(editor => editor.getViewData() !== editor.lastSavedData);
       const typed = unsaved[0]?.getViewData();
-      const current = typed === undefined ? disk : mark + typed;
+      const diskText = mark ? disk.slice(1) : disk;
+      const base = typed ?? diskText;
+      const current = mark + base;
       const result = edit(current);
       done = result !== null;
       if (result === null || result === current) return disk;
       changedDisk = true;
-      // Tells the editors that their text is saved. They then only load what we have added.
-      saved = unsaved.filter(editor => editor.getViewData() === typed).map(editor => ({ editor, before: editor.lastSavedData }));
-      for (const { editor } of saved) editor.lastSavedData = typed;
+      const next = mark && result.startsWith(mark) ? result.slice(1) : result;
+      // Update matching open editors synchronously so Obsidian's modify reload skips its 3-way diff merge,
+      // which can silently drop characters typed during the write when a highlight block is over ~500 chars.
+      for (const editor of matching) {
+        if (editor.getViewData() !== base) continue;
+        const beforeSaved = editor.lastSavedData;
+        const beforeData = editor.data;
+        if (typeof editor.setViewData === "function") {
+          try {
+            editor.data = next;
+            editor.setViewData(next, false);
+          } catch (error) {
+            editor.data = beforeData;
+            throw error;
+          }
+          editor.lastSavedData = next;
+          saved.push({ editor, file: editor.file, beforeSaved, expectedSaved: next, base, next, updated: true });
+        } else if (typed !== undefined) {
+          saved.push({ editor, file: editor.file, beforeSaved, expectedSaved: typed, base, next, updated: false });
+          editor.lastSavedData = typed;
+        }
+      }
       return result;
     };
     try {
@@ -324,7 +748,28 @@ export function createStore(app: App, register: (event: EventRef) => void): High
       done = false;
       throw error;
     } finally {
-      if (!done) for (const { editor, before } of saved) editor.lastSavedData = before;
+      if (!done) {
+        for (const { editor, file, beforeSaved, expectedSaved, base, next, updated } of saved) {
+          try {
+            // Keep `editor.file === file` (not `file.path === path`) so an in-place rename during a failed write still rolls back.
+            if (!file || editor.file !== file || editor.lastSavedData !== expectedSaved) continue;
+            if (updated) {
+              const reverted = revertEdit(base, next, editor.getViewData());
+              const prevData = editor.data;
+              try {
+                editor.data = reverted;
+                editor.setViewData(reverted, false);
+              } catch (error) {
+                editor.data = prevData;
+                throw error;
+              }
+            }
+            editor.lastSavedData = beforeSaved;
+          } catch (error) {
+            logError("restoring an open note after a failed save", error);
+          }
+        }
+      }
     }
   }
 
